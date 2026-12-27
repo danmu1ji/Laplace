@@ -93,7 +93,9 @@ namespace ap::sim {
 
     // brings every object back to its start state, runs UI detection, and builds uid lookup
     void World::buildStatic() {
+        uidMax = 0;
         for (auto& o : objs) {
+            if (o.uid > uidMax) uidMax = o.uid;
             bool geomChanged = !o.geomDone;
             if (!o.rectGenDone) {
                 o.rectGenDone = true;
@@ -228,13 +230,18 @@ namespace ap::sim {
                 o.genH = h < 0.f ? 0.f : h;
             }
         }
+        trigObjs.clear();
+        for (size_t i = 0; i < objs.size(); ++i) {
+            if (objs[i].cls == 1) trigObjs.push_back(static_cast<int>(i));
+        }
         if (!uiDone) {
             uiDone = true;
             bool anyUi = false;
             int maxGrp = 0;
-            for (auto const& o : objs) {
+            for (int oi : trigObjs) {
+                Obj const& o = objs[static_cast<size_t>(oi)];
                 ObjTrig const& ot = trigOf(o);
-                if (o.cls == 1 && o.id == ObjId::UiTrigger && ot.targetGroup > 0 && ot.centerGroup > 0) {
+                if (o.id == ObjId::UiTrigger && ot.targetGroup > 0 && ot.centerGroup > 0) {
                     anyUi = true;
                     maxGrp = std::max(maxGrp, ot.centerGroup);
                 }
@@ -264,9 +271,10 @@ namespace ap::sim {
                     }
                 }
                 std::vector<char> uiGroups;
-                for (auto const& o : objs) {
+                for (int oi : trigObjs) {
+                    Obj const& o = objs[static_cast<size_t>(oi)];
                     ObjTrig const& ot = trigOf(o);
-                    if (o.cls != 1 || o.id != ObjId::UiTrigger || ot.targetGroup <= 0) continue;
+                    if (o.id != ObjId::UiTrigger || ot.targetGroup <= 0) continue;
                     int const cg = ot.centerGroup;
                     if (cg < 1 || cg > maxGrp) continue;
                     if (grpCount[static_cast<size_t>(cg)] != 1 && !grpHasParent[static_cast<size_t>(cg)]) continue;
@@ -298,12 +306,31 @@ namespace ap::sim {
             }
             uiObjects = uiCount;
         }
-        uidMax = 0;
-        for (auto const& o : objs) uidMax = std::max(uidMax, o.uid);
         byUid.assign(static_cast<size_t>(uidMax) + 1, -1);
+        coinObjs.clear();
+        teleportObjs.clear();
+        collisionBlockObjs.clear();
+        ringObjs.clear();
+        padObjs.clear();
+        toggleChoiceObjs.clear();
+        portalObjs.clear();
+        decorObjs.clear();
+        moveOptObjs.clear();
+        groupedObjs.clear();
         for (size_t i = 0; i < objs.size(); ++i) {
-            int const uid = objs[i].uid;
+            Obj const& ob = objs[i];
+            int const uid = ob.uid;
             if (uid >= 0) byUid[static_cast<size_t>(uid)] = static_cast<int>(i);
+            if (ob.type == Collectible || ob.type == UserCoin) coinObjs.push_back(static_cast<int>(i));
+            if (ob.type == TeleportPortal || ob.type == TeleportOrb) teleportObjs.push_back(static_cast<int>(i));
+            if (ob.isCollisionBlock()) collisionBlockObjs.push_back(static_cast<int>(i));
+            if (ob.isRing()) ringObjs.push_back(static_cast<int>(i));
+            if (ob.isPad()) padObjs.push_back(static_cast<int>(i));
+            if (ob.id == ObjId::ToggleOrb || ob.id == ObjId::ToggleBlock) toggleChoiceObjs.push_back(static_cast<int>(i));
+            if (ob.isPortal() || ob.isSpeedPortal()) portalObjs.push_back(static_cast<int>(i));
+            if (ob.type == Decoration) decorObjs.push_back(static_cast<int>(i));
+            if (ob.moveOpt) moveOptObjs.push_back(static_cast<int>(i));
+            if (ob.grpLen != 0) groupedObjs.push_back(static_cast<int>(i));
         }
     }
 
@@ -393,29 +420,40 @@ namespace ap::sim {
             column[static_cast<size_t>(cy)].push_back(static_cast<int>(i));
         }
         canPruneBehind = !platformer;
-        for (auto const& o : objs) {
-            if (!canPruneBehind) break;
-            if (o.cls == 1 && o.id == ObjId::RotateGameplayTrigger) {
-                canPruneBehind = false;
-                break;
-            }
-            bool const isTeleport = o.type == TeleportPortal || o.type == TeleportOrb ||
-                                    (o.cls == 1 && (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea));
-            if (!isTeleport) continue;
-            auto backTarget = [&](Obj const& target) { return target.x < o.x - 300.f; };
-            ObjTrig const& ot = trigOf(o);
-            if (ot.tpOrange) {
-                int const targetIdx = indexOfUid(ot.tpOrange);
-                if (targetIdx < 0 || backTarget(objs[static_cast<size_t>(targetIdx)])) canPruneBehind = false;
-            } else if (ot.targetGroup > 0) {
-                for (int targetIdx : allOfGroup(ot.targetGroup)) {
-                    if (backTarget(objs[static_cast<size_t>(targetIdx)])) {
-                        canPruneBehind = false;
-                        break;
-                    }
+        if (canPruneBehind) {
+            for (int oi : trigObjs) {
+                if (objs[static_cast<size_t>(oi)].id == ObjId::RotateGameplayTrigger) {
+                    canPruneBehind = false;
+                    break;
                 }
-            } else if (o.type != TeleportPortal)
-                canPruneBehind = false;
+            }
+        }
+        if (canPruneBehind) {
+            auto handleTeleport = [&](Obj const& o) {
+                if (!canPruneBehind) return;
+                auto backTarget = [&](Obj const& target) { return target.x < o.x - 300.f; };
+                ObjTrig const& ot = trigOf(o);
+                if (ot.tpOrange) {
+                    int const targetIdx = indexOfUid(ot.tpOrange);
+                    if (targetIdx < 0 || backTarget(objs[static_cast<size_t>(targetIdx)])) canPruneBehind = false;
+                } else if (ot.targetGroup > 0) {
+                    for (int targetIdx : allOfGroup(ot.targetGroup)) {
+                        if (backTarget(objs[static_cast<size_t>(targetIdx)])) {
+                            canPruneBehind = false;
+                            break;
+                        }
+                    }
+                } else if (o.type != TeleportPortal)
+                    canPruneBehind = false;
+            };
+            for (int oi : teleportObjs) handleTeleport(objs[static_cast<size_t>(oi)]);
+            if (canPruneBehind)
+                for (int oi : trigObjs) {
+                    Obj const& o = objs[static_cast<size_t>(oi)];
+                    if (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea)
+                        handleTeleport(o);
+                    if (!canPruneBehind) break;
+                }
         }
         for (auto& column : cells)
             for (auto& cell : column)
@@ -500,12 +538,12 @@ namespace ap::sim {
         }
         buildIndex(extended, extendedIndex);
         portalPassX.clear();
-        for (size_t i = 0; i < objs.size(); ++i) {
+        for (int pi : portalObjs) {
+            size_t const i = static_cast<size_t>(pi);
             auto const& o = objs[i];
             if (o.type == Decoration || o.disabled || o.groupDisabled) continue;
-            if (!o.isPortal() && !o.isSpeedPortal()) continue;
             if (useTimeline && i < timeline->dynOf.size() && timeline->dynOf[i] >= 0) continue;
-            portalPassX.emplace_back(o.rect.x + o.rect.w + 15.f, static_cast<int>(i));
+            portalPassX.emplace_back(o.rect.x + o.rect.w + 15.f, pi);
         }
         std::sort(portalPassX.begin(), portalPassX.end());
         portalClusters.clear();
