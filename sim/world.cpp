@@ -322,7 +322,9 @@ namespace ap::sim {
             int const uid = ob.uid;
             if (uid >= 0) byUid[static_cast<size_t>(uid)] = static_cast<int>(i);
             if (ob.type == Collectible || ob.type == UserCoin) coinObjs.push_back(static_cast<int>(i));
-            if (ob.type == TeleportPortal || ob.type == TeleportOrb) teleportObjs.push_back(static_cast<int>(i));
+            if (ob.type == TeleportPortal || ob.type == TeleportOrb ||
+                (ob.cls == 1 && (ob.id == ObjId::TeleportTrigger || ob.id == ObjId::TeleportArea)))
+                teleportObjs.push_back(static_cast<int>(i));
             if (ob.isCollisionBlock()) collisionBlockObjs.push_back(static_cast<int>(i));
             if (ob.isRing()) ringObjs.push_back(static_cast<int>(i));
             if (ob.isPad()) padObjs.push_back(static_cast<int>(i));
@@ -429,8 +431,8 @@ namespace ap::sim {
             }
         }
         if (canPruneBehind) {
-            auto handleTeleport = [&](Obj const& o) {
-                if (!canPruneBehind) return;
+            for (int oi : teleportObjs) {
+                Obj const& o = objs[static_cast<size_t>(oi)];
                 auto backTarget = [&](Obj const& target) { return target.x < o.x - 300.f; };
                 ObjTrig const& ot = trigOf(o);
                 if (ot.tpOrange) {
@@ -445,15 +447,8 @@ namespace ap::sim {
                     }
                 } else if (o.type != TeleportPortal)
                     canPruneBehind = false;
-            };
-            for (int oi : teleportObjs) handleTeleport(objs[static_cast<size_t>(oi)]);
-            if (canPruneBehind)
-                for (int oi : trigObjs) {
-                    Obj const& o = objs[static_cast<size_t>(oi)];
-                    if (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea)
-                        handleTeleport(o);
-                    if (!canPruneBehind) break;
-                }
+                if (!canPruneBehind) break;
+            }
         }
         for (auto& column : cells)
             for (auto& cell : column)

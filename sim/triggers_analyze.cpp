@@ -371,10 +371,14 @@ namespace ap::sim {
                 if (option.idx == static_cast<int>(touchIdx) && option.value == w.trigOf(setter).count) return;
             menu.options.push_back(World::MenuOption{static_cast<int>(touchIdx), w.trigOf(setter).count, *label});
         };
-        auto handleMenuObj = [&](size_t i, Obj const& o) {
+        std::vector<int> menuCands;
+        std::set_union(w.trigObjs.begin(), w.trigObjs.end(), w.coinObjs.begin(), w.coinObjs.end(), std::back_inserter(menuCands));
+        for (int oi : menuCands) {
+            size_t const i = static_cast<size_t>(oi);
+            Obj const& o = w.objs[i];
             if (isSetter(o) && o.touchTriggered) {
                 addOption(i, o);
-                return;
+                continue;
             }
             bool const collect = o.type == Collectible && o.tf(Obj::TF_CollectToggle) && o.tf(Obj::TF_ActivateGroup);
             bool const touchSpawn = o.cls == 1 && o.id == ObjId::SpawnTrigger && o.touchTriggered;
@@ -384,16 +388,6 @@ namespace ap::sim {
                     if (isSetter(spawned) && spawned.spawnTriggered) addOption(i, spawned);
                 }
             }
-        };
-        for (int oi : w.trigObjs) {
-            size_t const i = static_cast<size_t>(oi);
-            handleMenuObj(i, w.objs[i]);
-        }
-        for (int oi : w.coinObjs) {
-            size_t const i = static_cast<size_t>(oi);
-            Obj const& o = w.objs[i];
-            if (o.cls == 1) continue;
-            handleMenuObj(i, o);
         }
         for (auto& [item, menu] : byItem) {
             int numberCount = 0;
@@ -1179,15 +1173,6 @@ namespace ap::sim {
         }
         for (int oi : w.teleportObjs) {
             Obj const& o = w.objs[static_cast<size_t>(oi)];
-            if (o.cls == 1 || w.trigOf(o).targetGroup <= 0) continue;
-            for (int idx : w.allOfGroup(w.trigOf(o).targetGroup)) {
-                w.centerLike[static_cast<size_t>(idx)] = 1;
-                strongCenter[static_cast<size_t>(idx)] |= 2;
-            }
-        }
-        for (int oi : w.trigObjs) {
-            Obj const& o = w.objs[static_cast<size_t>(oi)];
-            if (!(o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea)) continue;
             if (w.trigOf(o).targetGroup <= 0) continue;
             for (int idx : w.allOfGroup(w.trigOf(o).targetGroup)) {
                 w.centerLike[static_cast<size_t>(idx)] = 1;
@@ -1210,9 +1195,8 @@ namespace ap::sim {
                 if (parent >= 0) parentOfGroups[parent].push_back(gr);
             }
             std::unordered_map<int, std::vector<int>> linked;
-            for (int oi : w.trigObjs) {
-                if (w.trigOf(w.objs[static_cast<size_t>(oi)]).linkedGroup > 0)
-                    linked[w.trigOf(w.objs[static_cast<size_t>(oi)]).linkedGroup].push_back(oi);
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                if (w.trigOf(w.objs[i]).linkedGroup > 0) linked[w.trigOf(w.objs[i]).linkedGroup].push_back(static_cast<int>(i));
             }
             auto hasGP = [&](int i) { return w.objs[static_cast<size_t>(i)].tf(Obj::TF_GroupParent); };
             auto hasAP = [&](int i) { return w.objs[static_cast<size_t>(i)].tf(Obj::TF_AreaParent); };
@@ -2516,14 +2500,9 @@ namespace ap::sim {
         w.tpMulti = false;
         for (int oi : w.teleportObjs) {
             Obj const& o = w.objs[static_cast<size_t>(oi)];
-            if (o.cls == 1 || w.trigOf(o).tpOrange || w.trigOf(o).targetGroup <= 0) continue;
-            forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
-                if (gr > 0 && w.allOfGroup(gr).size() > 1) w.tpMulti = true;
-            });
-        }
-        for (int oi : w.trigObjs) {
-            Obj const& o = w.objs[static_cast<size_t>(oi)];
-            if (o.id != ObjId::TeleportTrigger || w.trigOf(o).tpOrange || w.trigOf(o).targetGroup <= 0) continue;
+            // teleport areas do not count here, only portals, orbs and teleport triggers
+            if (o.id == ObjId::TeleportArea && o.type != TeleportPortal && o.type != TeleportOrb) continue;
+            if (w.trigOf(o).tpOrange || w.trigOf(o).targetGroup <= 0) continue;
             forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                 if (gr > 0 && w.allOfGroup(gr).size() > 1) w.tpMulti = true;
             });
