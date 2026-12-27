@@ -55,6 +55,28 @@ namespace ap {
                 return Key{id, std::llround(static_cast<double>(x) * 100.0),
                            std::llround(static_cast<double>(y) * 100.0)};
             };
+            auto parseInt = [](std::string_view v) {
+                int n = 0;
+                size_t i = 0;
+                while (i < v.size() && (v[i] == ' ' || v[i] == '\t')) ++i;
+                bool neg = false;
+                if (i < v.size() && (v[i] == '-' || v[i] == '+')) {
+                    neg = v[i] == '-';
+                    ++i;
+                }
+                for (; i < v.size() && v[i] >= '0' && v[i] <= '9'; ++i) n = n * 10 + (v[i] - '0');
+                return neg ? -n : n;
+            };
+            auto parseDouble = [](std::string_view v) {
+                char buf[64];
+                if (v.size() < sizeof(buf)) {
+                    std::memcpy(buf, v.data(), v.size());
+                    buf[v.size()] = 0;
+                    return std::atof(buf);
+                }
+                std::string tmp(v);
+                return std::atof(tmp.c_str());
+            };
             std::map<Key, std::deque<std::string_view>> candidates;
             std::string_view text(levelString);
             size_t pos = text.find(';');
@@ -64,9 +86,9 @@ namespace ap {
                         text.substr(pos + 1, end == std::string_view::npos ? std::string_view::npos : end - pos - 1);
                 pos = end;
                 if (objectText.empty()) continue;
-                int id = 0;
-                double x = 0;
-                double y = 0;
+                std::string_view idView;
+                std::string_view xView;
+                std::string_view yView;
                 int seen = 0;
                 size_t i = 0;
                 while (i < objectText.size() && seen < 3) {
@@ -75,21 +97,23 @@ namespace ap {
                     size_t next = objectText.find(',', comma + 1);
                     if (next == std::string_view::npos) next = objectText.size();
                     std::string_view const field = objectText.substr(i, comma - i);
-                    std::string_view const value = objectText.substr(comma + 1, next - comma - 1);
-                    std::string const valueText(value);
                     if (field == "1") {
-                        id = std::atoi(valueText.c_str());
+                        idView = objectText.substr(comma + 1, next - comma - 1);
                         ++seen;
                     } else if (field == "2") {
-                        x = std::atof(valueText.c_str());
+                        xView = objectText.substr(comma + 1, next - comma - 1);
                         ++seen;
                     } else if (field == "3") {
-                        y = std::atof(valueText.c_str());
+                        yView = objectText.substr(comma + 1, next - comma - 1);
                         ++seen;
                     }
                     i = next + 1;
                 }
+                if (idView.empty()) continue;
+                int const id = parseInt(idView);
                 if (!sim::wantsExtProps(id)) continue;
+                double const x = parseDouble(xView);
+                double const y = parseDouble(yView);
                 candidates[key(id, static_cast<float>(x), static_cast<float>(y) + 90.f)].push_back(objectText);
             }
             int missing = 0;
@@ -344,11 +368,20 @@ namespace ap {
             data.hasNoEffects = o->m_hasNoEffects;
             if (o->m_objectID == 2065) data.animOnTrigger = static_cast<EnhancedGameObject*>(o)->m_animateOnTrigger;
             {
-                auto* ring = typeinfo_cast<RingObject*>(o);
-                if (!ring && o->m_objectType == GameObjectType::CustomRing) ring = static_cast<RingObject*>(o);
-                if (ring) {
-                    data.claimTouch = ring->m_claimTouch;
-                    data.ringSpawnOnly = ring->m_isSpawnOnly;
+                auto const t = o->m_objectType;
+                bool const ringType = t == GameObjectType::YellowJumpRing || t == GameObjectType::PinkJumpRing ||
+                    t == GameObjectType::GravityRing || t == GameObjectType::GreenRing ||
+                    t == GameObjectType::DropRing || t == GameObjectType::RedJumpRing ||
+                    t == GameObjectType::CustomRing || t == GameObjectType::DashRing ||
+                    t == GameObjectType::GravityDashRing || t == GameObjectType::SpiderOrb ||
+                    t == GameObjectType::TeleportOrb;
+                if (ringType) {
+                    auto* ring = typeinfo_cast<RingObject*>(o);
+                    if (!ring && t == GameObjectType::CustomRing) ring = static_cast<RingObject*>(o);
+                    if (ring) {
+                        data.claimTouch = ring->m_claimTouch;
+                        data.ringSpawnOnly = ring->m_isSpawnOnly;
+                    }
                 }
             }
             if (o->m_shouldUseOuterOb && o->m_orientedBox) {
@@ -501,9 +534,10 @@ namespace ap {
             data.moveOpt = *reinterpret_cast<bool const*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjOptimized);
 #endif
             {
-                auto* teleport = typeinfo_cast<TeleportPortalObject*>(o);
-                if (!teleport && (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb)) {
-                    teleport = static_cast<TeleportPortalObject*>(o);
+                TeleportPortalObject* teleport = nullptr;
+                if (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb) {
+                    teleport = typeinfo_cast<TeleportPortalObject*>(o);
+                    if (!teleport) teleport = static_cast<TeleportPortalObject*>(o);
                 }
                 if (teleport) {
                     w.trigMut(data).tpOrange = teleport->m_orangePortal ? teleport->m_orangePortal->m_uniqueID : 0;
@@ -537,14 +571,16 @@ namespace ap {
             }
             {
                 bool const dashType = o->m_objectType == GameObjectType::DashRing || o->m_objectType == GameObjectType::GravityDashRing;
-                auto* dashRing = typeinfo_cast<DashRingObject*>(o);
-                if (!dashRing && dashType) dashRing = static_cast<DashRingObject*>(o);
-                if (dashRing) {
+                if (dashType) {
+                    auto* dashRing = typeinfo_cast<DashRingObject*>(o);
+                    if (!dashRing) dashRing = static_cast<DashRingObject*>(o);
+                    if (dashRing) {
                     w.trigMut(data).dashSpeed = dashRing->m_dashSpeed;
                     w.trigMut(data).endBoost = dashRing->m_endBoost;
                     w.trigMut(data).maxDuration = dashRing->m_maxDuration;
-                    data.allowCollide = dashRing->m_allowCollide;
-                    data.stopSlide = dashRing->m_stopSlide;
+                        data.allowCollide = dashRing->m_allowCollide;
+                        data.stopSlide = dashRing->m_stopSlide;
+                    }
                 }
                 if (dashType && !(w.trigMut(data).dashSpeed > 0.f)) w.trigMut(data).dashSpeed = 1.f;
             }
@@ -585,6 +621,7 @@ namespace ap {
             for (short group : w.objGroups) maxGroup = std::max(maxGroup, static_cast<int>(group));
             w.exportParents.assign(static_cast<size_t>(maxGroup) + 1, -1);
             std::unordered_map<int, int> byUid;
+            byUid.reserve(w.objs.size() * 2);
             for (size_t i = 0; i < w.objs.size(); ++i) byUid[w.objs[i].uid] = static_cast<int>(i);
             for (auto [key, parents] : CCDictionaryExt<int, cocos2d::CCArray*>(pl->m_parentGroupsDict)) {
                 if (!parents || parents->count() == 0 || key < 0 || key > maxGroup) continue;
@@ -608,9 +645,9 @@ namespace ap {
         std::memcpy(w.areaRand.data(),
                     reinterpret_cast<void const*>(reinterpret_cast<uintptr_t>(pl) + offsets::kLayerVarianceValues),
                     2000 * sizeof(float));
-        w.build();
+        w.buildStatic();
         sim::analyzeTriggers(w);
-        w.build();
+        w.buildPostAnalysis();
         if (w.hasAreaEffects || !w.advDefs.empty()) {
             std::unordered_map<int, short> keep;
             size_t i = 0;
