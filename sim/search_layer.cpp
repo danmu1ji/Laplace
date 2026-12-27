@@ -509,6 +509,9 @@ namespace ap::sim {
                     calmTicks = 0;
                 }
             }
+            // Nominal widenings go up to 4x the requested beam and are left alone; only runaway beams
+            // (above 4x) are tamed back to the requested width, and only where adaptive narrowing is allowed.
+            bool const wideOver = beam > opt.beamWidth * 4;
             bool inNoAdapt = false;
             float const layerX = (!liveNext.empty() && liveNext[0]->g) ? liveNext[0]->g->p1.x : lastLiveX;
             if (adaptK > 0) {
@@ -553,7 +556,7 @@ namespace ap::sim {
                     choiceAhead = (cIt != choiceObjs.end() && cIt->first <= front.x + lookAhead);
                 }
                 flyingObjNear = objAhead || choiceAhead || !debtStable;
-                bool const quietMode = !fineNow && !zoneHold && !choiceHeld && !inNoAdapt && beam == opt.beamWidth &&
+                bool const quietMode = !fineNow && !zoneHold && !choiceHeld && !inNoAdapt && (beam == opt.beamWidth || wideOver) &&
                                        tick >= noReduceUntil && noRecentDeath && debtStable &&
                                        (tick - widenedAtTick > scaleTicks(60));
                 if (quietMode && minHaz >= 14.f && minObb >= 14.f && front.touchingRings.n == 0 &&
@@ -572,7 +575,7 @@ namespace ap::sim {
                 calmTicks = 0;
 
             bool const exactClickGoal = !clickZones.empty() || hasClickCountGoal || !monoGoals.empty();
-            bool const scoutEligible = !opt.playedTicks && adaptK > 0 && currentRung == 0 && beam == opt.beamWidth &&
+            bool const scoutEligible = !opt.playedTicks && adaptK > 0 && currentRung == 0 && (beam == opt.beamWidth || wideOver) &&
                                        !fineNow && !zoneHold && !choiceHeld && !inNoAdapt && tick >= noReduceUntil &&
                                        !liveNext.empty() && liveNext[0]->g;
             if (scoutEligible) {
@@ -609,7 +612,8 @@ namespace ap::sim {
                     else
                         scoutMax = std::min(opt.beamWidth, flying ? 36 : 36);
                 }
-                scoutMax = std::max(scoutMax, zFloor);
+                scoutMax = std::max(scoutMax, wideOver ? std::min(zFloor, beam) : zFloor);
+                if (wideOver) scoutMax = std::min(scoutMax, beam);
                 if (scoutMax < beamEff) {
                     beamEff = scoutMax;
                     ++res.stats.adaptNarrow;
@@ -617,16 +621,20 @@ namespace ap::sim {
                 }
             }
             bool const canNarrowFlying = flying && !flyingObjNear && !fineNow && !zoneHold &&
-                                         !choiceHeld && !inNoAdapt && beam == opt.beamWidth && tick >= noReduceUntil &&
+                                         !choiceHeld && !inNoAdapt && (beam == opt.beamWidth || wideOver) && tick >= noReduceUntil &&
                                          (tick - widenedAtTick > scaleTicks(48)) &&
                                          (!liveNext.empty() && liveNext[0]->g &&
                                           (liveNext[0]->g->p1.isDart || (exactClickGoal && !watchCountItems.empty())) &&
                                           liveNext[0]->g->p1.touchingRings.n == 0);
             bool const skipCellInflation = scoutEligible && !monoGoals.empty() && beamEff < opt.beamWidth;
             bool const activeAdapt = adaptK > 0 && !skipCellInflation && !inNoAdapt && (!flying || canNarrowFlying) && !fineNow &&
-                                     !zoneHold && !choiceHeld && beam == opt.beamWidth && tick >= noReduceUntil;
+                                     !zoneHold && !choiceHeld && (beam == opt.beamWidth || wideOver) && tick >= noReduceUntil;
             int effK = adaptK;
             int effMin = adaptMin;
+            if (wideOver) {
+                effMin = std::max(effMin, opt.beamWidth);
+                effMin = std::max(effMin, std::min(scoutZoneFloor(layerX), beam));
+            }
             float cellYStep = 12.f;
             if (exactClickGoal && !watchCountItems.empty()) {
                 // General item-count-aware adaptive bucketing: preserve distinct watched item counts
