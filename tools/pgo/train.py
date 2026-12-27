@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
 """Regenerate tools/pgo/laplace.profdata from a corpus of level exports.
 
-Build an instrumented apsim from the same sources first:
-  clang++ -std=c++23 -O2 -ffp-contract=off -fno-fast-math -pthread -fprofile-instr-generate \
-      sim/*.cpp tools/apsim.cpp -o apsim_pgo_instr
-or on Windows, compile sim/*.cpp + tools/apsim.cpp with clang-cl /O2 /Ob2 /MT
--fprofile-instr-generate and link with the profile runtime from the LLVM install.
-
-Then run this script with a directory containing <level_id>.objects.jsonl files
-(most maintainers use the local 544-level export corpus), and pass the resulting
-.profdata to CMake via -DLAPLACE_PGO_PROFILE=/abs/path/to/laplace.profdata.
+Train with a Windows-target apsim.exe (natively or under Wine); the commands are in
+README.md. A profile from a Linux binary matches nothing in the Windows mod.
 
 The job list in training_set.json is deliberately disjoint from bench/suite.json:
 ten trigger-heavy levels, ten large levels, ten ordinary levels and two high-TPS

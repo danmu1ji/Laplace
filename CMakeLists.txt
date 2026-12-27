@@ -58,7 +58,7 @@ add_library(${PROJECT_NAME} SHARED
 target_include_directories(${PROJECT_NAME} PRIVATE src)
 
 # RelWithDebInfo passes /Ob1, which inlines only functions marked inline; the last /Ob wins
-if (MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+if (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE $<$<CONFIG:RelWithDebInfo>:/Ob2>)
 endif()
 
@@ -72,17 +72,19 @@ elseif (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /fp:precise)
 endif()
 
-option(LAPLACE_PGO "Use the bundled Clang PGO profile (bit-exact; profile is ignored by non-Clang compilers)" ON)
-if (LAPLACE_PGO AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+# The profile holds MSVC-ABI names, so it only applies to Windows builds with Clang (which is what
+# CI uses). LTO needs no option here: build-geode-mod already turns it on.
+option(LAPLACE_PGO "Use the bundled Clang PGO profile" ON)
+if (LAPLACE_PGO AND WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(LAPLACE_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/laplace.profdata" CACHE FILEPATH "PGO profile for -fprofile-instr-use")
     if (EXISTS "${LAPLACE_PGO_PROFILE}")
+        # Stale functions are built without profile data; Clang's out-of-date warning stays on so it shows.
+        set(_lap_pgo_flags "-fprofile-instr-use=${LAPLACE_PGO_PROFILE}" -Wno-profile-instr-unprofiled)
         if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-            set(_lap_pgo_flags "/clang:-fprofile-instr-use=${LAPLACE_PGO_PROFILE}" /clang:-Wno-profile-instr-unprofiled /clang:-Wno-profile-instr-out-of-date)
-        else()
-            set(_lap_pgo_flags "-fprofile-instr-use=${LAPLACE_PGO_PROFILE}" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+            list(TRANSFORM _lap_pgo_flags PREPEND "/clang:")
         endif()
-        # A profile written by a different LLVM profile format version makes Clang
-        # error out; probe first so a future compiler update only drops PGO.
+        # A profile written in a different LLVM format version makes Clang
+        # error out; probe first so a compiler update only drops PGO.
         include(CheckCXXSourceCompiles)
         unset(LAPLACE_PGO_PROFILE_READABLE CACHE)
         string(JOIN " " CMAKE_REQUIRED_FLAGS ${_lap_pgo_flags})
@@ -96,18 +98,6 @@ if (LAPLACE_PGO AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         endif()
     else()
         message(WARNING "Laplace: PGO profile not found at ${LAPLACE_PGO_PROFILE}; building without PGO")
-    endif()
-endif()
-
-option(LAPLACE_LTO "Enable thin LTO when the compiler supports it" ON)
-if (LAPLACE_LTO AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    include(CheckIPOSupported)
-    check_ipo_supported(RESULT _lap_ipo_supported OUTPUT _lap_ipo_error LANGUAGES CXX)
-    if (_lap_ipo_supported)
-        set_target_properties(${PROJECT_NAME} PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
-        message(STATUS "Laplace: LTO enabled")
-    else()
-        message(WARNING "Laplace: LTO unavailable (${_lap_ipo_error}); building without LTO")
     endif()
 endif()
 

@@ -1,14 +1,18 @@
-# PGO profile (Clang)
+# PGO profile (Clang, Windows)
 
-`laplace.profdata` is an indexed LLVM profiling profile used by CMake through
-`-fprofile-instr-use`. `LAPLACE_PGO` is ON by default for Clang compilers on every
-platform; non-Clang builds and builds where the profile cannot be read fall back
-cleanly without PGO. `LAPLACE_LTO` enables thin LTO and is also ON by default.
+`laplace.profdata` is an indexed LLVM profile that CMake passes to Windows Clang
+builds of the mod through `-fprofile-instr-use` (`LAPLACE_PGO`, default ON). Other
+platforms and non-Clang compilers build without it. It only guides inlining and
+block layout: FP flags (`-ffp-contract=off`, `-fno-fast-math`) and the CPU baseline
+are unchanged.
 
-The profile only guides layout, inlining and block placement. All existing strict
-floating-point flags (`-ffp-contract=off`, `-fno-fast-math` / `/fp:precise`) stay
-in place, and no `-march`/CPU feature level is raised, so the generated code is
-bit-exact and runs on the same CPUs as before.
+The profile holds **MSVC-ABI names**, so it must be trained with a Windows-target
+binary. A profile trained with a Linux `apsim` matches nothing in the mod.
+
+Names of functions in anonymous namespaces include a hash of the source file's
+full path, so they never match outside the checkout that trained the profile
+(about 520 of 2,260 functions, mostly the CLI's level parser and area triggers).
+Search speed measured the same with and without them.
 
 ## Training data
 
@@ -26,38 +30,24 @@ apsim and is simply left unprofiled.
 
 ## Regenerating
 
-Build an instrumented `apsim` from the same sources, run the jobs, merge them,
-and commit the resulting `laplace.profdata`:
+Build an instrumented Windows `apsim.exe` with the CI compile flags (on Windows, or
+cross-compiled with a Windows SDK and run under Wine):
 
 ```sh
-# Linux (clang++), native run
-clang++ -std=c++23 -O2 -ffp-contract=off -fno-fast-math -pthread \
-    -fprofile-instr-generate sim/*.cpp tools/apsim.cpp -o /tmp/apsim_instr
-python3 tools/pgo/train.py --apsim /tmp/apsim_instr \
-    --levels /path/to/levels --out tools/pgo/laplace.profdata --jobs 4
-
-# Windows cross-build with clang-cl/lld-link (same flags as above; link the LLVM
-# profile runtime from <llvm>/lib/clang/<ver>/lib/windows with /libpath:<dir>)
-# then run from Wine on Linux:
+clang++ --target=x86_64-pc-windows-msvc -std=gnu++23 -O2 -DNDEBUG -D_DLL -D_MT \
+    -Xclang --dependent-lib=msvcrt -ffp-contract=off -fno-fast-math \
+    -fprofile-instr-generate -fuse-ld=lld sim/*.cpp tools/apsim.cpp -o apsim_instr.exe
 python3 tools/pgo/train.py --apsim apsim_instr.exe \
-    --levels /path/to/levels --out tools/pgo/laplace.profdata \
-    --wine /path/to/wine --wineprefix /path/to/prefix
+    --levels /path/to/levels --out tools/pgo/laplace.profdata
+# under Wine, add: --wine /path/to/wine --wineprefix /path/to/prefix
 ```
 
-On native Windows, pass `--apsim` and `--levels` with normal Windows paths and
-omit `--wine`. `--skip-missing` lets you train on a partial export corpus.
-`--profdata` selects the `llvm-profdata` executable used for `merge`.
+`--skip-missing` trains on a partial export corpus and `--profdata` selects the
+`llvm-profdata` used to merge.
 
-The committed profile was merged by LLVM 23 (index version 14) and CI's
-`choco upgrade llvm` installs LLVM 23. If a future compiler bumps the profile
-format version, CMake's configure-time probe detects that the profile is
-unreadable and builds without PGO instead of failing; refresh the profile with
-that compiler when convenient (and after large hot-code changes so function
-hashes keep matching).
-
-## Allocator
-
-No replacement allocator is wired in. A Linux `LD_PRELOAD` test with jemalloc
-on the PGO+LTO build was mixed (about -4% to +7% CPU across levels, no reliable
-win), and changing the CRT/allocator inside a DLL that exchanges heap objects
-with Geode would add an ABI hazard for no measured gain.
+Refresh it after large changes to hot sim code. A function whose control flow has
+changed is built without profile data (results are unaffected) and the build log
+shows `profile data may be out of date`. New or renamed functions are unprofiled
+silently. A CI LLVM with a new profile format version disables PGO with a CMake
+warning. The committed profile was written by LLVM 23. Each refresh adds about
+150 KB (compressed) to the repository history.
