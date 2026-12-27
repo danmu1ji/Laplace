@@ -43,8 +43,9 @@ namespace ap::sim {
             void ensureToggleOffMinX(World const& w, TrapCache& c) {
                 if (c.key == &w && c.size == w.objs.size()) return;
                 c.toggleOffMinX.assign(static_cast<size_t>(std::max(0, w.maxGroup)) + 1, 1e30f);
-                for (Obj const& t : w.objs) {
-                    if (t.id == ObjId::ToggleTrigger && t.cls == 1 && !t.touchTriggered && !t.spawnTriggered &&
+                for (int oi : w.trigObjs) {
+                    Obj const& t = w.objs[static_cast<size_t>(oi)];
+                    if (t.id == ObjId::ToggleTrigger && !t.touchTriggered && !t.spawnTriggered &&
                         !t.tf(Obj::TF_ActivateGroup) && w.trigOf(t).targetGroup > 0 && w.trigOf(t).targetGroup <= w.maxGroup) {
                         float& mn = c.toggleOffMinX[static_cast<size_t>(w.trigOf(t).targetGroup)];
                         if (t.x < mn) mn = t.x;
@@ -145,8 +146,9 @@ namespace ap::sim {
             if (rebuilt) {
                 std::vector<uint32_t> seenStamp(static_cast<size_t>(std::max(0, w.maxGroup)) + 2, 0u);
                 uint32_t stamp = 0;
-                for (Obj const& t : w.objs) {
-                    if (t.cls != 1 || !t.touchTriggered) continue;
+                for (int oi : w.trigObjs) {
+                    Obj const& t = w.objs[static_cast<size_t>(oi)];
+                    if (!t.touchTriggered) continue;
                     bool trap = false;
                     if (t.id == ObjId::ToggleTrigger && t.tf(Obj::TF_ActivateGroup)) {
                         trap = turnsOnWallFarAheadWithTable(w, t, c.toggleOffMinX);
@@ -445,19 +447,26 @@ namespace ap::sim {
                         int const item1 = std::clamp(w.trigOf(o).itemID, 0, 9999);
                         int const item2 = o.id == ObjId::ItemCompareTrigger ? std::clamp(w.trigOf(o).itemID2, 0, 9999) : 0;
                         if (item1 > 0 || item2 > 0) {
-                            for (size_t k = 0; k < w.objs.size(); ++k) {
+                            for (int ki : w.trigObjs) {
+                                size_t const k = static_cast<size_t>(ki);
+                                Obj const& p = w.objs[k];
+                                if (p.id != ObjId::PickupTrigger) continue;
+                                if (p.x >= o.x || p.x < fx - 15000.f) continue;
+                                if ((item1 > 0 && w.trigOf(p).itemID == item1) || (item2 > 0 && w.trigOf(p).itemID == item2)) {
+                                    if (!seenObj[k]) {
+                                        seenObj[k] = 1;
+                                        next.push_back(ki);
+                                    }
+                                }
+                            }
+                            for (int ki : w.coinObjs) {
+                                size_t const k = static_cast<size_t>(ki);
                                 Obj const& p = w.objs[k];
                                 if (p.x >= o.x || p.x < fx - 15000.f) continue;
-                                if ((p.id == ObjId::PickupTrigger || p.type == Collectible || p.type == UserCoin) &&
-                                    ((item1 > 0 && w.trigOf(p).itemID == item1) || (item2 > 0 && w.trigOf(p).itemID == item2))) {
-                                    if (p.type == Collectible || p.type == UserCoin) {
-                                        if (auto const* st = bg.osFind(static_cast<int>(k)); st && st->activated && p.x < outMinX) {
-                                            outMinX = p.x;
-                                            outCauseUid = p.uid;
-                                        }
-                                    } else if (!seenObj[k]) {
-                                        seenObj[k] = 1;
-                                        next.push_back(static_cast<int>(k));
+                                if ((item1 > 0 && w.trigOf(p).itemID == item1) || (item2 > 0 && w.trigOf(p).itemID == item2)) {
+                                    if (auto const* st = bg.osFind(ki); st && st->activated && p.x < outMinX) {
+                                        outMinX = p.x;
+                                        outCauseUid = p.uid;
                                     }
                                 }
                             }
@@ -519,11 +528,15 @@ namespace ap::sim {
                     if (std::any_of(out.begin(), out.end(), [&](ItemTarget const& o) { return o.idx == a; })) continue;
                     t.x = c.x;
                     float x0 = c.x;
-                    for (auto const& o : w.objs) {
+                    for (int oi : w.coinObjs) {
+                        Obj const& o = w.objs[static_cast<size_t>(oi)];
                         if (w.trigOf(o).itemID != t.item || o.x > c.x || o.x < c.x - 15000.f) continue;
-                        if ((o.type == Collectible || o.type == UserCoin) && o.tf(Obj::TF_PickupItem))
-                            x0 = std::min(x0, o.x);
-                        else if (o.id == ObjId::PickupTrigger && o.spawnTriggered)
+                        if (o.tf(Obj::TF_PickupItem)) x0 = std::min(x0, o.x);
+                    }
+                    for (int oi : w.trigObjs) {
+                        Obj const& o = w.objs[static_cast<size_t>(oi)];
+                        if (w.trigOf(o).itemID != t.item || o.x > c.x || o.x < c.x - 15000.f) continue;
+                        if (o.id == ObjId::PickupTrigger && o.spawnTriggered)
                             for (short gr : w.groupsOf(o)) {
                                 if (gr <= 0 || gr >= maxG) continue;
                                 for (int s : ix.byTarget[static_cast<size_t>(gr)]) {
@@ -593,7 +606,8 @@ namespace ap::sim {
                             t.group = rg;
                             t.x = c.x;
                             t.x0 = c.x - 600.f;
-                            for (auto const& p : w.objs) {
+                            for (int pi : w.trigObjs) {
+                                Obj const& p = w.objs[static_cast<size_t>(pi)];
                                 if (p.id != ObjId::PickupTrigger || (w.trigOf(p).itemID != w.trigOf(c).itemID && w.trigOf(p).itemID != w.trigOf(c).itemID2))
                                     continue;
                                 if (!p.spawnTriggered && p.x < c.x && p.x > c.x - 3000.f) t.x0 = std::min(t.x0, p.x);
