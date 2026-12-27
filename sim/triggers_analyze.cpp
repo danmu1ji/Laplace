@@ -2,9 +2,6 @@
 // can move gameplay objects.
 
 #include "triggers_internal.hpp"
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 
 namespace ap::sim {
     namespace trigger_impl {
@@ -847,6 +844,8 @@ namespace ap::sim {
             };
             std::vector<MoveEntry> moveEntries;
             std::vector<RotEntry> rotEntries;
+            // spawn-triggered movers wait for activationX, which is only known after this pass
+            std::vector<int> spawnedMovers;
             constexpr float kInf = 1e30f;
             constexpr float kMaxSpeed = 3200.f;
             auto markInf = [&](int gr) {
@@ -942,20 +941,15 @@ namespace ap::sim {
                 } else if (o.id == 901 || o.id == 1346 || o.id == 1347 || o.id == 1814 || o.id == 2067 ||
                            o.id == 3016 || o.id == 3033) {
                     if (o.id == ObjId::RotateTrigger && w.trigOf(o).centerGroup <= 0) continue;
-                    float const lastX = o.touchTriggered ? 1e30f : (o.spawnTriggered ? -1e30f : o.x);
-                    bool const spawned = o.spawnTriggered && !o.touchTriggered;
+                    if (o.spawnTriggered && !o.touchTriggered) {
+                        spawnedMovers.push_back(static_cast<int>(i));
+                        continue;
+                    }
+                    float const lastX = o.touchTriggered ? 1e30f : o.x;
                     forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                         if (gr >= 0 && gr <= w.maxGroup) {
-                            float lx = lastX;
-                            if (spawned) {
-                                lx = -1e30f;
-                                for (short g2 : w.groupsOf(o)) {
-                                    if (g2 > 0 && g2 <= w.maxGroup)
-                                        lx = std::max(lx, activationX[static_cast<size_t>(g2)]);
-                                }
-                            }
                             float& moveX = w.groupLastMoveX[static_cast<size_t>(gr)];
-                            moveX = std::max(moveX, lx);
+                            moveX = std::max(moveX, lastX);
                         }
                     });
                 }
@@ -1006,6 +1000,19 @@ namespace ap::sim {
             }
             for (size_t gr = 0; gr < activationX.size(); ++gr)
                 if (!done[gr]) activationX[gr] = kInf;
+            for (int i : spawnedMovers) {
+                Obj const& o = w.objs[static_cast<size_t>(i)];
+                float lastX = -1e30f;
+                for (short g2 : w.groupsOf(o)) {
+                    if (g2 > 0 && g2 <= w.maxGroup) lastX = std::max(lastX, activationX[static_cast<size_t>(g2)]);
+                }
+                forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
+                    if (gr >= 0 && gr <= w.maxGroup) {
+                        float& moveX = w.groupLastMoveX[static_cast<size_t>(gr)];
+                        moveX = std::max(moveX, lastX);
+                    }
+                });
+            }
             std::sort(moveEntries.begin(), moveEntries.end(), [](MoveEntry const& a, MoveEntry const& b) {
                 if (a.gr != b.gr) return a.gr < b.gr;
                 if (a.x != b.x) return a.x < b.x;

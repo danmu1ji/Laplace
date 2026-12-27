@@ -785,9 +785,15 @@ namespace ap::sim {
             return true;
         }
 
+        // canonical-path number: refuses what readOptNumber would skip (bare nan / inf), so the line falls back
+        [[gnu::always_inline]] inline bool readNum(char const*& p, char const* end, double& out) noexcept {
+            if (p >= end || (static_cast<unsigned char>(*p - '0') > 9u && *p != '-')) return false;
+            return jsonl::parseNumberDouble(p, end, out);
+        }
+
         [[gnu::always_inline]] inline bool readNumF(char const*& p, char const* end, float& out) noexcept {
             double x = 0.0;
-            if (!jsonl::parseNumberDouble(p, end, x)) return false;
+            if (!readNum(p, end, x)) return false;
             out = static_cast<float>(x);
             return true;
         }
@@ -808,7 +814,7 @@ namespace ap::sim {
         [[gnu::always_inline]] inline bool parseCanonicalTail(char const*& q, char const* end, Obj& o, ObjTrig& tr, bool& hasSp, bool& hasTrig) noexcept {
             if (consumeLit(q, end, ",\"lnk\":")) {
                 double lv = 0.0;
-                if (!jsonl::parseNumberDouble(q, end, lv)) return false;
+                if (!readNum(q, end, lv)) return false;
                 tr.linkedGroup = static_cast<int>(lv);
                 hasTrig = true;
             }
@@ -845,7 +851,7 @@ namespace ap::sim {
                     if (q >= end || *q != ',') return false;
                     ++q;
                 }
-                if (!jsonl::parseNumberDouble(q, end, secv[k])) return false;
+                if (!readNum(q, end, secv[k])) return false;
             }
             if (!consumeLit(q, end, "]}")) return false;
             hasSp = true;
@@ -1003,13 +1009,13 @@ namespace ap::sim {
                     double d = 0.0;
                     float tmp[4];
                     if (!consumeLit(fp, end, "\"uid\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.uid = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.uid = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"id\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.id = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.id = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"x\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, o.posX)) return false;
+                    if (!readNum(fp, end, o.posX)) return false;
                     if (!consumeLit(fp, end, ",\"y\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, o.posY)) return false;
+                    if (!readNum(fp, end, o.posY)) return false;
                     if (!consumeLit(fp, end, ",\"px\":")) return false;
                     if (!readNumF(fp, end, o.x)) return false;
                     if (!consumeLit(fp, end, ",\"py\":")) return false;
@@ -1025,9 +1031,9 @@ namespace ap::sim {
                     if (!consumeLit(fp, end, ",\"sy\":")) return false;
                     if (!readNumF(fp, end, o.scaleY)) return false;
                     if (!consumeLit(fp, end, ",\"type\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.type = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.type = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"cls\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.cls = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.cls = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"rect\":[")) return false;
                     if (!readNumFArr(fp, end, 4, tmp)) return false;
                     o.rect = {tmp[0], tmp[1], tmp[2], tmp[3]};
@@ -1038,23 +1044,23 @@ namespace ap::sim {
                     if (!consumeLit(fp, end, ",\"cw\":")) return false;
                     if (!readNumF(fp, end, o.texW)) return false;
                     if (!consumeLit(fp, end, ",\"ch\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.texH = static_cast<float>(d); o.channel = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.texH = static_cast<float>(d); o.channel = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"box\":[")) return false;
                     if (!readNumFArr(fp, end, 2, tmp)) return false;
                     o.boxOffX = tmp[0]; o.boxOffY = tmp[1];
                     if (!consumeLit(fp, end, ",\"rad\":")) return false;
                     if (!readNumF(fp, end, o.radius)) return false;
                     if (!consumeLit(fp, end, ",\"sdir\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.slopeDir = static_cast<int>(d);
+                    if (!readNum(fp, end, d)) return false; o.slopeDir = static_cast<int>(d);
                     if (!consumeLit(fp, end, ",\"f\":")) return false;
-                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; flags = static_cast<unsigned>(d);
+                    if (!readNum(fp, end, d)) return false; flags = static_cast<unsigned>(d);
                     if (!consumeLit(fp, end, ",\"g\":[")) return false;
                     if (fp < end && *fp == ']') {
                         ++fp;
                     } else {
                         while (true) {
                             double gv = 0.0;
-                            if (!jsonl::parseNumberDouble(fp, end, gv)) return false;
+                            if (!readNum(fp, end, gv)) return false;
                             if (nGrpStack >= 16) return false;
                             grpStack[nGrpStack++] = static_cast<short>(gv);
                             if (fp >= end) return false;
@@ -2032,8 +2038,7 @@ namespace ap::sim {
             };
             while (rem > 0) {
                 size_t const want = std::min(rem, ioBuf.size());
-                bool const okRead = bool(f.read(ioBuf.data(), static_cast<std::streamsize>(want)));
-                if (!okRead) {
+                if (!f.read(ioBuf.data(), static_cast<std::streamsize>(want))) {
                     chunk.errLine = lineNo + 1;
                     return;
                 }
@@ -2051,7 +2056,7 @@ namespace ap::sim {
                         if (!handleLine(carry)) return;
                         carry.clear();
                     } else {
-                    if (!handleLine(std::string_view(p, static_cast<size_t>(nl - p)))) return;
+                        if (!handleLine(std::string_view(p, static_cast<size_t>(nl - p)))) return;
                     }
                     p = nl + 1;
                 }
