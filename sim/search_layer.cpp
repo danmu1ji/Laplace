@@ -920,10 +920,62 @@ namespace ap::sim {
                 int const quota = std::max(2, maxKeep / (2 * std::max<int>(1, static_cast<int>(classCount.size()))));
                 int const nLin = static_cast<int>(lineageCount.size());
                 int const lineageQuota = (nLin > 1 && nLin * 4 <= maxKeep) ? std::max(1, maxKeep / (4 * nLin)) : 0;
+                // In dual mini-wave corridors both players need the same vertical phase; the cheapest
+                // member of a class is often phase-mismatched, so prefer the best-aligned member.
+                bool const dualModeHere = liveNext[0]->g && liveNext[0]->g->isDualMode;
+                std::unordered_map<uint64_t, std::vector<int>> classTop;
+                std::vector<float> dualScore;
+                if (dualModeHere && maxKeep >= 8) {
+                    dualScore.resize(nNodes);
+                    int const topSize = std::min<int>(quota, 16);
+                    for (size_t i = 0; i < nNodes; ++i) {
+                        if (pickMark[i]) continue;
+                        Player const& p1 = liveNext[i]->g->p1;
+                        Player const& p2 = liveNext[i]->g->p2;
+                        if (!p1.isDart || !p2.isDart || p1.vehicleSize >= 1.f || p2.vehicleSize >= 1.f)
+                            continue;
+                        dualScore[i] = std::fabs(p2.y - p1.y) +
+                                       std::fabs(p2.yVelocity - p1.yVelocity) * 8.f +
+                                       (p2.holdingJump != p1.holdingJump ? 30.f : 0.f) +
+                                       (p2.isUpsideDown != p1.isUpsideDown ? 100.f : 0.f);
+                        auto& top = classTop[liveNext[i]->cls];
+                        auto better = [&](int aa, int bb) {
+                            if (dualScore[static_cast<size_t>(aa)] != dualScore[static_cast<size_t>(bb)])
+                                return dualScore[static_cast<size_t>(aa)] < dualScore[static_cast<size_t>(bb)];
+                            if (liveNext[static_cast<size_t>(aa)]->cost != liveNext[static_cast<size_t>(bb)]->cost)
+                                return liveNext[static_cast<size_t>(aa)]->cost < liveNext[static_cast<size_t>(bb)]->cost;
+                            return aa < bb;
+                        };
+                        auto pos = std::lower_bound(top.begin(), top.end(), static_cast<int>(i),
+                                                    [&](int aa, int bb) { return better(aa, bb); });
+                        top.insert(pos, static_cast<int>(i));
+                        if (static_cast<int>(top.size()) > topSize) top.pop_back();
+                    }
+                }
                 for (size_t i = 0; i < nNodes && static_cast<int>(pickedList.size()) < maxKeep; ++i) {
                     if (pickMark[i]) continue;
                     int& classUses = classCount[liveNext[i]->cls];
                     int& lineageUses = lineageCount[liveNext[i]->lin1];
+                    if (!classTop.empty() && classUses < quota) {
+                        auto it = classTop.find(liveNext[i]->cls);
+                        if (it != classTop.end()) {
+                            int chosen = -1;
+                            for (int cand : it->second)
+                                if (!pickMark[static_cast<size_t>(cand)]) {
+                                    chosen = cand;
+                                    break;
+                                }
+                            if (chosen >= 0) {
+                                ++classUses;
+                                if (chosen != static_cast<int>(i))
+                                    ++lineageCount[liveNext[static_cast<size_t>(chosen)]->lin1];
+                                else
+                                    ++lineageUses;
+                                pick(static_cast<size_t>(chosen));
+                                continue;
+                            }
+                        }
+                    }
                     if (classUses < quota || (lineageQuota > 0 && lineageUses < lineageQuota)) {
                         ++classUses;
                         ++lineageUses;
