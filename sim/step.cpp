@@ -757,6 +757,8 @@ namespace ap::sim {
             g.parkedSpeedNoEffects = false;
             updateTimeMod(g.p1, speed, false);
             if (g.isDualMode) updateTimeMod(g.p2, speed, false);
+            g.p1.parkedYStartValid = false;
+            g.p2.parkedYStartValid = false;
         }
         if (w.startYVelocity != 0.f) {
             float const yVelocity = std::max(-100.f, std::min(w.startYVelocity, 100.f));  // GD: setupLevelStart
@@ -1220,6 +1222,32 @@ namespace ap::sim {
         g.preDone = true;
     }
 
+    // A speed portal's impulse lands one tick after its gravity and x speed: on the activation tick
+    // the player already moves and falls at the new speed, but an impulse fired on the next tick
+    // still uses the old yStart (92269608@240 t=214: x speed and gravity are 0.9, the jump is the
+    // 0.7 impulse 10.62; the same holds for the ring in 136006378@240 t=4733). So keep the live value
+    // on the parked slot for that one tick and put it back when the tick ends.
+    static void applyParkedSpeed(Game& g, float speed, bool noEffects) {
+        Player* const players[2] = {&g.p1, &g.p2};
+        int const count = g.isDualMode ? 2 : 1;
+        for (int i = 0; i < count; ++i) {
+            Player& p = *players[i];
+            double const previous = p.yStart;
+            updateTimeMod(p, speed, noEffects);
+            if (p.yStart != previous) {
+                p.parkedYStart = p.yStart;
+                p.parkedYStartValid = true;
+                p.yStart = previous;
+            }
+        }
+    }
+
+    static void settleParkedYStart(Player& p) {
+        if (!p.parkedYStartValid) return;
+        p.yStart = p.parkedYStart;
+        p.parkedYStartValid = false;
+    }
+
     // one physics step: inputs, triggers, players, collisions, rotation, camera
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps) {
         EventGameScope const evScope(&g);
@@ -1333,13 +1361,14 @@ namespace ap::sim {
         if (g.spikeOn && g.spikeVerified && std::fabs(g.p1.x - g.spikeX) > 200.f &&
             (!g.isDualMode || std::fabs(g.p2.x - g.spikeX) > 200.f))
             g.spikeOn = false;
+        if (!betweenSteps) settleParkedYStart(g.p1);
+        if (!betweenSteps && g.isDualMode) settleParkedYStart(g.p2);
         if (g.parkedSpeed != 0.f) {
             float const speed = g.parkedSpeed;
             bool const noEffects = g.parkedSpeedNoEffects;
             g.parkedSpeed = 0;
             g.parkedSpeedNoEffects = false;
-            updateTimeMod(g.p1, speed, noEffects);
-            if (g.isDualMode) updateTimeMod(g.p2, speed, noEffects);
+            applyParkedSpeed(g, speed, noEffects);
         }
         if (g.trig.spawnAbuse && !g.died) {
             g.died = true;

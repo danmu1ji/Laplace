@@ -34,6 +34,7 @@ namespace ap::sim {
             if (p.x != q.x || p.y != q.y || p.lastX != q.lastX || p.lastY != q.lastY ||
                 p.yVelocity != q.yVelocity || p.playerSpeed != q.playerSpeed ||
                 p.speedMultiplier != q.speedMultiplier || p.yStart != q.yStart || p.gravity != q.gravity ||
+                p.parkedYStart != q.parkedYStart || p.parkedYStartValid != q.parkedYStartValid ||
                 p.gravityMod != q.gravityMod || p.vehicleSize != q.vehicleSize ||
                 p.hitboxSize != q.hitboxSize || p.width != q.width || p.height != q.height ||
                 p.scaleX != q.scaleX || p.scaleY != q.scaleY ||

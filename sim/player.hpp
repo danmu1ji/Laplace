@@ -16,6 +16,10 @@ namespace ap::sim {
         double yVelocity = 0;
         double speedMultiplier = 5.7700018882751465;
         double yStart = 11.180031776428223;
+        // the yStart a speed portal installed, held back for one tick while yStart still carries the
+        // previous speed's impulse (see applyParkedSpeed in step.cpp)
+        double parkedYStart = 0;
+        bool parkedYStartValid = false;
         double gravity = 0.9581990242004395;
         double totalTime = 0;
         double accelerationOrSpeed = 0;
