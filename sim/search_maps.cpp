@@ -125,8 +125,11 @@ namespace ap::sim {
             auto gameplay = [](Obj const& o) {
                 return o.type != Decoration && !o.trigger && !o.disabled && o.type != Modifier && o.type != CollisionObject && o.rect.w < 3000.f && o.rect.h < 3000.f;
             };
+            std::vector<Obj const*> playable;
+            playable.reserve(w.objs.size());
             for (auto const& o : w.objs)
                 if (gameplay(o)) {
+                    playable.push_back(&o);
                     minX = std::min(minX, o.rect.x);
                     maxX = std::max(maxX, o.rect.x + o.rect.w);
                 }
@@ -136,8 +139,8 @@ namespace ap::sim {
             if (numCols > 20000000) return;
             std::vector<float> colLo(numCols, 1e30f);
             std::vector<float> colHi(numCols, -1e30f);
-            for (auto const& o : w.objs) {
-                if (!gameplay(o)) continue;
+            for (Obj const* op : playable) {
+                Obj const& o = *op;
                 size_t const firstCol = static_cast<size_t>(std::max(0.f, (o.rect.x - extent.x0) / 30.f));
                 size_t const lastCol = std::min(
                         numCols - 1, static_cast<size_t>(std::max(0.f, (o.rect.x + o.rect.w - extent.x0) / 30.f)));
@@ -170,11 +173,30 @@ namespace ap::sim {
                 }
                 return true;
             };
-            for (auto const& o : w.objs)
+            std::vector<Obj const*> collidableObjs;
+            std::vector<Obj const*> columnObjs;
+            std::vector<Obj const*> teleports;
+            collidableObjs.reserve(w.objs.size() / 2);
+            columnObjs.reserve(w.objs.size() / 2);
+            std::vector<char> carriedGroups(static_cast<size_t>(w.maxGroup) + 2, 0);
+            bool anyCarried = false;
+            for (auto const& o : w.objs) {
+                if (o.cls == 1 && o.id == ObjId::MoveTrigger && (o.tf(Obj::TF_LockPX) || o.tf(Obj::TF_LockCX))) {
+                    int const tg = w.trigOf(o).targetGroup;
+                    if (tg > 0 && tg <= w.maxGroup) {
+                        carriedGroups[static_cast<size_t>(tg)] = 1;
+                        anyCarried = true;
+                    }
+                }
+                bool const isTeleport = o.cls == 1 && (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea);
+                if (isTeleport) teleports.push_back(&o);
                 if (collidable(o)) {
+                    collidableObjs.push_back(&o);
+                    if (!isTeleport) columnObjs.push_back(&o);
                     minX = std::min(minX, o.rect.x);
                     maxX = std::max(maxX, o.rect.maxX());
                 }
+            }
             if (!(minX < maxX) || maxX - minX > 3.0e6f) return;
             hull.x0 = minX;
             size_t const n = static_cast<size_t>((maxX - minX) / VoidHull::kCol) + 2;
@@ -182,14 +204,14 @@ namespace ap::sim {
             std::vector<float> colBot(n, 1e30f);
             std::vector<char> nearTeleport(n, 0);
             std::vector<char> hasStatic(n, 0);
-            for (auto const& o : w.objs) {
-                if (o.cls == 1 && (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea)) {
-                    int const col = static_cast<int>(std::floor((o.x - minX) / VoidHull::kCol));
-                    for (int k = std::max(0, col - 100); k <= col && static_cast<size_t>(k) < n; ++k)
-                        nearTeleport[static_cast<size_t>(k)] = 1;
-                    continue;
-                }
-                if (!collidable(o)) continue;
+            for (Obj const* op : teleports) {
+                Obj const& o = *op;
+                int const col = static_cast<int>(std::floor((o.x - minX) / VoidHull::kCol));
+                for (int k = std::max(0, col - 100); k <= col && static_cast<size_t>(k) < n; ++k)
+                    nearTeleport[static_cast<size_t>(k)] = 1;
+            }
+            for (Obj const* op : columnObjs) {
+                Obj const& o = *op;
                 if (!o.movable) {
                     int const staticC0 = std::max(0, static_cast<int>(std::floor((o.rect.x - minX) / VoidHull::kCol)));
                     int const staticC1 =
@@ -204,35 +226,23 @@ namespace ap::sim {
                     colBot[static_cast<size_t>(c)] = std::min(colBot[static_cast<size_t>(c)], o.rect.y);
                 }
             }
-            {
-                std::vector<char> carriedGroups(static_cast<size_t>(w.maxGroup) + 2, 0);
-                bool any = false;
-                for (auto const& o : w.objs) {
-                    int const tg = w.trigOf(o).targetGroup;
-                    if (o.cls == 1 && o.id == ObjId::MoveTrigger && (o.tf(Obj::TF_LockPX) || o.tf(Obj::TF_LockCX)) &&
-                        tg > 0 && tg <= w.maxGroup) {
-                        carriedGroups[static_cast<size_t>(tg)] = 1;
-                        any = true;
+            if (anyCarried)
+                for (Obj const* op : collidableObjs) {
+                    Obj const& o = *op;
+                    bool carried = false;
+                    for (short group : w.groupsOf(o)) {
+                        if (group > 0 && group <= w.maxGroup && carriedGroups[static_cast<size_t>(group)]) {
+                            carried = true;
+                            break;
+                        }
+                    }
+                    if (!carried) continue;
+                    int const c0 = std::max(0, static_cast<int>(std::floor((o.rect.x - minX) / VoidHull::kCol)));
+                    for (size_t c = static_cast<size_t>(c0); c < n; ++c) {
+                        colTop[c] = std::max(colTop[c], o.rect.maxY());
+                        colBot[c] = std::min(colBot[c], o.rect.y);
                     }
                 }
-                if (any)
-                    for (auto const& o : w.objs) {
-                        if (!collidable(o)) continue;
-                        bool carried = false;
-                        for (short group : w.groupsOf(o)) {
-                            if (group > 0 && group <= w.maxGroup && carriedGroups[static_cast<size_t>(group)]) {
-                                carried = true;
-                                break;
-                            }
-                        }
-                        if (!carried) continue;
-                        int const c0 = std::max(0, static_cast<int>(std::floor((o.rect.x - minX) / VoidHull::kCol)));
-                        for (size_t c = static_cast<size_t>(c0); c < n; ++c) {
-                            colTop[c] = std::max(colTop[c], o.rect.maxY());
-                            colBot[c] = std::min(colBot[c], o.rect.y);
-                        }
-                    }
-            }
             int const ahead = static_cast<int>(VoidHull::kAhead / VoidHull::kCol);
             hull.top.assign(n, 1e30f);
             hull.bot.assign(n, -1e30f);
@@ -267,8 +277,11 @@ namespace ap::sim {
             auto gameplay = [](Obj const& o) {
                 return o.type != Decoration && !o.trigger && !o.disabled && o.type != Modifier && o.type != CollisionObject && o.rect.w < 3000.f && o.rect.h < 3000.f;
             };
+            std::vector<Obj const*> playable;
+            playable.reserve(w.objs.size());
             for (auto const& o : w.objs) {
                 if (!gameplay(o)) continue;
+                playable.push_back(&o);
                 minX = std::min(minX, o.rect.x);
                 maxX = std::max(maxX, o.rect.maxX());
                 minY = std::min(minY, o.rect.y);
@@ -285,10 +298,15 @@ namespace ap::sim {
                 return;
             }
             grid.d.assign(static_cast<size_t>(grid.nx) * static_cast<size_t>(grid.ny), 255);
-            std::vector<int> frontier;
-            std::vector<int> nextFrontier;
-            for (auto const& o : w.objs) {
-                if (!gameplay(o)) continue;
+            std::vector<uint32_t> frontier;
+            std::vector<uint32_t> nextFrontier;
+            bool const packCell = grid.nx <= 65536 && grid.ny <= 65536;
+            auto pushCell = [&](int cx, int cy) {
+                if (packCell) frontier.push_back(static_cast<uint32_t>(cx) | (static_cast<uint32_t>(cy) << 16));
+                else frontier.push_back(static_cast<uint32_t>(cy * grid.nx + cx));
+            };
+            for (Obj const* op : playable) {
+                Obj const& o = *op;
                 int const cx0 = static_cast<int>((o.rect.x - grid.x0) / EmptyGrid::kCell);
                 int const cx1 = static_cast<int>((o.rect.maxX() - grid.x0) / EmptyGrid::kCell);
                 int const cy0 = static_cast<int>((o.rect.y - grid.y0) / EmptyGrid::kCell);
@@ -299,27 +317,30 @@ namespace ap::sim {
                                 static_cast<size_t>(cy) * static_cast<size_t>(grid.nx) + static_cast<size_t>(cx);
                         if (grid.d[i] != 0) {
                             grid.d[i] = 0;
-                            frontier.push_back(static_cast<int>(i));
+                            pushCell(cx, cy);
                         }
                     }
             }
             for (int dist = 1; dist <= kEmptyCells && !frontier.empty(); ++dist) {
                 nextFrontier.clear();
-                for (int i : frontier) {
-                    int const cx = i % grid.nx;
-                    int const cy = i / grid.nx;
-                    for (int dy = -1; dy <= 1; ++dy)
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            int const x = cx + dx;
-                            int const y = cy + dy;
-                            if (x < 0 || y < 0 || x >= grid.nx || y >= grid.ny) continue;
-                            size_t const j =
-                                    static_cast<size_t>(y) * static_cast<size_t>(grid.nx) + static_cast<size_t>(x);
+                for (uint32_t v : frontier) {
+                    int const cx = packCell ? static_cast<int>(v & 0xffffu) : static_cast<int>(v % static_cast<uint32_t>(grid.nx));
+                    int const cy = packCell ? static_cast<int>(v >> 16) : static_cast<int>(v / static_cast<uint32_t>(grid.nx));
+                    int const yLo = std::max(0, cy - 1);
+                    int const yHi = std::min(grid.ny - 1, cy + 1);
+                    int const xLo = std::max(0, cx - 1);
+                    int const xHi = std::min(grid.nx - 1, cx + 1);
+                    for (int y = yLo; y <= yHi; ++y) {
+                        size_t const row = static_cast<size_t>(y) * static_cast<size_t>(grid.nx);
+                        for (int x = xLo; x <= xHi; ++x) {
+                            size_t const j = row + static_cast<size_t>(x);
                             if (grid.d[j] > dist) {
                                 grid.d[j] = static_cast<uint8_t>(dist);
-                                nextFrontier.push_back(static_cast<int>(j));
+                                if (packCell) nextFrontier.push_back(static_cast<uint32_t>(x) | (static_cast<uint32_t>(y) << 16));
+                                else nextFrontier.push_back(static_cast<uint32_t>(y * grid.nx + x));
                             }
                         }
+                    }
                 }
                 std::swap(frontier, nextFrontier);
             }

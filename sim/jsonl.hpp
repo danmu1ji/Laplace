@@ -15,36 +15,17 @@ namespace ap::jsonl {
 
     // skips ASCII JSON whitespace in [p, end)
     inline void skipWs(char const*& p, char const* end) noexcept {
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+        if (__builtin_expect(p >= end || static_cast<unsigned char>(*p) > ' ', 1)) return;
+        while (p < end) {
+            char const c = *p;
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') break;
+            ++p;
+        }
     }
 
-    // parses a JSON number token into double without heap allocation; exact IEEE-754 via std::from_chars
-    inline bool parseNumberDouble(char const*& p, char const* end, double& out) noexcept {
+    // Exact fallback for numbers outside the 15-significant-digit fast path.
+    [[gnu::noinline]] inline bool parseNumberDoubleSlow(char const*& p, char const* end, double& out) noexcept {
         char const* start = p;
-        if (start >= end) return false;
-        // Fast path for plain decimal integers up to 15 digits (covers >70% of JSONL fields).
-        bool neg = false;
-        char const* q = start;
-        if (*q == '-') {
-            neg = true;
-            ++q;
-        } else if (*q == '+') {
-            ++q;
-        }
-        if (q < end && static_cast<unsigned char>(*q - '0') <= 9u) {
-            uint64_t acc = 0;
-            char const* d0 = q;
-            while (q < end && static_cast<unsigned char>(*q - '0') <= 9u && (q - d0) < 15) {
-                acc = acc * 10u + static_cast<uint64_t>(*q - '0');
-                ++q;
-            }
-            if (q == end || (*q != '.' && *q != 'e' && *q != 'E' && static_cast<unsigned char>(*q - '0') > 9u &&
-                             *q != 'i' && *q != 'n' && *q != 'f' && *q != 'a')) {
-                p = q;
-                out = neg ? (acc == 0 ? -0.0 : -static_cast<double>(acc)) : static_cast<double>(acc);
-                return true;
-            }
-        }
         while (p < end) {
             unsigned char const c = static_cast<unsigned char>(*p);
             if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' || c == 'i' ||
@@ -80,13 +61,141 @@ namespace ap::jsonl {
         return true;
     }
 
+    // parses a JSON number token into double without heap allocation; exact IEEE-754.
+    // Fast path: plain decimals with <=15 significant digits and |exp10|<=22 use a single
+    // exact pow10 multiply/divide; anything else goes through from_chars/strtod.
+    [[gnu::always_inline]] inline bool parseNumberDouble(char const*& p, char const* end, double& out) noexcept {
+        char const* start = p;
+        if (start >= end) return false;
+        char const* q = start;
+        bool neg = false;
+        if (*q == '-') {
+            neg = true;
+            ++q;
+        } else if (*q == '+') {
+            ++q;
+        }
+        if (q >= end) return parseNumberDoubleSlow(p, end, out);
+        uint64_t m = 0;
+        int ndig = 0;
+        int frac = 0;
+        bool const firstDigit = static_cast<unsigned char>(*q - '0') <= 9u;
+        if (firstDigit) {
+            m = static_cast<uint64_t>(*q - '0');
+            ndig = 1;
+            ++q;
+            while (q < end) {
+                unsigned const d = static_cast<unsigned>(*q - '0');
+                if (d > 9u) break;
+                if (ndig >= 15) return parseNumberDoubleSlow(p, end, out);
+                m = m * 10u + d;
+                ++ndig;
+                ++q;
+            }
+            if (q >= end || (*q != '.' && *q != 'e' && *q != 'E')) {
+                if (q < end && (*q == 'i' || *q == 'n' || *q == 'f' || *q == 'a'))
+                    return parseNumberDoubleSlow(p, end, out);
+                p = q;
+                double const v = static_cast<double>(m);
+                out = neg ? -v : v;
+                return true;
+            }
+        } else {
+            return parseNumberDoubleSlow(p, end, out);
+        }
+        bool hasDot = false;
+        if (q < end && *q == '.') {
+            hasDot = true;
+            ++q;
+            while (q < end) {
+                unsigned const d = static_cast<unsigned>(*q - '0');
+                if (d > 9u) break;
+                ++frac;
+                if (m != 0 || d != 0) {
+                    if (ndig >= 15) return parseNumberDoubleSlow(p, end, out);
+                    m = m * 10u + d;
+                    ++ndig;
+                }
+                ++q;
+            }
+        }
+        int exp10 = -frac;
+        bool hasExp = false;
+        if (q < end && (*q == 'e' || *q == 'E')) {
+            hasExp = true;
+            ++q;
+            bool eneg = false;
+            if (q < end && (*q == '+' || *q == '-')) {
+                eneg = (*q == '-');
+                ++q;
+            }
+            if (q >= end || static_cast<unsigned char>(*q - '0') > 9u)
+                return parseNumberDoubleSlow(p, end, out);
+            int e = 0;
+            while (q < end) {
+                unsigned const d = static_cast<unsigned>(*q - '0');
+                if (d > 9u) break;
+                if (e < 1000) e = e * 10 + static_cast<int>(d);
+                ++q;
+            }
+            if (e > 22) return parseNumberDoubleSlow(p, end, out);
+            exp10 += eneg ? -e : e;
+        }
+        if (hasDot || hasExp) {
+            if (q < end && *q != ',' && *q != '}' && *q != ']' && *q != ' ' && *q != '\t' && *q != '\n' &&
+                *q != '\r')
+                return parseNumberDoubleSlow(p, end, out);
+        } else if (q < end && (*q == 'i' || *q == 'n' || *q == 'f' || *q == 'a')) {
+            return parseNumberDoubleSlow(p, end, out);
+        }
+        if (exp10 < -22 || exp10 > 22) return parseNumberDoubleSlow(p, end, out);
+        static constexpr double kPow10[23] = {
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+            1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+        };
+        double v = static_cast<double>(m);
+        if (exp10 > 0) v *= kPow10[exp10];
+        else if (exp10 < 0) v /= kPow10[-exp10];
+        p = q;
+        out = neg ? -v : v;
+        return true;
+    }
+
     // scans a JSON string starting at '"', returning raw contents between quotes without allocating
     inline bool parseRawStringView(char const*& p, char const* end, std::string_view& out, bool& hasEscape) noexcept {
         if (p >= end || *p != '"') return false;
         ++p;
         char const* s0 = p;
         hasEscape = false;
-        while (p < end && *p != '"') {
+        auto hasByte = [](uint64_t v, uint8_t b) noexcept -> uint64_t {
+            uint64_t const x = v ^ (0x0101010101010101ULL * b);
+            return (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+        };
+        for (;;) {
+            while (p + 8 <= end) {
+                uint64_t w = 0;
+                std::memcpy(&w, p, 8);
+                uint64_t const mask = hasByte(w, '"') | hasByte(w, '\\');
+                if (!mask) {
+                    p += 8;
+                    continue;
+                }
+                p += static_cast<size_t>(__builtin_ctzll(mask) >> 3);
+                if (*p == '"') {
+                    out = std::string_view(s0, static_cast<size_t>(p - s0));
+                    ++p;
+                    return true;
+                }
+                hasEscape = true;
+                if (p + 1 >= end) return false;
+                p += 2;
+            }
+            if (p >= end) return false;
+            if (*p == '"') {
+                out = std::string_view(s0, static_cast<size_t>(p - s0));
+                ++p;
+                return true;
+            }
             if (*p == '\\' && p + 1 < end) {
                 hasEscape = true;
                 p += 2;
@@ -94,10 +203,6 @@ namespace ap::jsonl {
                 ++p;
             }
         }
-        if (p >= end) return false;
-        out = std::string_view(s0, static_cast<size_t>(p - s0));
-        ++p;
-        return true;
     }
 
     // decodes a raw JSON string slice using the same rules as Parser::string (\n and \t decoded, else literal)
