@@ -850,7 +850,6 @@ namespace ap::sim {
         nodesPrev = 0;
         localCtx = std::vector<TrigLocalCtx>(static_cast<size_t>(nThreads));
         part = std::vector<std::vector<size_t>>(static_cast<size_t>(nThreads));
-        partCursor = std::vector<PaddedCursor>(static_cast<size_t>(nThreads));
         debtTickMark = -1;
     }
 

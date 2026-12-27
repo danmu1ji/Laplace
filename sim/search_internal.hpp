@@ -30,6 +30,15 @@ namespace ap::sim::search_impl {
     // 4 seconds of play at the game's 240 steps per second: how far back a restart or a revisit kill still counts as recent
     constexpr int kFourSeconds = 4 * 240;
 
+    // live states per expansion worker: the split is a function of the layer size only, never of measured speed
+    constexpr int kNodesPerWorker = 6;
+
+    // live debt tries: simulated states the search burns per level tick (see limitLiveDebtTries). 480 level ticks per
+    // second was the old wall-clock rate, and a search that is slower than that per tick is the one to skip.
+    constexpr double kDebtSimTicksPerLevelTick = 3000.0;
+    // ignore the first ~2 s of a run, as the wall-clock version did (2 s at the same nominal rate)
+    constexpr long kDebtSimTicksWarmup = 1000000;
+
     struct Key {
         int32_t x;
         int32_t y;
@@ -1267,18 +1276,6 @@ namespace ap::sim::search_impl {
         }
     };
 
-    struct alignas(64) PaddedCursor {
-        std::atomic<size_t> v{0};
-        PaddedCursor() = default;
-        PaddedCursor(PaddedCursor const&) = delete;
-        PaddedCursor& operator=(PaddedCursor const&) = delete;
-        PaddedCursor(PaddedCursor&& o) noexcept : v(o.v.load(std::memory_order_relaxed)) {}
-        PaddedCursor& operator=(PaddedCursor&& o) noexcept {
-            v.store(o.v.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            return *this;
-        }
-    };
-
     struct Node {
         Game* g = nullptr;
         uint8_t owner = 0;
@@ -1844,6 +1841,10 @@ namespace ap::sim::search_impl {
         long slowWaits = 0;
         std::atomic<long> lateStarts{0};
 
+        // bit w is set after worker w claimed the last generation: a caller that splits work statically replays the
+        // share of a worker that started too late to claim (see expandLayer)
+        uint64_t claimedMask() const { return m_claimed.load(std::memory_order_acquire); }
+
         // runs job(worker) on workers 0 to use - 1; callers MUST be work-stealing (late workers may skip after job(0) returns)
         template <class F>
         void run(F&& job, int use) {
@@ -1856,6 +1857,7 @@ namespace ap::sim::search_impl {
             m_ctx = const_cast<void*>(static_cast<void const*>(std::addressof(job)));
             m_fn = [](void* ctx, int w) { (*static_cast<Fn*>(ctx))(w); };
             uint64_t const nextGen = ++m_gen;
+            m_claimed.store(0, std::memory_order_relaxed);
             m_gate.store((nextGen << kGenShift) | kOpenBit | (static_cast<uint64_t>(use) << kUseShift),
                          std::memory_order_seq_cst);
             uint64_t const wakeAll = use >= 64 ? ~1ull : (((1ull << use) - 1ull) & ~1ull);
@@ -1899,7 +1901,7 @@ namespace ap::sim::search_impl {
 
         // runs the job on every worker
         template <class F>
-        void run(F&& job) { run(std::forward<F>(job), m_T); }
+        void run(F&& job) { run(job, m_T); }
 
     private:
         static constexpr uint64_t kActiveMask = 0xfffu;
@@ -1957,6 +1959,7 @@ namespace ap::sim::search_impl {
                     continue;
                 }
                 seen = gen;
+                if (myBit) m_claimed.fetch_or(myBit, std::memory_order_acq_rel);
                 auto const fn = m_fn;
                 void* const ctx = m_ctx;
                 fn(ctx, worker);
@@ -1983,6 +1986,7 @@ namespace ap::sim::search_impl {
         uint64_t m_gen = 0;
         alignas(64) std::atomic<uint64_t> m_gate{0};
         alignas(64) std::atomic<uint64_t> m_parkedMask{0};
+        alignas(64) std::atomic<uint64_t> m_claimed{0};
         alignas(64) std::atomic<bool> m_mainWaiting{false};
         alignas(64) std::atomic<bool> m_quit{false};
     };
@@ -2445,7 +2449,6 @@ namespace ap::sim::search_impl {
         long nodesPrev;
         std::vector<TrigLocalCtx> localCtx;
         std::vector<std::vector<size_t>> part;
-        std::vector<PaddedCursor> partCursor;
         std::atomic<long> simulated{0};
         long debtTickMark;
         std::vector<std::vector<std::pair<int32_t, uint8_t>>> history;
@@ -2558,7 +2561,6 @@ namespace ap::sim::search_impl {
         float layerQV;
         bool fineNow;
         bool lineageBoundary;
-        size_t chunk;
         void expand(int worker);
         // what expandNode needs from the worker running it (references to the locals of expand)
         struct ExpandWorker {
@@ -2684,7 +2686,6 @@ namespace ap::sim::search_impl {
         void finishChild(ExpandWorker& wk, ParentInfo& pn, int ai, ChildStep& c);
         size_t nNodes;
         std::chrono::steady_clock::time_point expandStart;
-        int perThread;
         int nWorkers;
         int useThreads = 1;
         struct WorkerTune {

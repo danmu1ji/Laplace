@@ -146,8 +146,6 @@ namespace ap::sim {
         } else
             for (size_t i = 0; i < nLive; ++i)
                 part[live[i]->owner < static_cast<uint8_t>(nThreads) ? live[i]->owner : 0].push_back(i);
-        for (int w = 0; w < nThreads; ++w) partCursor[static_cast<size_t>(w)].v.store(0, std::memory_order_relaxed);
-        chunk = std::clamp<size_t>(nLive / (static_cast<size_t>(useThreads) * 24), 1, 16);
     }
 
     // adds the kills the workers counted to the stats and remembers where the last kill of each kind happened

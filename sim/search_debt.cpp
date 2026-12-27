@@ -331,7 +331,6 @@ namespace ap::sim {
     // live mode: no try for a plain portal miss when the search is short on time or close to the player
     auto SearchRun::limitLiveDebtTries() -> void {
         if (portalOnly && *debtRungOf < kNLadder) {
-            double const elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
             bool waveExit = flyDebt;
             if (!waveExit && !liveNext.empty() && liveNext[0]->g && liveNext[0]->g->p1.isDart) {
                 auto it = std::lower_bound(cues.passX.begin(), cues.passX.end(), std::make_pair(lastLiveX - 900.f, -(1 << 30)));
@@ -341,8 +340,12 @@ namespace ap::sim {
                         break;
                     }
             }
-            if (!waveExit && opt.playedTicks && elapsed > 2.0 &&
-                static_cast<double>(tick - res.startTick) < 480.0 * tpsScale * elapsed)
+            // how much search this run burns per level tick is what the wall-clock rate check used to stand for: a
+            // loaded machine reported few ticks per second and accepted debts that an idle one still tried, which made
+            // the same level produce a different plan. The spend of the search itself does not depend on the machine.
+            long const sim = simulated.load(std::memory_order_relaxed);
+            if (!waveExit && opt.playedTicks && sim > kDebtSimTicksWarmup &&
+                static_cast<double>(tick - res.startTick) * kDebtSimTicksPerLevelTick < static_cast<double>(sim))
                 *debtRungOf = kNLadder;
             if (opt.playedTicks && tick - opt.playedTicks->load(std::memory_order_relaxed) < scaleTicks(480))
                 *debtRungOf = kNLadder;

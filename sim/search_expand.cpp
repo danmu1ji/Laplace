@@ -22,27 +22,17 @@ namespace ap::sim {
         auto const workStart = std::chrono::steady_clock::now();
 
         ExpandWorker wk{worker, out, seenLocal, nSteps, arena};
+        size_t const stride = static_cast<size_t>(nWorkers);
         for (int src = 0; src < nThreads; ++src) {
             int const srcWorker = (worker + src) % nThreads;
             auto const& srcList = part[static_cast<size_t>(srcWorker)];
-            auto& cursor = partCursor[static_cast<size_t>(srcWorker)].v;
             size_t const srcN = srcList.size();
-            for (;;) {
-                size_t const peek = cursor.load(std::memory_order_relaxed);
-                if (peek >= srcN) break;
-                size_t const rem = srcN - peek;
-                size_t const step = (nWorkers <= 1) ? chunk
-                                  : (rem > static_cast<size_t>(nWorkers) * 64) ? std::min<size_t>(chunk, 16)
-                                  : (rem > static_cast<size_t>(nWorkers) * 16) ? std::min<size_t>(chunk, 4)
-                                                                               : size_t{1};
-                size_t const chunkBegin = cursor.fetch_add(step, std::memory_order_relaxed);
-                if (chunkBegin >= srcN) break;
-                size_t const chunkEnd = std::min(srcN, chunkBegin + step);
-                nDone += static_cast<long>(chunkEnd - chunkBegin);
-                for (size_t k = chunkBegin; k < chunkEnd; ++k) {
-                    expandNode(wk, srcList[k]);
-                }
+            // static split: worker w takes entries w, w + nWorkers, ... of every part list, so which worker expands which
+            // state (and therefore the order children land in nextBuckets) never depends on thread timing
+            for (size_t k = static_cast<size_t>(worker); k < srcN; k += stride) {
+                expandNode(wk, srcList[k]);
             }
+            nDone += static_cast<long>((srcN + stride - 1 - static_cast<size_t>(worker)) / stride);
         }
         // Scatter final surviving Node* pointers by mergeHash shard while still hot in this worker's cache.
         if (nWorkers > 1) {
@@ -1142,22 +1132,26 @@ namespace ap::sim {
     auto SearchRun::expandLayer() -> void {
         nNodes = live.size();
         expandStart = std::chrono::steady_clock::now();
-        perThread = 6;
-        if (nodeCostUs > 0.0) perThread = std::clamp(static_cast<int>(32.0 / nodeCostUs), 1, 8);
-        nWorkers = std::min(useThreads, std::max(1, static_cast<int>((nNodes + static_cast<size_t>(perThread) - 1) / static_cast<size_t>(perThread))));
-        if (nNodes <= 8 && nodeCostUs < 40.0) nWorkers = 1;
-        if (nWorkers > 1 && nodeCostUs > 100.0 && nNodes < static_cast<size_t>(useThreads) * 16) chunk = 1;
+        nWorkers = std::min(useThreads, std::max(1, static_cast<int>((nNodes + static_cast<size_t>(kNodesPerWorker) - 1) /
+                                                                   static_cast<size_t>(kNodesPerWorker))));
+        // the split must be a function of the layer only: taking nWorkers from measured node cost made the same level
+        // search a different tree on a loaded machine
         if (nWorkers == 1) {
             for (int w = 1; w < nThreads; ++w) nextBuckets[static_cast<size_t>(w)].clear();
             expand(0);
         } else {
-            // Clear worker buckets and shards up front: open-gate Pool may skip late workers after job(0) drains work.
+            // clear worker buckets and shards up front so a replayed worker appends to an empty bucket
             for (int w = 1; w < nThreads; ++w) {
                 nextBuckets[static_cast<size_t>(w)].clear();
                 for (auto& sl : shardLists[static_cast<size_t>(w)]) sl.clear();
             }
             for (auto& sl : shardLists[0]) sl.clear();
             pool->run([&](int w) { expand(w); }, nWorkers);
+            // a worker that started too late to claim the layer skips it, so replay its fixed share here in worker order:
+            // the tree then matches an idle machine exactly instead of losing states (and pushing spend into wall time)
+            uint64_t const ran = pool->claimedMask();
+            for (int w = 1; w < nWorkers; ++w)
+                if ((ran & (1ull << w)) == 0u) expand(w);
         }
         if (nThreads > 1)
             for (auto& ctx : localCtx) trigLocalFlush(ctx);
