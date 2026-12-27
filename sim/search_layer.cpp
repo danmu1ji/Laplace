@@ -613,7 +613,7 @@ namespace ap::sim {
                         scoutMax = std::min(opt.beamWidth, flying ? 36 : 36);
                 }
                 scoutMax = std::max(scoutMax, wideOver ? std::min(zFloor, beam) : zFloor);
-                if (wideOver) scoutMax = std::min(scoutMax, beam);
+                if (wideOver) scoutMax = std::min(std::max(scoutMax, opt.beamWidth), beam);
                 if (scoutMax < beamEff) {
                     beamEff = scoutMax;
                     ++res.stats.adaptNarrow;
