@@ -1406,24 +1406,12 @@ namespace ap::sim {
         p.dashArtSign = ((p.isSideways != p.isUpsideDown) ? -1.f : 1.f) * p.gravityMod;
     }
 
-    // ends the dash, cube and ball keep the angle of their dash spin (288 degrees per 0.3s, one frame per step)
+    // ends the dash; the player's rotation stays at the dash angle
     void stopDashing(Game& g, Player& p) {
         if (!p.isDashing) return;
         p.isDashing = false;
         p.lastLandTime = 0;
         p.dashRing = 0;
-        if (!p.isShip && !p.isBird && !p.isDart && !p.isSwing && !p.isRobot && !p.isSpider) {
-            int const frames = std::max(0, g.tick - p.dashArtTick - 1);
-            float const stepSecF = (!g.world || g.world->tps == 240.0) ? (1.f / 240.f) : static_cast<float>(g.world->stepSec());
-            float const rotation = p.dashArtSign * (288.f / 0.3f) * stepSecF * static_cast<float>(frames);
-            if (p.rotation != rotation) {
-                p.rotation = rotation;
-                playerMoved(p);
-            }
-            bool const modPlays = g.world && (g.world->modPlays || g.world->frameCadence > 1);
-            p.rotUncertain = !modPlays;
-            p.rotUnc = modPlays ? 0.f : 18.f;
-        }
         if (p.isBall) runBallRotation(p, 1.f);
         trigGameEvent(g, GameEvent::DashStop, 0, p.uniqueID);
     }
