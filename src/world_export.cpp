@@ -367,21 +367,16 @@ namespace ap {
             data.useOuterOb = o->m_shouldUseOuterOb;
             data.hasNoEffects = o->m_hasNoEffects;
             if (o->m_objectID == 2065) data.animOnTrigger = static_cast<EnhancedGameObject*>(o)->m_animateOnTrigger;
+            // rings, dash rings and teleport portals are all EffectGameObject subclasses, so the other objects
+            // (most of a level) need no typeinfo_cast. Object type is no use here: portals are RingObjects too,
+            // and some of them carry the decoration type.
+            bool const effectClass = o->m_classType == GameObjectClassType::Effect;
             {
-                auto const t = o->m_objectType;
-                bool const ringType = t == GameObjectType::YellowJumpRing || t == GameObjectType::PinkJumpRing ||
-                    t == GameObjectType::GravityRing || t == GameObjectType::GreenRing ||
-                    t == GameObjectType::DropRing || t == GameObjectType::RedJumpRing ||
-                    t == GameObjectType::CustomRing || t == GameObjectType::DashRing ||
-                    t == GameObjectType::GravityDashRing || t == GameObjectType::SpiderOrb ||
-                    t == GameObjectType::TeleportOrb;
-                if (ringType) {
-                    auto* ring = typeinfo_cast<RingObject*>(o);
-                    if (!ring && t == GameObjectType::CustomRing) ring = static_cast<RingObject*>(o);
-                    if (ring) {
-                        data.claimTouch = ring->m_claimTouch;
-                        data.ringSpawnOnly = ring->m_isSpawnOnly;
-                    }
+                auto* ring = effectClass ? typeinfo_cast<RingObject*>(o) : nullptr;
+                if (!ring && o->m_objectType == GameObjectType::CustomRing) ring = static_cast<RingObject*>(o);
+                if (ring) {
+                    data.claimTouch = ring->m_claimTouch;
+                    data.ringSpawnOnly = ring->m_isSpawnOnly;
                 }
             }
             if (o->m_shouldUseOuterOb && o->m_orientedBox) {
@@ -534,10 +529,9 @@ namespace ap {
             data.moveOpt = *reinterpret_cast<bool const*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjOptimized);
 #endif
             {
-                TeleportPortalObject* teleport = nullptr;
-                if (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb) {
-                    teleport = typeinfo_cast<TeleportPortalObject*>(o);
-                    if (!teleport) teleport = static_cast<TeleportPortalObject*>(o);
+                auto* teleport = effectClass ? typeinfo_cast<TeleportPortalObject*>(o) : nullptr;
+                if (!teleport && (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb)) {
+                    teleport = static_cast<TeleportPortalObject*>(o);
                 }
                 if (teleport) {
                     w.trigMut(data).tpOrange = teleport->m_orangePortal ? teleport->m_orangePortal->m_uniqueID : 0;
@@ -571,16 +565,14 @@ namespace ap {
             }
             {
                 bool const dashType = o->m_objectType == GameObjectType::DashRing || o->m_objectType == GameObjectType::GravityDashRing;
-                if (dashType) {
-                    auto* dashRing = typeinfo_cast<DashRingObject*>(o);
-                    if (!dashRing) dashRing = static_cast<DashRingObject*>(o);
-                    if (dashRing) {
+                auto* dashRing = effectClass ? typeinfo_cast<DashRingObject*>(o) : nullptr;
+                if (!dashRing && dashType) dashRing = static_cast<DashRingObject*>(o);
+                if (dashRing) {
                     w.trigMut(data).dashSpeed = dashRing->m_dashSpeed;
                     w.trigMut(data).endBoost = dashRing->m_endBoost;
                     w.trigMut(data).maxDuration = dashRing->m_maxDuration;
-                        data.allowCollide = dashRing->m_allowCollide;
-                        data.stopSlide = dashRing->m_stopSlide;
-                    }
+                    data.allowCollide = dashRing->m_allowCollide;
+                    data.stopSlide = dashRing->m_stopSlide;
                 }
                 if (dashType && !(w.trigMut(data).dashSpeed > 0.f)) w.trigMut(data).dashSpeed = 1.f;
             }
