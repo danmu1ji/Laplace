@@ -34,6 +34,10 @@ jobs:
           combine: true
           target: ${{ matrix.config.target }}
           build-config: ${{ matrix.config.build-type || 'Release' }}
+          # Bundled PGO profile (tools/pgo/laplace.profdata) + thin LTO. PGO is
+          # skipped automatically if the runner's Clang cannot read the profile.
+          configure-args: -DLAPLACE_PGO=ON -DLAPLACE_LTO=ON
+          use-lto: true
 
   package:
     name: Package builds
