@@ -1257,20 +1257,14 @@ namespace ap::sim {
         for (auto const& cluster : w.portalClusters) {
             if (cluster.speed || cluster.members.empty()) continue;
             if (w.objs[static_cast<size_t>(cluster.members[0])].type != TeleportPortal) continue;
-            if (!(cluster.passX > frontX - 1800.f && cluster.passX - 15.f < frontX)) continue;
+            // stay near the dead end; older optional portals behind it are not required passages
+            if (!(cluster.passX > frontX - 600.f && cluster.passX - 15.f < frontX)) continue;
             float const midY = 0.5f * (cluster.yLo + cluster.yHi);
             if (std::fabs(midY - best.p1.y) > 900.f) continue;
-            bool taken = false;
             bool anyActive = false;
-            for (int member : cluster.members) {
-                auto const* state = best.osFind(member);
-                if (state && (state->activatedByPlayer1 || state->activatedByPlayer2 || state->activated)) {
-                    taken = true;
-                    break;
-                }
+            for (int member : cluster.members)
                 if (!const_cast<Game&>(best).obj(member).disabled()) anyActive = true;
-            }
-            if (taken || !anyActive) continue;
+            if (clusterTaken(best, cluster) || !anyActive) continue;
             bool known = false;
             for (auto const& extra : cues.extra)
                 if (extra.learned && !extra.members.empty() && extra.members[0] == cluster.members[0]) {
@@ -1444,6 +1438,8 @@ namespace ap::sim {
         }
         if (!lowWidth) spot->lowLayerWidth = false;
         int const progTol = scaleTicks(6);
+        // never declare exhaustion from a spot the search already got past
+        bool const atFurthest = static_cast<size_t>(tick - res.startTick) + 1 >= furthest.size();
         bool const tinyAnchor = lastRestartRoots <= 4 && peakLayerSinceRestart <= 16 &&
                                 (!soft.empty() || hard.size() > 1);
         bool const nothingEarlier = (soft.empty() && hard.size() <= 1) || rootTick == res.startTick;
@@ -1465,7 +1461,7 @@ namespace ap::sim {
             bool const saturatedRealKiller = domKiller > 0 && peakLayerSinceRestart >= wideTarget &&
                                              total > 0 && domCount * 10 >= total * 7 &&
                                              !tinyAnchor && !anchorDebtRose;
-            if (nothingEarlier || (popStreak >= 2 && domKiller != 0) || saturatedRealKiller) {
+            if (atFurthest && (nothingEarlier || (popStreak >= 2 && domKiller != 0) || saturatedRealKiller)) {
                 if (debugOptions().check)
                     std::fprintf(stderr,
                                  "[exhausted] tick %d (x~%.0f) : killer %d exhausted after single wide funnel probe (max tick %d, layer %zu, peak %d, popStreak %d) ; stopping\n",
@@ -1503,8 +1499,8 @@ namespace ap::sim {
             }
         }
         if (isWide && isFine && (isGap1 || isWideProbeGap)) {
-            if ((spot->fullCapAttempts >= 2 || rootTick == res.startTick) && spot->triedWide && spot->triedFine &&
-                spot->triedGap1 &&
+            if (atFurthest && (spot->fullCapAttempts >= 2 || rootTick == res.startTick) && spot->triedWide &&
+                spot->triedFine && spot->triedGap1 &&
                 (nothingEarlier || popStreak >= 2 || (popStreak >= 1 && domKiller != 0 && !tinyAnchor))) {
                 if (debugOptions().check)
                     std::fprintf(stderr,
@@ -1563,20 +1559,14 @@ namespace ap::sim {
                 bool const behindStart = bestGame.p1.isGoingLeft ? (cluster.passX >= start.p1.x)
                                                                  : (cluster.passX <= start.p1.x);
                 if (behindStart) continue;
-                if (!(cluster.passX > frontX - 1800.f && cluster.passX - 15.f < frontX)) continue;
+                // stay near the dead end; older optional portals behind it are not required passages
+                if (!(cluster.passX > frontX - 600.f && cluster.passX - 15.f < frontX)) continue;
                 float const midY = 0.5f * (cluster.yLo + cluster.yHi);
                 if (std::fabs(midY - bestGame.p1.y) > 900.f) continue;
-                bool taken = false;
                 bool anyActive = false;
-                for (int member : cluster.members) {
-                    auto const* state = bestGame.osFind(member);
-                    if (state && (state->activatedByPlayer1 || state->activatedByPlayer2 || state->activated)) {
-                        taken = true;
-                        break;
-                    }
+                for (int member : cluster.members)
                     if (!const_cast<Game&>(bestGame).obj(member).disabled()) anyActive = true;
-                }
-                if (taken || !anyActive) continue;
+                if (clusterTaken(bestGame, cluster) || !anyActive) continue;
                 bool known = false;
                 for (auto const& extra : cues.extra)
                     if (extra.learned && !extra.members.empty() && extra.members[0] == cluster.members[0]) {
