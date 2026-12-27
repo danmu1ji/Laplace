@@ -1,0 +1,11 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"version": "v0.1.0",
+	"id": "local.apt-batch-exporter",
+	"name": "APT Batch Exporter (Temp)",
+	"developer": "local",
+	"description": "Temporary headless batch level exporter for Stage B2 corpus acquisition."
+}
