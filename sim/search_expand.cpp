@@ -489,11 +489,19 @@ namespace ap::sim {
             c.game->died = true;
             c.game->killerUid = kStallKiller;
         }
-        if (!c.game->died && stuckKill > 0 && !c.game->isPlatformer && !c.inEndZone &&
-            c.cSpan.step(c.game->p1.x, c.game->p1.y, c.game->tick, stuckKill, opt.stuckMargin, c.game->p1.isGoingLeft)) {
-            c.game->died = true;
-            c.game->killerUid = kStuckKiller;
-            stuckKillsOf[static_cast<size_t>(wk.worker)].push_back(c.game->p1.x);
+        if (!c.game->died && (stuckKill > 0 || stallKill > 0) && !c.game->isPlatformer && !c.inEndZone &&
+            !c.game->world->twoPlayer) {
+            int const spanKill = stuckKill > 0 ? stuckKill : 1 << 30;
+            if (c.cSpan.step(c.game->p1.x, c.game->p1.y, c.game->tick, spanKill, opt.stuckMargin, c.game->p1.isGoingLeft) &&
+                stuckKill > 0) {
+                c.game->died = true;
+                c.game->killerUid = kStuckKiller;
+                stuckKillsOf[static_cast<size_t>(wk.worker)].push_back(c.game->p1.x);
+            }
+            if (!c.game->died && stallKill > 0 && c.cSpan.xTick >= 0 && c.game->tick - c.cSpan.xTick > stallKill) {
+                c.game->died = true;
+                c.game->killerUid = kStallKiller;
+            }
         }
         if (!c.game->died && monoPruneOn && !monoGoals.empty() && !c.game->isPlatformer && c.game->trig.on) {
             for (MonoGoal const& mg : monoGoals) {
@@ -946,6 +954,9 @@ namespace ap::sim {
                     opt.outsideMiss && (c.cSpan.escR > 2 * escapeGrace || c.cSpan.esc > 2 * escapeGrace));
             c.child->cost += portalsCost;
             c.child->cost += portalPrepay(*c.game, pn.prevX, cues, opt, pn.openPortals);
+            if (opt.stallCost > 0 && !c.game->isPlatformer && c.cSpan.xTick >= 0 &&
+                c.game->tick - c.cSpan.xTick > opt.stallGrace)
+                c.child->cost += opt.stallCost;
             if (c.child->cost < 0) c.child->cost = 0;
             c.child->debt += speedMisses;
             if (speedMisses > 0) {

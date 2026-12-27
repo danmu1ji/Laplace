@@ -51,6 +51,9 @@ namespace ap::sim {
         float lateSpeedGap = 6.f;
         int bandCost = 1;
         int boundCost = 1;
+        int stallCost = 0;
+        int stallGrace = 2400;
+        int stallKill = 6000;
         int extentCost = 2;
         float extentMargin = 60.f;
         int emptyCost = 1;

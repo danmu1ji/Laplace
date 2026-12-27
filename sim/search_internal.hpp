@@ -1039,6 +1039,8 @@ namespace ap::sim::search_impl {
         float y0 = 0;
         float y1 = 0;
         int tick = -1;
+        float xProg = 0;
+        int xTick = -1;
         int esc = 0;
         int escR = 0;
 
@@ -1136,6 +1138,8 @@ namespace ap::sim::search_impl {
                 x0 = x1 = xr = x;
                 y0 = y1 = y;
                 tick = t;
+                xProg = x;
+                xTick = t;
                 px = x;
                 py = y;
                 newCell(x, y);
@@ -1157,9 +1161,15 @@ namespace ap::sim::search_impl {
             }
             if (goingLeft) {
                 xr = x + kRunMin;
+                xProg = x;
+                xTick = t;
             } else if (x > xr + margin) {
                 xr = x;
                 grew = true;
+            }
+            if (x > xProg + margin) {
+                xProg = x;
+                xTick = t;
             }
             if (x < x0 - margin) {
                 x0 = x;
@@ -2156,6 +2166,7 @@ namespace ap::sim::search_impl {
         int revisitAge = kRevisitAge;
         int decisionSettle = kDecisionSettle;
         int stallTicks = kStallTicks;
+        int stallKill = 0;
         int stallKeep = kStallKeep;
         int choiceFresh = kChoiceFresh;
         int freeOutKill = kFreeOutKill;

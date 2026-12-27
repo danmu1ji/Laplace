@@ -123,6 +123,7 @@ namespace ap::sim {
         minLeadLow = scaleTicks0(opt.minLeadLow);
         leadResume = scaleTicks0(opt.leadResume);
         stuckKill = scaleTicks0(opt.stuckKill);
+        stallKill = scaleTicks0(opt.stallKill);
         awayKill = scaleTicks0(opt.awayKill);
         escapeKill = scaleTicks0(opt.escapeKill);
         escapeGrace = scaleTicks0(opt.escapeGrace);

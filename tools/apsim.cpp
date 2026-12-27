@@ -1197,6 +1197,12 @@ namespace {
                 opt.flyExitTries = std::atoi(argv[++i]) != 0;
             else if (!std::strcmp(argv[i], "--boundcost") && i + 1 < argc)
                 opt.boundCost = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--stallcost") && i + 1 < argc)
+                opt.stallCost = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--stallgrace") && i + 1 < argc)
+                opt.stallGrace = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--stallkill") && i + 1 < argc)
+                opt.stallKill = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--noportaldebt"))
                 opt.portalDebt = false;
             else if (!std::strcmp(argv[i], "--waveexit") && i + 1 < argc)
