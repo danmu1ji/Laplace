@@ -97,7 +97,10 @@ namespace ap::sim {
         highTpsStride = (tps > 240.0) ? std::clamp(static_cast<int>(std::llround(tps / 240.0)), 1, 8) : 1;
         basePressGap = std::max(1, opt.minPressGap);
         if (opt.scalePressGap && tpsScale != 1.0)
-            basePressGap = std::clamp(scaleTicks(opt.minPressGap), 1, 32);
+            // Keep the gap in real time at any TPS: minPressGap ticks at 240 is the same number of
+            // milliseconds at every TPS, so the ceiling has to scale too. A flat 32-tick ceiling only
+            // bites above 960 TPS and at 31010 TPS turns 34 ms into 1 ms (about 1000 presses per second).
+            basePressGap = std::clamp(scaleTicks(opt.minPressGap), 1, std::max(32, scaleTicks(32)));
         for (int i = 0; i < kNLadder; ++i) {
             scaledLadder[static_cast<size_t>(i)] = kLadder[i];
             scaledLadder[static_cast<size_t>(i)].back = scaleTicks(kLadder[i].back);
