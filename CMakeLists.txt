@@ -72,6 +72,35 @@ elseif (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /fp:precise)
 endif()
 
+# The profile holds MSVC-ABI names, so it only applies to Windows builds with Clang (which is what
+# CI uses). LTO needs no option here: build-geode-mod already turns it on.
+option(LAPLACE_PGO "Use the bundled Clang PGO profile" ON)
+if (LAPLACE_PGO AND WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(LAPLACE_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/laplace.profdata" CACHE FILEPATH "PGO profile for -fprofile-instr-use")
+    if (EXISTS "${LAPLACE_PGO_PROFILE}")
+        # Stale functions are built without profile data; Clang's out-of-date warning stays on so it shows.
+        set(_lap_pgo_flags "-fprofile-instr-use=${LAPLACE_PGO_PROFILE}" -Wno-profile-instr-unprofiled)
+        if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            list(TRANSFORM _lap_pgo_flags PREPEND "/clang:")
+        endif()
+        # A profile written in a different LLVM format version makes Clang
+        # error out; probe first so a compiler update only drops PGO.
+        include(CheckCXXSourceCompiles)
+        unset(LAPLACE_PGO_PROFILE_READABLE CACHE)
+        string(JOIN " " CMAKE_REQUIRED_FLAGS ${_lap_pgo_flags})
+        check_cxx_source_compiles("int main(){return 0;}" LAPLACE_PGO_PROFILE_READABLE)
+        unset(CMAKE_REQUIRED_FLAGS)
+        if (LAPLACE_PGO_PROFILE_READABLE)
+            target_compile_options(${PROJECT_NAME} PRIVATE ${_lap_pgo_flags})
+            message(STATUS "Laplace: PGO enabled with ${LAPLACE_PGO_PROFILE}")
+        else()
+            message(WARNING "Laplace: bundled PGO profile is not readable by this Clang; building without PGO")
+        endif()
+    else()
+        message(WARNING "Laplace: PGO profile not found at ${LAPLACE_PGO_PROFILE}; building without PGO")
+    endif()
+endif()
+
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "Unable to find Geode SDK! Please define GEODE_SDK environment variable to point to Geode")
 else()
