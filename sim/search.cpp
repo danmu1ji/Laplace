@@ -94,6 +94,13 @@ namespace ap::sim {
         if (!(tps > 0.0) || !std::isfinite(tps)) tps = 240.0;
         tpsScale = (tps == 240.0) ? 1.0 : (tps / 240.0);
         tpsFineScale = (tps > 240.0) ? static_cast<float>(std::clamp(1.0 / tpsScale, 0.05, 1.0)) : 1.f;
+        baseQY = opt.quantY;
+        baseQV = opt.quantV;
+        if (tps > 240.0 && tpsFineScale < 0.25f) {
+            float const fineFactor = 0.25f * tpsFineScale;
+            baseQY = std::max(1e-4f, opt.quantY * fineFactor);
+            baseQV = std::max(1e-4f, opt.quantV * fineFactor);
+        }
         highTpsStride = (tps > 240.0) ? std::clamp(static_cast<int>(std::llround(tps / 240.0)), 1, 8) : 1;
         basePressGap = std::max(1, opt.minPressGap);
         if (opt.scalePressGap && tpsScale != 1.0)
@@ -765,8 +772,8 @@ namespace ap::sim {
         peakLayerSinceRestart = 0;
         popBeforeTick = std::numeric_limits<int>::max();
         trapSoftFrom = -1;
-        qY = opt.quantY;
-        qV = opt.quantV;
+        qY = baseQY;
+        qV = baseQV;
         spotX = -1e30f;
         holdX = -1e30f;
         spotTick = -1;

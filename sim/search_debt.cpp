@@ -402,8 +402,8 @@ namespace ap::sim {
                 ++res.stats.softRestarts;
             }
             beam = opt.beamWidth;
-            qY = opt.quantY;
-            qV = opt.quantV;
+            qY = baseQY;
+            qV = baseQV;
             gapNow = basePressGap;
             currentRung = 0;
             for (auto& b : nextBuckets)
@@ -477,8 +477,8 @@ namespace ap::sim {
                                                                                         : rung.mul));
             if (mtTry && portalOnly) beam = std::min(beam, opt.beamWidth * 2);
             if (!portalOnly) debtTried.push_back(DebtTry{tick, from, beam, rung.q, missBucket});
-            qY = (rung.q > 0) ? (opt.quantY * tpsFineScale / static_cast<float>(1 << rung.q)) : opt.quantY;
-            qV = (rung.q > 0) ? (opt.quantV * tpsFineScale / static_cast<float>(1 << rung.q)) : opt.quantV;
+            qY = (rung.q > 0) ? std::min(baseQY, opt.quantY * tpsFineScale / static_cast<float>(1 << rung.q)) : baseQY;
+            qV = (rung.q > 0) ? std::min(baseQV, opt.quantV * tpsFineScale / static_cast<float>(1 << rung.q)) : baseQV;
             applyZone(lastLiveX);
             widenedAtTick = tick;
             spotTick = tick;
@@ -618,8 +618,8 @@ namespace ap::sim {
             ++res.stats.softRestarts;
         }
         beam = opt.beamWidth;
-        qY = opt.quantY;
-        qV = opt.quantV;
+        qY = baseQY;
+        qV = baseQV;
         gapNow = basePressGap;
         currentRung = 0;
         if (!soft.empty())

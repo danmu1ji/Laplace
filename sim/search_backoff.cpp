@@ -1706,8 +1706,8 @@ namespace ap::sim {
                 }
             }
             beam = std::min(opt.maxBeamWidth, 3200);
-            qY = opt.quantY * 0.5f * tpsFineScale;
-            qV = opt.quantV * 0.5f * tpsFineScale;
+            qY = std::min(baseQY, opt.quantY * 0.5f * tpsFineScale);
+            qV = std::min(baseQV, opt.quantV * 0.5f * tpsFineScale);
             gapNow = std::max(1, basePressGap / 2);
             currentRung = std::max(currentRung, 5);
             applyZone(lastLiveX);
@@ -1726,7 +1726,7 @@ namespace ap::sim {
             while (*rungOf < kNRungs) {
                 Rung const cand = kRungs[*rungOf];
                 int const candBeam = std::min(opt.maxBeamWidth, opt.beamWidth * cand.mul);
-                float const candQY = (cand.q > 0) ? (opt.quantY * tpsFineScale / static_cast<float>(1 << cand.q)) : opt.quantY;
+                float const candQY = (cand.q > 0) ? std::min(baseQY, opt.quantY * tpsFineScale / static_cast<float>(1 << cand.q)) : baseQY;
                 bool const willBeFine = fineNow || (*rungOf >= 1);
                 float const effQY = willBeFine ? std::min(candQY, opt.quantY * 0.25f * tpsFineScale) : candQY;
                 int const candGap = gapForRung(*rungOf);
@@ -1807,8 +1807,8 @@ namespace ap::sim {
                 ++res.stats.softRestarts;
             }
             beam = std::min(opt.maxBeamWidth, opt.beamWidth * rung.mul);
-            qY = (rung.q > 0) ? (opt.quantY * tpsFineScale / static_cast<float>(1 << rung.q)) : opt.quantY;
-            qV = (rung.q > 0) ? (opt.quantV * tpsFineScale / static_cast<float>(1 << rung.q)) : opt.quantV;
+            qY = (rung.q > 0) ? std::min(baseQY, opt.quantY * tpsFineScale / static_cast<float>(1 << rung.q)) : baseQY;
+            qV = (rung.q > 0) ? std::min(baseQV, opt.quantV * tpsFineScale / static_cast<float>(1 << rung.q)) : baseQV;
             applyZone(lastLiveX);
             if (anchored && debugOptions().check)
                 std::fprintf(stderr,
@@ -2052,8 +2052,8 @@ namespace ap::sim {
             tieSalt = KeyHash::splitmix(tieSalt + 0x9e3779b97f4a7c15ull);
             beam = std::min(opt.maxBeamWidth, opt.beamWidth * 16);
             if (loopImpasse) beam = opt.beamWidth;
-            qY = opt.quantY;
-            qV = opt.quantV;
+            qY = baseQY;
+            qV = baseQV;
             gapNow = basePressGap;
             currentRung = 0;
         }

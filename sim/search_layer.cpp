@@ -418,7 +418,7 @@ namespace ap::sim {
     // back to the normal beam, grid and press gap once the front passed the spot that needed them
     auto SearchRun::narrowBack() -> void {
         if (spotTick >= 0 && !liveNext.empty() && liveNext[0]->g && liveNext[0]->g->p1.x > spotX + 60.f) {
-            if (beam > opt.beamWidth || qY < opt.quantY || gapNow < basePressGap) {
+            if (beam > opt.beamWidth || qY < baseQY || gapNow < basePressGap) {
                 bool merged = false;
                 for (auto& pass : passed)
                     if (std::fabs(pass.x - spotX) <= 90.f) {
@@ -468,11 +468,11 @@ namespace ap::sim {
             retryBeamSaved = 0;
         }
         narrowAfter = opt.playedTicks ? scaleTicks(120) : scaleTicks(180);
-        if ((beam > opt.beamWidth || qY != opt.quantY || gapNow != basePressGap) && widenedAtTick >= 0 &&
+        if ((beam > opt.beamWidth || qY < baseQY || gapNow < basePressGap) && widenedAtTick >= 0 &&
             tick - widenedAtTick > narrowAfter && frontX > holdX + 60.f && spotTick < 0) {
             beam = opt.beamWidth;
-            qY = opt.quantY;
-            qV = opt.quantV;
+            qY = baseQY;
+            qV = baseQV;
             gapNow = basePressGap;
             currentRung = 0;
         }
@@ -1627,8 +1627,8 @@ namespace ap::sim {
             // Never reset an active widening/funnel retry before it reaches the dead end tick it is retrying.
             if (spotTick < 0 && (widenedAtTick < 0 || tick > widenedAtTick)) {
                 beam = opt.beamWidth;
-                qY = opt.quantY;
-                qV = opt.quantV;
+                qY = baseQY;
+                qV = baseQV;
             }
         } else if (softInterval > 0 && tick - lastSoft >= softInterval && live.size() > 1 && tick >= noSoftBefore) {
             makeSoft();
