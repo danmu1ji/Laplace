@@ -53,6 +53,14 @@ def kill_gd_wine():
     time.sleep(1.0)
 
 
+def refuse_steam_paths(paths, steam_root):
+    """The exporter must only run against a test copy with its own prefix."""
+    for p in paths:
+        real = Path(p).resolve()
+        if real.is_relative_to(steam_root) or "steamapps" in (part.lower() for part in real.parts):
+            sys.exit(f"[ABORT] refusing to use a path inside a Steam install/library: {real}")
+
+
 def check_geode_mod_installed():
     if not Path(MOD_FILE).exists():
         raise FileNotFoundError(f"Temp mod not installed: {MOD_FILE}")
@@ -160,6 +168,7 @@ def main():
     MOD_FILE = args.mod_file or str(Path(GD_DIR) / "geode/mods/local.apt-batch-exporter.geode")
     lists_dir = S / "lists"
 
+    refuse_steam_paths((GD_DIR, GD_EXE, COMPATDATA, MOD_FILE), Path(STEAM_ROOT))
     check_geode_mod_installed()
     if not args.skip_steam_check and not steam_running():
         print("[ABORT] Steam client is not running. Start Steam first (e.g. `steam -silent`), "

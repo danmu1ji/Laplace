@@ -164,7 +164,7 @@ def main():
             print(f"[{idx}/{len(entries)}] [FAIL] {lid} ({name}): {st} http={http_code}", flush=True)
         if idx % 10 == 0 or ok <= 5:
             STATUS_PATH.write_text(json.dumps(status, indent=2))
-            if st == "ok":
+            if status[key]["status"] == "ok":
                 print(f"[{idx}/{len(entries)}] [OK] {lid} ({status[key]['name']}) gv={status[key]['game_version']} 2P={status[key]['two_player']} bytes={status[key]['decoded_bytes']}", flush=True)
         time.sleep(args.delay)
     STATUS_PATH.write_text(json.dumps(status, indent=2))

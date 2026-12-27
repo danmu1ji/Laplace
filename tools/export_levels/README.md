@@ -21,7 +21,8 @@ live under `sisyphus/routes/`.
   `ap::writeWorld`, writes `<id>.objects.jsonl`, and exits.
 - `run_batch_export.py` — resumable runner: builds a queue from the pinned lists
   and `download_status.json`, launches `GeometryDash.exe` with Proton, enforces
-  boot/level timeouts, and stops on `batch_done`. Aborts early if Steam is not
+  boot/level timeouts, and stops on `batch_done`. Refuses GD/compatdata paths
+  inside a Steam install or library. Aborts early if Steam is not
   running (GD exits rc=1 without the Steam client).
 - `link_exports.py` — symlinks new `exported/*.objects.jsonl` files into
   `sisyphus/levels/` and can write an IDs file of exported-but-unrouted levels.
@@ -45,10 +46,14 @@ python3 "$T/download_levels.py" --sisyphus-dir "$S"
 #    build directory outside git.
 cmake -S "$T/batch_exporter" -B /tmp/apt_batch_build -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$XWIN_SDK/clang-msvc-sdk/clang-cl-msvc.cmake" \
+  -DSPLAT_DIR="$XWIN_SDK/splat" -DHOST_ARCH=x86_64 \
+  -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build /tmp/apt_batch_build
-# Install the built local.apt-batch-exporter.geode into GD's geode/mods/
-# temporarily; remove it and any geode/unzipped copy after the export run.
+# The build does not auto-install. Copy the built local.apt-batch-exporter.geode
+# into the test copy's geode/mods/ (never the Steam install), and remove it and
+# any geode/unzipped copy after the export run. The mod does nothing unless
+# APT_BATCH_QUEUE is set (the runner sets it).
 
 # 3. Ensure Steam is running (e.g. `steam -silent`), then export in batches.
 flock "$S/gd.lock" taskset -c 0-3,6-9 \

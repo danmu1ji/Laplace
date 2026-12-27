@@ -7,13 +7,13 @@ project(AptBatchExporter VERSION 0.1.0)
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 
+file(GLOB SIM_SOURCES CONFIGURE_DEPENDS ${REPO_ROOT}/sim/*.cpp)
+
 add_library(${PROJECT_NAME} SHARED
     main.cpp
     ${REPO_ROOT}/src/log.cpp
     ${REPO_ROOT}/src/world_export.cpp
-    ${REPO_ROOT}/sim/world.cpp
-    ${REPO_ROOT}/sim/triggers.cpp
-    ${REPO_ROOT}/sim/triggers_analyze.cpp
+    ${SIM_SOURCES}
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${REPO_ROOT}/src ${REPO_ROOT}/sim)
@@ -33,4 +33,6 @@ endif()
 set(SKIP_BUILDING_CODEGEN OFF)
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
-setup_geode_mod(${PROJECT_NAME})
+# Never let the Geode CLI auto-install into its current profile (which may be
+# the Steam install): copy the .geode into the test copy by hand.
+setup_geode_mod(${PROJECT_NAME} DONT_INSTALL)

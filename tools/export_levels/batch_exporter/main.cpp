@@ -366,6 +366,10 @@ namespace {
 class $modify(BatchMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
+        // Inert unless run_batch_export.py launched the game: a leftover install
+        // must not quit GD on an ordinary start.
+        auto const* queueEnv = std::getenv("APT_BATCH_QUEUE");
+        if (!queueEnv || !*queueEnv) return true;
         auto& st = ExporterState::get();
         if (!st.started) {
             st.started = true;
