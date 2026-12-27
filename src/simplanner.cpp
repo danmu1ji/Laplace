@@ -641,7 +641,7 @@ namespace ap {
         sim::Game g = freshGame();
         if (m_world && (m_world->hasRandom || m_world->tpMulti)) {
             if (m_world->tpMulti && m_world->tpRngKnown)
-                Log::printf("RNG seed: 0x{:08x} (init 0x{:08x}, resetDraws={}), tpRngSeed=0x{:08llx}",
+                Log::printf("RNG seed: 0x{:08x} (init 0x{:08x}, resetDraws={}), tpRngSeed=0x{:08x}",
                             g.rngSeed, g.rng, Engine::s_simResetDraws,
                             static_cast<unsigned long long>(m_world->tpRngSeed));
             else
@@ -1238,7 +1238,7 @@ namespace ap {
                 sim::Game searchStart = freshGame();
                 if (m_world && (m_world->hasRandom || m_world->tpMulti)) {
                     if (m_world->tpMulti && m_world->tpRngKnown)
-                        Log::printf("live RNG seed: 0x{:08x} (init 0x{:08x}, resetDraws={}), tpRngSeed=0x{:08llx}",
+                        Log::printf("live RNG seed: 0x{:08x} (init 0x{:08x}, resetDraws={}), tpRngSeed=0x{:08x}",
                                     searchStart.rngSeed, searchStart.rng, Engine::s_simResetDraws,
                                     static_cast<unsigned long long>(m_world->tpRngSeed));
                     else
