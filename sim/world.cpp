@@ -13,6 +13,13 @@
 #include <cstring>
 #include <fstream>
 #include <thread>
+#if defined(__linux__)
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace ap::sim {
 
@@ -759,7 +766,7 @@ namespace ap::sim {
         }
 
         // reads a JSON value as double if it is a Number, else skips it and returns false
-        inline bool readOptNumber(char const*& p, char const* end, double& out) noexcept {
+        [[gnu::always_inline]] inline bool readOptNumber(char const*& p, char const* end, double& out) noexcept {
             jsonl::skipWs(p, end);
             if (p >= end) return false;
             char const c = *p;
@@ -768,6 +775,86 @@ namespace ap::sim {
             }
             if (!jsonl::skipJsonValue(p, end)) return false;
             return false;
+        }
+
+        template <size_t N>
+        inline bool consumeLit(char const*& p, char const* end, char const (&lit)[N]) noexcept {
+            if (static_cast<size_t>(end - p) < N - 1) return false;
+            if (std::memcmp(p, lit, N - 1) != 0) return false;
+            p += N - 1;
+            return true;
+        }
+
+        [[gnu::always_inline]] inline bool readNumF(char const*& p, char const* end, float& out) noexcept {
+            double x = 0.0;
+            if (!jsonl::parseNumberDouble(p, end, x)) return false;
+            out = static_cast<float>(x);
+            return true;
+        }
+
+        [[gnu::always_inline]] inline bool readNumFArr(char const*& p, char const* end, int n, float* dst) noexcept {
+            for (int i = 0; i < n; ++i) {
+                if (i > 0) {
+                    if (p >= end || *p != ',') return false;
+                    ++p;
+                }
+                if (!readNumF(p, end, dst[i])) return false;
+            }
+            if (p >= end || *p != ']') return false;
+            ++p;
+            return true;
+        }
+
+        [[gnu::always_inline]] inline bool parseCanonicalTail(char const*& q, char const* end, Obj& o, ObjTrig& tr, bool& hasSp, bool& hasTrig) noexcept {
+            if (consumeLit(q, end, ",\"lnk\":")) {
+                double lv = 0.0;
+                if (!jsonl::parseNumberDouble(q, end, lv)) return false;
+                tr.linkedGroup = static_cast<int>(lv);
+                hasTrig = true;
+            }
+            if (!consumeLit(q, end, ",\"sws\":")) {
+                if (!consumeLit(q, end, ",\"mopt\":")) return false;
+                if (consumeLit(q, end, "true")) o.moveOpt = true;
+                else if (consumeLit(q, end, "false")) o.moveOpt = false;
+                else return false;
+                if (!consumeLit(q, end, ",\"sws\":")) return false;
+            }
+            if (!readNumF(q, end, o.sws)) return false;
+            if (!consumeLit(q, end, ",\"shs\":")) return false;
+            if (!readNumF(q, end, o.shs)) return false;
+            if (!consumeLit(q, end, ",\"sp\":[")) return false;
+            float spv[2];
+            for (int k = 0; k < 2; ++k) {
+                if (k > 0) {
+                    if (q >= end || *q != ',') return false;
+                    ++q;
+                }
+                if (!readNumF(q, end, spv[k])) return false;
+            }
+            if (!consumeLit(q, end, "]")) return false;
+            if (consumeLit(q, end, ",\"obb\":[")) {
+                float ob[8];
+                if (!readNumFArr(q, end, 8, ob)) return false;
+                o.hasObb = true;
+                for (int k = 0; k < 8; ++k) o.obb[k] = ob[k];
+                if (!consumeLit(q, end, ",\"sec\":[")) return false;
+            } else if (!consumeLit(q, end, ",\"sec\":[")) return false;
+            double secv[3];
+            for (int k = 0; k < 3; ++k) {
+                if (k > 0) {
+                    if (q >= end || *q != ',') return false;
+                    ++q;
+                }
+                if (!jsonl::parseNumberDouble(q, end, secv[k])) return false;
+            }
+            if (!consumeLit(q, end, "]}")) return false;
+            hasSp = true;
+            o.startX = spv[0];
+            o.startY = spv[1];
+            o.secOuter = static_cast<int>(secv[0]);
+            o.secMiddle = static_cast<int>(secv[1]);
+            o.secInner = static_cast<int>(secv[2]);
+            return true;
         }
 
         // reads a JSON value as bool (numbers count as non-zero), matching jsonl::Value::boolOr
@@ -904,9 +991,101 @@ namespace ap::sim {
             bool txtEsc = false;
             remapScratch.clear();
 
+            bool needGeneric = true;
             if (p < end && *p == '}') {
                 ++p;
-            } else {
+                needGeneric = false;
+            }
+            if (needGeneric) {
+                char const* afterBrace = p;
+                char const* fp = p;
+                auto fast = [&]() -> bool {
+                    double d = 0.0;
+                    float tmp[4];
+                    if (!consumeLit(fp, end, "\"uid\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.uid = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"id\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.id = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"x\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, o.posX)) return false;
+                    if (!consumeLit(fp, end, ",\"y\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, o.posY)) return false;
+                    if (!consumeLit(fp, end, ",\"px\":")) return false;
+                    if (!readNumF(fp, end, o.x)) return false;
+                    if (!consumeLit(fp, end, ",\"py\":")) return false;
+                    if (!readNumF(fp, end, o.y)) return false;
+                    if (!consumeLit(fp, end, ",\"rot\":")) return false;
+                    if (!readNumF(fp, end, o.rot)) return false;
+                    if (!consumeLit(fp, end, ",\"rx\":")) return false;
+                    if (!readNumF(fp, end, o.rotX)) return false;
+                    if (!consumeLit(fp, end, ",\"ry\":")) return false;
+                    if (!readNumF(fp, end, o.rotY)) return false;
+                    if (!consumeLit(fp, end, ",\"sx\":")) return false;
+                    if (!readNumF(fp, end, o.scaleX)) return false;
+                    if (!consumeLit(fp, end, ",\"sy\":")) return false;
+                    if (!readNumF(fp, end, o.scaleY)) return false;
+                    if (!consumeLit(fp, end, ",\"type\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.type = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"cls\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.cls = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"rect\":[")) return false;
+                    if (!readNumFArr(fp, end, 4, tmp)) return false;
+                    o.rect = {tmp[0], tmp[1], tmp[2], tmp[3]};
+                    if (!consumeLit(fp, end, ",\"w\":")) return false;
+                    if (!readNumF(fp, end, o.width)) return false;
+                    if (!consumeLit(fp, end, ",\"h\":")) return false;
+                    if (!readNumF(fp, end, o.height)) return false;
+                    if (!consumeLit(fp, end, ",\"cw\":")) return false;
+                    if (!readNumF(fp, end, o.texW)) return false;
+                    if (!consumeLit(fp, end, ",\"ch\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.texH = static_cast<float>(d); o.channel = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"box\":[")) return false;
+                    if (!readNumFArr(fp, end, 2, tmp)) return false;
+                    o.boxOffX = tmp[0]; o.boxOffY = tmp[1];
+                    if (!consumeLit(fp, end, ",\"rad\":")) return false;
+                    if (!readNumF(fp, end, o.radius)) return false;
+                    if (!consumeLit(fp, end, ",\"sdir\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; o.slopeDir = static_cast<int>(d);
+                    if (!consumeLit(fp, end, ",\"f\":")) return false;
+                    if (!jsonl::parseNumberDouble(fp, end, d)) return false; flags = static_cast<unsigned>(d);
+                    if (!consumeLit(fp, end, ",\"g\":[")) return false;
+                    if (fp < end && *fp == ']') {
+                        ++fp;
+                    } else {
+                        while (true) {
+                            double gv = 0.0;
+                            if (!jsonl::parseNumberDouble(fp, end, gv)) return false;
+                            if (nGrpStack >= 16) return false;
+                            grpStack[nGrpStack++] = static_cast<short>(gv);
+                            if (fp >= end) return false;
+                            if (*fp == ',') { ++fp; continue; }
+                            if (*fp == ']') { ++fp; break; }
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                if (fast()) {
+                    char const* tq = fp;
+                    if (parseCanonicalTail(tq, end, o, tr, hasSp, hasTrig)) {
+                        p = tq;
+                        needGeneric = false;
+                    } else {
+                    p = fp;
+                    jsonl::skipWs(p, end);
+                    if (p < end && *p == ',') {
+                        ++p;
+                    } else if (p < end && *p == '}') {
+                        ++p;
+                        needGeneric = false;
+                    } else {
+                        o = Obj{}; flags = 0; nGrpStack = 0; grpHeap = false; p = afterBrace;
+                    }
+                    }
+                } else {
+                    o = Obj{}; flags = 0; nGrpStack = 0; grpHeap = false; p = afterBrace;
+                }
+                if (needGeneric) {
                 while (true) {
                     jsonl::skipWs(p, end);
                     std::string_view key;
@@ -1608,6 +1787,7 @@ namespace ap::sim {
                     }
                     return LineKind::Invalid;
                 }
+                }
             }
 
             auto bit = [&](int i) noexcept { return ((flags >> i) & 1u) != 0; };
@@ -1852,7 +2032,8 @@ namespace ap::sim {
             };
             while (rem > 0) {
                 size_t const want = std::min(rem, ioBuf.size());
-                if (!f.read(ioBuf.data(), static_cast<std::streamsize>(want))) {
+                bool const okRead = bool(f.read(ioBuf.data(), static_cast<std::streamsize>(want)));
+                if (!okRead) {
                     chunk.errLine = lineNo + 1;
                     return;
                 }
@@ -1870,7 +2051,7 @@ namespace ap::sim {
                         if (!handleLine(carry)) return;
                         carry.clear();
                     } else {
-                        if (!handleLine(std::string_view(p, static_cast<size_t>(nl - p)))) return;
+                    if (!handleLine(std::string_view(p, static_cast<size_t>(nl - p)))) return;
                     }
                     p = nl + 1;
                 }
@@ -1878,6 +2059,69 @@ namespace ap::sim {
             if (!carry.empty()) {
                 if (!handleLine(carry)) return;
             }
+        }
+
+        void parseChunkBuffer(char const* data, LoadChunk& chunk) {
+            size_t const chunkBytes = chunk.end - chunk.begin;
+            chunk.objs.reserve(std::max<size_t>(16, chunkBytes / 512));
+            chunk.groups.reserve(std::max<size_t>(32, chunkBytes / 512));
+            Obj o;
+            std::string strScratch;
+            std::vector<int> remapScratch;
+            size_t lineNo = 0;
+            auto handleLine = [&](std::string_view sv) -> bool {
+                while (!sv.empty() && sv.back() == '\r') sv.remove_suffix(1);
+                ++lineNo;
+                if (sv.empty()) return true;
+                size_t const prevGrpSz = chunk.groups.size();
+                LineKind const kind = parseObjLine(sv, o, chunk, strScratch, remapScratch);
+                if (kind == LineKind::ObjKept) {
+                    chunk.objs.push_back(std::move(o));
+                    return true;
+                }
+                if (kind == LineKind::ObjSkipped) {
+                    chunk.groups.resize(prevGrpSz);
+                    return true;
+                }
+                chunk.groups.resize(prevGrpSz);
+                if (kind == LineKind::Event) {
+                    chunk.evLines.emplace_back(lineNo, std::string(sv));
+                    return true;
+                }
+                chunk.errLine = lineNo;
+                return false;
+            };
+            char const* p = data + chunk.begin;
+            char const* end = data + chunk.end;
+#if defined(__linux__)
+            size_t const pageSize = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+            char const* evictBase = p;
+            char const* evictNext = p + (2u << 20);
+            auto evictUpTo = [&](char const* upto) {
+                uintptr_t const lo = (reinterpret_cast<uintptr_t>(evictBase) + pageSize - 1) & ~(pageSize - 1);
+                uintptr_t const hi = reinterpret_cast<uintptr_t>(upto) & ~(pageSize - 1);
+                if (hi > lo) {
+                    ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_DONTNEED);
+                    evictBase = reinterpret_cast<char const*>(hi);
+                }
+            };
+#endif
+            while (p < end) {
+                char const* nl = static_cast<char const*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+                char const* le = nl ? nl : end;
+                if (!handleLine(std::string_view(p, static_cast<size_t>(le - p)))) return;
+                if (!nl) break;
+                p = nl + 1;
+#if defined(__linux__)
+                if (p >= evictNext) {
+                    evictUpTo(p);
+                    evictNext = p + (2u << 20);
+                }
+#endif
+            }
+#if defined(__linux__)
+            evictUpTo(end);
+#endif
         }
 
         size_t countNewlinesBefore(std::string const& path, size_t limit) {
@@ -1921,12 +2165,68 @@ namespace ap::sim {
         constexpr size_t kParallelThreshold = 2u * 1024u * 1024u;
         size_t nChunks = 1;
         if (fileSize > kParallelThreshold) {
-            unsigned const hw = std::thread::hardware_concurrency();
+            unsigned hw = std::thread::hardware_concurrency();
+#if defined(__linux__)
+            cpu_set_t mask;
+            CPU_ZERO(&mask);
+            if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
+                int const n = CPU_COUNT(&mask);
+                if (n > 0) hw = static_cast<unsigned>(n);
+            }
+#endif
             nChunks = std::min<size_t>(8, std::max<size_t>(1, hw ? hw : 1));
         }
 
         std::vector<LoadChunk> chunks(nChunks);
-        if (nChunks == 1) {
+        char const* mapped = nullptr;
+#if defined(__linux__)
+        {
+            int fd = ::open(path.c_str(), O_RDONLY);
+            if (fd >= 0) {
+                struct stat st{};
+                if (::fstat(fd, &st) == 0 && static_cast<size_t>(st.st_size) == fileSize) {
+                    void* mp = ::mmap(nullptr, fileSize, PROT_READ, MAP_PRIVATE, fd, 0);
+                    if (mp != MAP_FAILED) mapped = static_cast<char const*>(mp);
+                }
+                ::close(fd);
+            }
+        }
+#endif
+        if (mapped) {
+            file.close();
+            if (nChunks == 1) {
+                chunks[0].begin = 0;
+                chunks[0].end = fileSize;
+                parseChunkBuffer(mapped, chunks[0]);
+            } else {
+                size_t prevEnd = 0;
+                for (size_t c = 0; c < nChunks; ++c) {
+                    chunks[c].begin = prevEnd;
+                    if (c + 1 == nChunks) {
+                        chunks[c].end = fileSize;
+                    } else {
+                        size_t target = (fileSize * (c + 1)) / nChunks;
+                        if (target < prevEnd) target = prevEnd;
+                        if (target < fileSize) {
+                            char const* nl = static_cast<char const*>(std::memchr(mapped + target, '\n', fileSize - target));
+                            target = nl ? static_cast<size_t>(nl - mapped) + 1 : fileSize;
+                        }
+                        chunks[c].end = target;
+                    }
+                    prevEnd = chunks[c].end;
+                }
+                while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
+                std::vector<std::thread> threads;
+                threads.reserve(chunks.size() - 1);
+                for (size_t c = 1; c < chunks.size(); ++c)
+                    threads.emplace_back([mapped, &ch = chunks[c]] { parseChunkBuffer(mapped, ch); });
+                parseChunkBuffer(mapped, chunks[0]);
+                for (auto& t : threads) t.join();
+            }
+#if defined(__linux__)
+            ::munmap(const_cast<char*>(mapped), fileSize);
+#endif
+        } else if (nChunks == 1) {
             file.close();
             chunks[0].begin = 0;
             chunks[0].end = fileSize;
@@ -1969,7 +2269,6 @@ namespace ap::sim {
             parseChunkStream(path, chunks[0]);
             for (auto& t : threads) t.join();
         }
-
         for (auto const& ch : chunks) {
             if (ch.errLine != 0) {
                 size_t const absLine = countNewlinesBefore(path, ch.begin) + ch.errLine;

@@ -2,6 +2,9 @@
 // can move gameplay objects.
 
 #include "triggers_internal.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 namespace ap::sim {
     namespace trigger_impl {
@@ -827,8 +830,34 @@ namespace ap::sim {
                     if (gr >= 0 && gr <= w.maxGroup) flags[static_cast<size_t>(gr)] = 1;
                 });
             };
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
+            w.groupLastMoveX.assign(static_cast<size_t>(w.maxGroup) + 1, -1e30f);
+            std::vector<float> activationX(static_cast<size_t>(w.maxGroup) + 1, -1e30f);
+            std::vector<int> spawnHead(static_cast<size_t>(w.maxGroup) + 1, -1);
+            std::vector<int> spawnNext;
+            std::vector<int> spawnObj;
+            struct MoveEntry {
+                int gr;
+                float x;
+                float sp;
+            };
+            struct RotEntry {
+                int gr;
+                float x;
+                int center;
+            };
+            std::vector<MoveEntry> moveEntries;
+            std::vector<RotEntry> rotEntries;
+            constexpr float kInf = 1e30f;
+            constexpr float kMaxSpeed = 3200.f;
+            auto markInf = [&](int gr) {
+                if (gr > 0 && gr <= w.maxGroup) activationX[static_cast<size_t>(gr)] = kInf;
+            };
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                Obj const& o = w.objs[i];
+                if (o.cls != 1) {
+                    if (o.isRing() || o.type == Collectible || o.type == UserCoin) markInf(w.trigOf(o).targetGroup);
+                    continue;
+                }
                 switch (o.id) {
                 case 901:
                 case 1346:
@@ -856,202 +885,184 @@ namespace ap::sim {
                 if (o.type == Collectible || o.type == UserCoin) {
                     if (o.tf(Obj::TF_CollectToggle)) mark(toggledGroups, w.trigOf(o).targetGroup);
                 }
-            }
-            w.groupLastMoveX.assign(static_cast<size_t>(w.maxGroup) + 1, -1e30f);
-            std::vector<float> activationX(static_cast<size_t>(w.maxGroup) + 1, -1e30f);
-            {
-                constexpr float kInf = 1e30f;
-                constexpr float kMaxSpeed = 3200.f;
-                std::vector<std::vector<int>> spawners(static_cast<size_t>(w.maxGroup) + 1);
-                auto markInf = [&](int gr) {
-                    if (gr > 0 && gr <= w.maxGroup) activationX[static_cast<size_t>(gr)] = kInf;
-                };
-                for (size_t i = 0; i < w.objs.size(); ++i) {
-                    Obj const& o = w.objs[i];
-                    if (o.cls != 1) {
-                        if (o.isRing() || o.type == Collectible || o.type == UserCoin) markInf(w.trigOf(o).targetGroup);
-                        continue;
-                    }
-                    switch (o.id) {
-                    case 1268:
-                        if (w.trigOf(o).targetGroup > 0 && w.trigOf(o).targetGroup <= w.maxGroup)
-                            spawners[static_cast<size_t>(w.trigOf(o).targetGroup)].push_back(static_cast<int>(i));
-                        break;
-                    case 901:
-                    case 1346:
-                    case 1347:
-                    case 1814:
-                    case 2067:
-                    case 3016:
-                    case 1049:
-                    case 1616:
-                    case 1006:
-                    case 1007:
-                    case 899:
-                    case 1520:
-                    case 1913:
-                    case 1916:
-                    case 1917:
-                    case 2066:
-                    case 2900:
-                    case 2925:
-                    case 1935:
-                    case 2015:
-                    case 2062:
-                    case 2899:
-                        break;
-                    case 3033:
-                        break;
-                    case 3032:
-                        markInf(static_cast<int>(w.prop(o, 71, 0.0)));
-                        break;
-                    default:
-                        markInf(w.trigOf(o).targetGroup);
-                        markInf(w.trigOf(o).centerGroup);
-                        break;
-                    }
-                }
-                if (w.spawnGroup > 0) markInf(w.spawnGroup);
-                for (auto const& e : w.spawnRemaps)
-                    for (auto const& pr : e) markInf(pr.second);
-                std::vector<char> done(activationX.size(), 0);
-                for (size_t gr = 0; gr < activationX.size(); ++gr)
-                    if (activationX[gr] >= kInf) done[gr] = 1;
-                for (int pass = 0; pass < 24; ++pass) {
-                    bool changed = false;
-                    for (size_t gr = 1; gr < activationX.size(); ++gr) {
-                        if (done[gr]) continue;
-                        float x = -1e30f;
-                        bool ok = true;
-                        for (int spawnerIdx : spawners[gr]) {
-                            Obj const& spawner = w.objs[static_cast<size_t>(spawnerIdx)];
-                            float const delayDist =
-                                    (w.trigOf(spawner).spawnDelay + std::fabs(w.trigOf(spawner).spawnDelayRange)) * kMaxSpeed;
-                            if (spawner.touchTriggered) {
-                                x = kInf;
-                                break;
-                            }
-                            if (!spawner.spawnTriggered) {
-                                x = std::max(x, spawner.x + delayDist);
-                                continue;
-                            }
-                            float groupX = -1e30f;
-                            for (short g2 : w.groupsOf(spawner)) {
-                                if (g2 <= 0 || g2 > w.maxGroup) continue;
-                                if (!done[static_cast<size_t>(g2)]) {
-                                    ok = false;
-                                    break;
-                                }
-                                groupX = std::max(groupX, activationX[static_cast<size_t>(g2)]);
-                            }
-                            if (!ok) break;
-                            x = std::max(x, groupX >= kInf ? kInf : groupX + delayDist);
-                        }
-                        if (ok) {
-                            activationX[gr] = x;
-                            done[gr] = 1;
-                            changed = true;
-                        }
-                    }
-                    if (!changed) break;
-                }
-                for (size_t gr = 0; gr < activationX.size(); ++gr)
-                    if (!done[gr]) activationX[gr] = kInf;
-            }
-            auto spawnedX = [&](Obj const& o) {
-                float maxX = -1e30f;
-                for (short g2 : w.groupsOf(o)) {
-                    if (g2 > 0 && g2 <= w.maxGroup) maxX = std::max(maxX, activationX[static_cast<size_t>(g2)]);
-                }
-                return maxX;
-            };
-            std::vector<std::vector<std::pair<float, float>>> groupMoves(static_cast<size_t>(w.maxGroup) + 1);
-            std::vector<std::vector<std::pair<float, int>>> groupRots(static_cast<size_t>(w.maxGroup) + 1);
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
-                if (o.id == ObjId::MoveTrigger && !o.spawnTriggered && !o.touchTriggered &&
-                    !o.tf(Obj::TF_UseMoveTarget) && !o.tf(Obj::TF_DirSnap) && !o.tf(Obj::TF_LockPX) &&
-                    !o.tf(Obj::TF_LockPY) && !o.tf(Obj::TF_LockCX) && !o.tf(Obj::TF_LockCY)) {
-                    forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
-                        if (gr >= 0 && gr <= w.maxGroup)
-                            groupMoves[static_cast<size_t>(gr)].emplace_back(o.x, std::max(0.f, w.trigOf(o).mvX));
-                    });
-                    continue;
-                }
-                if (o.id == ObjId::RotateTrigger && !o.spawnTriggered && !o.touchTriggered) {
-                    forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
-                        if (gr >= 0 && gr <= w.maxGroup)
-                            groupRots[static_cast<size_t>(gr)].emplace_back(o.x, w.trigOf(o).centerGroup);
-                    });
-                    continue;
-                }
                 switch (o.id) {
+                case 1268:
+                    if (w.trigOf(o).targetGroup > 0 && w.trigOf(o).targetGroup <= w.maxGroup) {
+                        int const gr = w.trigOf(o).targetGroup;
+                        spawnObj.push_back(static_cast<int>(i));
+                        spawnNext.push_back(spawnHead[static_cast<size_t>(gr)]);
+                        spawnHead[static_cast<size_t>(gr)] = static_cast<int>(spawnObj.size() - 1);
+                    }
+                    break;
                 case 901:
                 case 1346:
                 case 1347:
                 case 1814:
                 case 2067:
                 case 3016:
-                case 3033: {
-                    if (o.id == ObjId::RotateTrigger && w.trigOf(o).centerGroup <= 0) break;
-                    float const lastX = o.touchTriggered ? 1e30f : (o.spawnTriggered ? spawnedX(o) : o.x);
+                case 1049:
+                case 1616:
+                case 1006:
+                case 1007:
+                case 899:
+                case 1520:
+                case 1913:
+                case 1916:
+                case 1917:
+                case 2066:
+                case 2900:
+                case 2925:
+                case 1935:
+                case 2015:
+                case 2062:
+                case 2899:
+                    break;
+                case 3033:
+                    break;
+                case 3032:
+                    markInf(static_cast<int>(w.prop(o, 71, 0.0)));
+                    break;
+                default:
+                    markInf(w.trigOf(o).targetGroup);
+                    markInf(w.trigOf(o).centerGroup);
+                    break;
+                }
+                if (o.id == ObjId::MoveTrigger && !o.spawnTriggered && !o.touchTriggered &&
+                    !o.tf(Obj::TF_UseMoveTarget) && !o.tf(Obj::TF_DirSnap) && !o.tf(Obj::TF_LockPX) &&
+                    !o.tf(Obj::TF_LockPY) && !o.tf(Obj::TF_LockCX) && !o.tf(Obj::TF_LockCY)) {
+                    forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
+                        if (gr >= 0 && gr <= w.maxGroup)
+                            moveEntries.push_back({gr, o.x, std::max(0.f, w.trigOf(o).mvX)});
+                    });
+                } else if (o.id == ObjId::RotateTrigger && !o.spawnTriggered && !o.touchTriggered) {
+                    forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
+                        if (gr >= 0 && gr <= w.maxGroup)
+                            rotEntries.push_back({gr, o.x, w.trigOf(o).centerGroup});
+                    });
+                } else if (o.id == 901 || o.id == 1346 || o.id == 1347 || o.id == 1814 || o.id == 2067 ||
+                           o.id == 3016 || o.id == 3033) {
+                    if (o.id == ObjId::RotateTrigger && w.trigOf(o).centerGroup <= 0) continue;
+                    float const lastX = o.touchTriggered ? 1e30f : (o.spawnTriggered ? -1e30f : o.x);
+                    bool const spawned = o.spawnTriggered && !o.touchTriggered;
                     forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                         if (gr >= 0 && gr <= w.maxGroup) {
+                            float lx = lastX;
+                            if (spawned) {
+                                lx = -1e30f;
+                                for (short g2 : w.groupsOf(o)) {
+                                    if (g2 > 0 && g2 <= w.maxGroup)
+                                        lx = std::max(lx, activationX[static_cast<size_t>(g2)]);
+                                }
+                            }
                             float& moveX = w.groupLastMoveX[static_cast<size_t>(gr)];
-                            moveX = std::max(moveX, lastX);
+                            moveX = std::max(moveX, lx);
                         }
                     });
-                    break;
-                }
-                default:
-                    break;
                 }
             }
+            if (w.spawnGroup > 0) markInf(w.spawnGroup);
+            for (auto const& e : w.spawnRemaps)
+                for (auto const& pr : e) markInf(pr.second);
+            std::vector<char> done(activationX.size(), 0);
+            for (size_t gr = 0; gr < activationX.size(); ++gr)
+                if (activationX[gr] >= kInf) done[gr] = 1;
+            for (int pass = 0; pass < 24; ++pass) {
+                bool changed = false;
+                for (size_t gr = 1; gr < activationX.size(); ++gr) {
+                    if (done[gr]) continue;
+                    float x = -1e30f;
+                    bool ok = true;
+                    for (int si = spawnHead[gr]; si != -1; si = spawnNext[static_cast<size_t>(si)]) {
+                        Obj const& spawner = w.objs[static_cast<size_t>(spawnObj[static_cast<size_t>(si)])];
+                        float const delayDist =
+                                (w.trigOf(spawner).spawnDelay + std::fabs(w.trigOf(spawner).spawnDelayRange)) * kMaxSpeed;
+                        if (spawner.touchTriggered) {
+                            x = kInf;
+                            break;
+                        }
+                        if (!spawner.spawnTriggered) {
+                            x = std::max(x, spawner.x + delayDist);
+                            continue;
+                        }
+                        float groupX = -1e30f;
+                        for (short g2 : w.groupsOf(spawner)) {
+                            if (g2 <= 0 || g2 > w.maxGroup) continue;
+                            if (!done[static_cast<size_t>(g2)]) {
+                                ok = false;
+                                break;
+                            }
+                            groupX = std::max(groupX, activationX[static_cast<size_t>(g2)]);
+                        }
+                        if (!ok) break;
+                        x = std::max(x, groupX >= kInf ? kInf : groupX + delayDist);
+                    }
+                    if (ok) {
+                        activationX[gr] = x;
+                        done[gr] = 1;
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
+            for (size_t gr = 0; gr < activationX.size(); ++gr)
+                if (!done[gr]) activationX[gr] = kInf;
+            std::sort(moveEntries.begin(), moveEntries.end(), [](MoveEntry const& a, MoveEntry const& b) {
+                if (a.gr != b.gr) return a.gr < b.gr;
+                if (a.x != b.x) return a.x < b.x;
+                return a.sp < b.sp;
+            });
             w.gfFirst.assign(static_cast<size_t>(w.maxGroup) + 2, 0);
             w.gfX.clear();
             w.gfSum.clear();
-            for (size_t gr = 0; gr < groupMoves.size(); ++gr) {
-                auto& moves = groupMoves[gr];
-                std::sort(moves.begin(), moves.end());
+            w.gfX.reserve(moveEntries.size());
+            w.gfSum.reserve(moveEntries.size());
+            size_t mi = 0;
+            for (size_t gr = 0; gr <= static_cast<size_t>(w.maxGroup); ++gr) {
                 w.gfFirst[gr] = static_cast<int>(w.gfX.size());
                 size_t const base = w.gfX.size();
-                for (auto const& e : moves) {
-                    w.gfX.push_back(e.first);
-                    w.gfSum.push_back(e.second);
+                while (mi < moveEntries.size() && moveEntries[mi].gr == static_cast<int>(gr)) {
+                    w.gfX.push_back(moveEntries[mi].x);
+                    w.gfSum.push_back(moveEntries[mi].sp);
+                    ++mi;
                 }
                 for (size_t i = w.gfX.size(); i-- > base + 1;) w.gfSum[i - 1] += w.gfSum[i];
             }
-            w.gfFirst[groupMoves.size()] = static_cast<int>(w.gfX.size());
+            w.gfFirst[static_cast<size_t>(w.maxGroup) + 1] = static_cast<int>(w.gfX.size());
+            std::sort(rotEntries.begin(), rotEntries.end(), [](RotEntry const& a, RotEntry const& b) {
+                if (a.gr != b.gr) return a.gr < b.gr;
+                if (a.x != b.x) return a.x < b.x;
+                return a.center < b.center;
+            });
             w.grFirst.assign(static_cast<size_t>(w.maxGroup) + 2, 0);
             w.grX.clear();
             w.grCenter.clear();
-            for (size_t gr = 0; gr < groupRots.size(); ++gr) {
-                auto& rots = groupRots[gr];
-                std::sort(rots.begin(), rots.end());
+            w.grX.reserve(rotEntries.size());
+            w.grCenter.reserve(rotEntries.size());
+            size_t ri = 0;
+            for (size_t gr = 0; gr <= static_cast<size_t>(w.maxGroup); ++gr) {
                 w.grFirst[gr] = static_cast<int>(w.grX.size());
-                for (auto const& e : rots) {
-                    w.grX.push_back(e.first);
-                    w.grCenter.push_back(e.second);
+                while (ri < rotEntries.size() && rotEntries[ri].gr == static_cast<int>(gr)) {
+                    w.grX.push_back(rotEntries[ri].x);
+                    w.grCenter.push_back(rotEntries[ri].center);
+                    ++ri;
                 }
             }
-            w.grFirst[groupRots.size()] = static_cast<int>(w.grX.size());
-            for (auto& o : w.objs) {
+            w.grFirst[static_cast<size_t>(w.maxGroup) + 1] = static_cast<int>(w.grX.size());
+            w.lite.resize(w.objs.size());
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                Obj& o = w.objs[i];
                 o.movable = false;
                 o.toggleable = false;
                 o.lockX = !w.platformer && shouldLockX(o.id);
                 o.groupBloom = 0;
-                for (short gr : w.groupsOf(o)) {
+                auto const gspan = w.groupsOf(o);
+                for (short gr : gspan) {
                     if (gr >= 0) o.groupBloom |= 1ull << (gr & 63);
                     if (gr >= 0 && gr <= w.maxGroup) {
                         if (movedGroups[static_cast<size_t>(gr)]) o.movable = true;
                         if (toggledGroups[static_cast<size_t>(gr)]) o.toggleable = true;
                     }
                 }
-            }
-            w.lite.resize(w.objs.size());
-            for (size_t i = 0; i < w.objs.size(); ++i) {
-                Obj const& o = w.objs[i];
-                auto const gspan = w.groupsOf(o);
                 w.lite[i] = World::ObjLite{o.posX,
                                             o.posY,
                                             o.groupSig,
@@ -1320,22 +1331,23 @@ namespace ap::sim {
 
     // for each group, the objects that move it (groupMovers), and the objects that are only decoration
     auto TriggerAnalysis::findGroupMovers() -> void {
-        w.groupMovers.assign(w.groupAll.size(), {});
-        for (size_t gr = 0; gr < w.groupAll.size(); ++gr) {
-            for (int idx : w.groupAll[gr]) {
-                if (w.objs[static_cast<size_t>(idx)].type != Decoration || w.centerLike[static_cast<size_t>(idx)])
-                    w.groupMovers[gr].push_back(idx);
-            }
-        }
         {
             std::vector<char> centerObj(w.objs.size(), 0);
+            std::vector<int> centerList;
+            auto markCenterRaw = [&](int idx) {
+                if (idx >= 0 && idx < static_cast<int>(w.objs.size()) && !centerObj[static_cast<size_t>(idx)]) {
+                    centerObj[static_cast<size_t>(idx)] = 1;
+                    centerList.push_back(idx);
+                }
+            };
             auto markCenterOf = [&](int gr0) -> bool {
                 bool changed = false;
                 forRemapped(gr0, [&](int gr) {
                     if (gr <= 0 || gr > w.maxGroup) return;
                     auto setCenter = [&](int idx) {
-                        if (idx >= 0 && !centerObj[static_cast<size_t>(idx)]) {
+                        if (idx >= 0 && idx < static_cast<int>(w.objs.size()) && !centerObj[static_cast<size_t>(idx)]) {
                             centerObj[static_cast<size_t>(idx)] = 1;
+                            centerList.push_back(idx);
                             changed = true;
                         }
                     };
@@ -1350,7 +1362,11 @@ namespace ap::sim {
                 int center;
             };
             std::vector<Cond> conds;
-            for (auto const& o : w.objs) {
+            std::vector<char> orderedGroups(static_cast<size_t>(w.maxGroup) + 1, 0);
+            bool usesRandom = false;
+            std::unordered_map<int, std::vector<int>> areaByEffect;
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                Obj const& o = w.objs[i];
                 {
                     bool const isTeleport =
                             o.type == TeleportPortal || o.type == TeleportOrb ||
@@ -1358,7 +1374,7 @@ namespace ap::sim {
                     if (isTeleport && w.trigOf(o).targetGroup > 0) {
                         forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                             if (gr <= 0 || gr > w.maxGroup) return;
-                            for (int idx : w.allOfGroup(gr)) centerObj[static_cast<size_t>(idx)] = 1;
+                            for (int idx : w.allOfGroup(gr)) markCenterRaw(idx);
                         });
                     }
                 }
@@ -1410,19 +1426,18 @@ namespace ap::sim {
                 default:
                     break;
                 }
-            }
-            std::vector<char> orderedGroups(static_cast<size_t>(w.maxGroup) + 1, 0);
-            for (auto const& o : w.objs) {
-                if (o.cls == 1 && o.id == ObjId::SpawnTrigger && o.tf(Obj::TF_SpawnOrdered)) {
+                if (o.id == ObjId::SpawnTrigger && o.tf(Obj::TF_SpawnOrdered)) {
                     forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                         if (gr >= 0 && gr <= w.maxGroup) orderedGroups[static_cast<size_t>(gr)] = 1;
                     });
                 }
-            }
-            bool usesRandom = false;
-            for (auto const& o : w.objs) {
-                if (o.cls == 1 && (o.id == ObjId::RandomTrigger || o.id == ObjId::AdvancedRandomTrigger ||
-                                (o.id == ObjId::SpawnTrigger && w.trigOf(o).spawnDelayRange != 0.f))) usesRandom = true;
+                if (o.id == ObjId::RandomTrigger || o.id == ObjId::AdvancedRandomTrigger ||
+                    (o.id == ObjId::SpawnTrigger && w.trigOf(o).spawnDelayRange != 0.f))
+                    usesRandom = true;
+                if (o.id >= 3006 && o.id <= 3008) {
+                    if (int const effectId = static_cast<int>(w.prop(o, 225, 0.0)); effectId > 0)
+                        areaByEffect[effectId].push_back(static_cast<int>(i));
+                }
             }
             auto relIn = [&](std::vector<char> const& relevant, int gr0) {
                 bool found = false;
@@ -1431,13 +1446,6 @@ namespace ap::sim {
                 });
                 return found;
             };
-            std::unordered_map<int, std::vector<int>> areaByEffect;
-            for (size_t i = 0; i < w.objs.size(); ++i) {
-                Obj const& o = w.objs[i];
-                if (o.cls != 1 || o.id < 3006 || o.id > 3008) continue;
-                if (int const effectId = static_cast<int>(w.prop(o, 225, 0.0)); effectId > 0)
-                    areaByEffect[effectId].push_back(static_cast<int>(i));
-            }
             auto areaTargetRelevant = [&](Obj const& o, std::vector<char> const& relevant) {
                 if (relIn(relevant, w.trigOf(o).targetGroup)) return true;
                 if (auto const* ex = w.extOf(o)) {
@@ -1503,20 +1511,99 @@ namespace ap::sim {
                 if (inertMove(o, relevant)) return false;
                 return true;
             };
+            auto couldRel = [&](int gr) -> bool {
+                if (gr <= 0) return false;
+                if (gr <= w.maxGroup) return true;
+                if (!remapTo.empty() && static_cast<size_t>(gr) + 1 < remapHead.size() &&
+                    remapHead[static_cast<size_t>(gr)] != remapHead[static_cast<size_t>(gr) + 1])
+                    return true;
+                return false;
+            };
+            enum : uint8_t { kObsFalse = 0, kObsTrue = 1, kObsDep = 2 };
+            std::vector<uint8_t> obsClass(w.objs.size(), kObsFalse);
+            std::vector<int> depObjs;
+            depObjs.reserve(w.objs.size() / 8);
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                Obj const& o = w.objs[i];
+                uint8_t cls;
+                if (o.type == Decoration) {
+                    cls = kObsFalse;
+                } else if (!(o.cls == 1 && isSpawnableTrigger(o.id))) {
+                    cls = kObsTrue;
+                } else if (!hasSimEffect(o.id)) {
+                    cls = kObsFalse;
+                } else if (o.spawnTriggered && !o.touchTriggered) {
+                    bool any = false;
+                    for (short gr : w.groupsOf(o)) {
+                        if (gr >= 0 && gr <= w.maxGroup && orderedGroups[static_cast<size_t>(gr)]) {
+                            any = true;
+                            break;
+                        }
+                    }
+                    cls = any ? kObsTrue : kObsFalse;
+                } else {
+                    auto const* ex = w.extOf(o);
+                    bool const has51 = ex && couldRel(static_cast<int>(ex->num(51, 0.0)));
+                    bool const hasTgt = couldRel(w.trigOf(o).targetGroup) || has51;
+                    switch (o.id) {
+                    case 901:
+                    case 1346:
+                        if ((o.tf(Obj::TF_UseMoveTarget) || o.tf(Obj::TF_DirSnap)) && usesRandom)
+                            cls = kObsTrue;
+                        else
+                            cls = hasTgt ? kObsDep : kObsFalse;
+                        break;
+                    case 1347:
+                    case 1814:
+                    case 2067:
+                        cls = hasTgt ? kObsDep : kObsFalse;
+                        break;
+                    case 3006:
+                    case 3007:
+                    case 3008: {
+                        int const effectId = ex ? static_cast<int>(ex->num(225, 0.0)) : 0;
+                        bool const canEffect = effectId > 0 && areaByEffect.find(effectId) != areaByEffect.end() &&
+                                               !areaByEffect.find(effectId)->second.empty();
+                        bool const hasTgtArea = hasTgt || (ex && couldRel(static_cast<int>(ex->num(226, 0.0))));
+                        cls = (canEffect || hasTgtArea) ? kObsDep : kObsFalse;
+                        break;
+                    }
+                    case 3016:
+                        if (usesRandom)
+                            cls = kObsTrue;
+                        else
+                            cls = hasTgt ? kObsDep : kObsFalse;
+                        break;
+                    default:
+                        cls = kObsTrue;
+                        break;
+                    }
+                }
+                obsClass[i] = cls;
+                if (cls == kObsDep) depObjs.push_back(static_cast<int>(i));
+            }
+            std::vector<char> baseRelevant(static_cast<size_t>(w.maxGroup) + 1, 0);
+            auto addGroups = [&](int idx, std::vector<char>& dst) {
+                for (short gr : w.groupsOf(w.objs[static_cast<size_t>(idx)])) {
+                    if (gr >= 0 && gr <= w.maxGroup) dst[static_cast<size_t>(gr)] = 1;
+                }
+            };
+            for (size_t i = 0; i < w.objs.size(); ++i) {
+                bool const always = obsClass[i] == kObsTrue ||
+                                    (i < w.areaRef.size() && w.areaRef[i]) ||
+                                    (i < w.afKeep.size() && w.afKeep[i]);
+                if (always) addGroups(static_cast<int>(i), baseRelevant);
+            }
             std::vector<char> relevantGroups(static_cast<size_t>(w.maxGroup) + 1, 0);
             std::vector<char> prevRelevant(relevantGroups.size(), 0);
             for (bool changed = true; changed;) {
                 changed = false;
-                std::fill(relevantGroups.begin(), relevantGroups.end(), 0);
-                for (size_t i = 0; i < w.objs.size(); ++i) {
-                    Obj const& o = w.objs[i];
-                    if (posObservable(o, prevRelevant) || centerObj[i] || (i < w.areaRef.size() && w.areaRef[i]) ||
-                        (i < w.afKeep.size() && w.afKeep[i])) {
-                        for (short gr : w.groupsOf(o)) {
-                            if (gr >= 0 && gr <= w.maxGroup) relevantGroups[static_cast<size_t>(gr)] = 1;
-                        }
-                    }
+                relevantGroups = baseRelevant;
+                for (int idx : depObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(idx)];
+                    if (posObservable(o, prevRelevant)) addGroups(idx, relevantGroups);
                 }
+                for (int idx : centerList) addGroups(idx, relevantGroups);
                 for (Cond const& c : conds) {
                     bool relevant = false;
                     forRemapped(c.target, [&](int gr) {
@@ -1547,9 +1634,16 @@ namespace ap::sim {
                         w.decoLike[i] = 1;
                         continue;
                     }
-                    if (o.cls == 1 && isSpawnableTrigger(o.id) && !posObservable(o, relevantGroups)) {
-                        w.decoLike[i] = 1;
-                        ++inertCount;
+                    if (o.cls == 1 && isSpawnableTrigger(o.id)) {
+                        bool obs;
+                        uint8_t const cls = obsClass[i];
+                        if (cls == kObsTrue) obs = true;
+                        else if (cls == kObsFalse) obs = false;
+                        else obs = posObservable(o, relevantGroups);
+                        if (!obs) {
+                            w.decoLike[i] = 1;
+                            ++inertCount;
+                        }
                     }
                 }
                 if (debugOptions().check) {
@@ -1657,11 +1751,12 @@ namespace ap::sim {
                 if (debugOptions().check)
                     std::fprintf(stderr, "[decor] %zu decorations are no longer possible centers (broad rule only)\n", cleared);
             }
+            w.groupMovers.assign(w.groupAll.size(), {});
             for (size_t gr = 0; gr < w.groupAll.size(); ++gr) {
-                w.groupMovers[gr].clear();
+                auto& dst = w.groupMovers[gr];
                 for (int idx : w.groupAll[gr]) {
                     if (!w.decoLike[static_cast<size_t>(idx)] || w.centerLike[static_cast<size_t>(idx)])
-                        w.groupMovers[gr].push_back(idx);
+                        dst.push_back(idx);
                 }
             }
         }
