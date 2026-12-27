@@ -1388,6 +1388,49 @@ namespace ap::sim {
         return restartBeforeX(causeX);
     }
 
+    // A dead end that survived one full-capability pass from the level start is not proven impossible: a beam keeps
+    // one branch among equally cheap states, so another pass with a different tie salt explores a different one.
+    // While the budget still allows it, spend the remaining time on those passes instead of giving the level up.
+    auto SearchRun::retryExhaustedPass(ExhaustedSpot* spot) -> bool {
+        if (opt.playedTicks || loopImpasse || trapImpasse) return false;
+        if (spot->saltPasses >= kMaxSaltPasses) return false;
+        if (opt.timeLimit > 0.0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count() >=
+                                           opt.timeLimit * (1.0 - kSaltPassBudgetShare))
+            return false;
+        ++spot->saltPasses;
+        spot->fullCapAttempts = 0;
+        spot->wideProbeQueued = false;
+        spot->wideProbeDone = false;
+        spot->triedFine = false;
+        spot->triedGap1 = false;
+        spot->triedWide = false;
+        spot->lowLayerWidth = true;
+        // a fresh salt reorders equally cheap states in every beam cut, so this pass keeps other branches
+        tieSalt = KeyHash::splitmix(tieSalt + 0x9e3779b97f4a7c15ull);
+        for (size_t i = spotRungs.size(); i > 0; --i)
+            if (std::abs(spotRungs[i - 1].first - tick) <= scaleTicks(48))
+                spotRungs.erase(spotRungs.begin() + static_cast<long>(i - 1));
+        *rungOf = 0;
+        currentRung = 0;
+        popStreak = 0;
+        triedRetries.clear();
+        // the pass starts where the search started: no published prefix and a single checkpoint
+        soft.clear();
+        while (hard.size() > 1) {
+            hard.pop_back();
+            ++res.stats.hardPops;
+        }
+        fromStart = true;
+        inputs.resize(hard.empty() ? 0 : hard.back().inputsLen);
+        if (opt.onPrefix) opt.onPrefix(inputs);
+        if (debugOptions().check)
+            std::fprintf(stderr,
+                         "[salt] tick %d (x~%.0f) : killer %d survived a full-capability pass ; restarting from the "
+                         "level start with a fresh tie salt (pass %d/%d)\n",
+                         tick, lastLiveX, spot->killerUid, spot->saltPasses, kMaxSaltPasses);
+        return true;
+    }
+
     // stops retrying a dead end once full-capability attempts (wide beam, fine quant, gap=1) repeat with zero progress
     auto SearchRun::checkExhaustedDeadEnd() -> Flow {
         runWideProbeNow = false;
@@ -1466,6 +1509,7 @@ namespace ap::sim {
                                              total > 0 && domCount * 10 >= total * 7 &&
                                              !tinyAnchor && !anchorDebtRose;
             if (nothingEarlier || (popStreak >= 2 && domKiller != 0) || saturatedRealKiller) {
+                if (retryExhaustedPass(spot)) return Flow::Next;
                 if (debugOptions().check)
                     std::fprintf(stderr,
                                  "[exhausted] tick %d (x~%.0f) : killer %d exhausted after single wide funnel probe (max tick %d, layer %zu, peak %d, popStreak %d) ; stopping\n",
@@ -1506,6 +1550,7 @@ namespace ap::sim {
             if ((spot->fullCapAttempts >= 2 || rootTick == res.startTick) && spot->triedWide && spot->triedFine &&
                 spot->triedGap1 &&
                 (nothingEarlier || popStreak >= 2 || (popStreak >= 1 && domKiller != 0 && !tinyAnchor))) {
+                if (retryExhaustedPass(spot)) return Flow::Next;
                 if (debugOptions().check)
                     std::fprintf(stderr,
                                  "[exhausted] tick %d (x~%.0f) : killer %d exhausted (%d full-cap attempts, max tick %d, layer %zu, peak %d, lowWidth=%d, popStreak=%d) ; stopping\n",

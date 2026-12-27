@@ -2028,6 +2028,10 @@ namespace ap::sim::search_impl {
                                 {1440, 16, 0, 1, true},  {1440, 16, 0, 4, false},{2400, 16, 1, 0, false}};
 
     constexpr int kNLadder = static_cast<int>(sizeof(kLadder) / sizeof(kLadder[0]));
+    // full-capability passes from the level start with distinct tie salts before a dead end counts as exhausted
+    constexpr int kMaxSaltPasses = 3;
+    // a salt pass only starts while at least this share of the time budget is still unspent
+    constexpr double kSaltPassBudgetShare = 0.4;
     constexpr size_t kMaxItemTargets = 16;
 
     struct Tracker {
@@ -2522,6 +2526,7 @@ namespace ap::sim::search_impl {
             bool lowLayerWidth = true;
             bool wideProbeQueued = false;
             bool wideProbeDone = false;
+            int saltPasses = 0;
         };
         std::vector<ExhaustedSpot> exhaustedSpots;
         bool runWideProbeNow = false;
@@ -2827,6 +2832,8 @@ namespace ap::sim::search_impl {
         std::vector<int> optionalOrbs;
         // checks whether the current dead end has already exhausted full-capability retries with zero progress
         Flow checkExhaustedDeadEnd();
+        // re-runs one full-capability pass from the level start with a fresh tie salt, if budget remains
+        bool retryExhaustedPass(ExhaustedSpot* spot);
         // jumps directly to the checkpoint before an upstream causal decision affecting the killers
         Flow jumpToUpstreamCause();
         // records a failed upstream causal choice signature when a dead end is dominated by one choice
