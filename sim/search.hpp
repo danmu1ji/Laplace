@@ -72,7 +72,11 @@ namespace ap::sim {
         long maxTicks = 0;
         int commitInterval = 240;
         int commitLag = 2400;
-        int softInterval = 240;
+        // A retry restarts from the nearest soft point at or before tick - rung.back, so the interval between
+        // soft points is what a retry re-searches: 240 ticks at beam x4 is a 192k-tick retry on the rung every
+        // level uses. Halving the interval halves what a retry re-searches, and the 14 points now reach back
+        // half as far, so the deep rungs rewind less than they ask instead of re-expanding the whole window.
+        int softInterval = 120;
         int maxSoft = 14;
         std::atomic<int> const* playedTicks = nullptr;
         std::atomic<int> const* waitFor = nullptr;

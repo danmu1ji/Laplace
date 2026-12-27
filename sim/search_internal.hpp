@@ -2166,7 +2166,7 @@ namespace ap::sim::search_impl {
         int learnedBack = 720;
         int commitInterval = 240;
         int commitLag = 2400;
-        int softInterval = 240;
+        int softInterval = 120;
         int minLead = 480;
         int minLeadLow = 48;
         int leadResume = 1200;
