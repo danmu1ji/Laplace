@@ -833,15 +833,15 @@ namespace ap::sim {
         loopZonesOf.resize(static_cast<size_t>(nThreads));
         trigMemoNewEpoch();
         pool.emplace(nThreads, opt.threadInit);
-        curBuckets = std::vector<std::vector<Node>>(static_cast<size_t>(nThreads));
-        nextBuckets = std::vector<std::vector<Node>>(static_cast<size_t>(nThreads));
+        curBuckets = std::vector<PaddedVec<Node>>(static_cast<size_t>(nThreads));
+        nextBuckets = std::vector<PaddedVec<Node>>(static_cast<size_t>(nThreads));
         arenas = std::vector<Arena>(static_cast<size_t>(nThreads));
         for (auto& a : arenas) {
             a.incoming.resize(static_cast<size_t>(nThreads));
             a.deferred.resize(static_cast<size_t>(nThreads));
         }
         localSeen = std::vector<KeyTable<int>>(static_cast<size_t>(nThreads));
-        shardLists.assign(static_cast<size_t>(nThreads), std::vector<std::vector<Node*>>(static_cast<size_t>(nThreads)));
+        shardLists.assign(static_cast<size_t>(nThreads), std::vector<PaddedVec<Node*>>(static_cast<size_t>(nThreads)));
         shardSeen = std::vector<KeyTable<Node*>>(static_cast<size_t>(nThreads));
         shardSort.assign(static_cast<size_t>(nThreads), {});
         missRectsOf.assign(static_cast<size_t>(nThreads), {});

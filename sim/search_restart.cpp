@@ -113,7 +113,7 @@ namespace ap::sim {
         }
     }
 
-    auto SearchRun::releaseUnkept(std::vector<std::vector<Node>>& buckets) -> void {
+    auto SearchRun::releaseUnkept(std::vector<PaddedVec<Node>>& buckets) -> void {
         for (auto& bucket : buckets)
             for (auto& node : bucket)
                 if (!node.kept && node.g) {

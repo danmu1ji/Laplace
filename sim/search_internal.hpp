@@ -61,8 +61,19 @@ namespace ap::sim::search_impl {
         }
     };
 
+    // cache-line isolated vector so per-worker vectors never share a header line
+    template <class T>
+    struct alignas(64) PaddedVec : std::vector<T> {
+        using std::vector<T>::vector;
+        PaddedVec() = default;
+        PaddedVec(PaddedVec const&) = default;
+        PaddedVec& operator=(PaddedVec const&) = default;
+        PaddedVec(PaddedVec&&) noexcept = default;
+        PaddedVec& operator=(PaddedVec&&) noexcept = default;
+    };
+
     template <class V>
-    class KeyTable {
+    class alignas(64) KeyTable {
     public:
         // empties the table
         void clear() {
@@ -1201,8 +1212,8 @@ namespace ap::sim::search_impl {
         Game* curEnd = nullptr;
         size_t nextBlockCap = kFirstBlock;
         std::vector<Game*> freeList;
-        std::vector<std::vector<Game*>> incoming;
-        std::vector<std::vector<Game*>> deferred;
+        std::vector<PaddedVec<Game*>> incoming;
+        std::vector<PaddedVec<Game*>> deferred;
 
         static void clearRefs(Game* g) noexcept {
             g->objCold.reset();
@@ -1812,13 +1823,17 @@ namespace ap::sim::search_impl {
     // Spin-then-park lock-free atomic open-gate generation pool:
     // - cache-line-isolated shared atomics eliminate false sharing
     // - pause-count adaptive spin (no steady_clock in hot spin loop; short spin on SMT oversubscription)
-    // - per-worker condvars + parked bitmask avoid spurious wakeups
+    // - each parked worker sleeps on its own cache line and is woken individually; no mutex on the job path
     // - open-gate CAS lets late workers skip already-drained work-stealing layers cleanly
     class Pool {
     public:
         // starts the worker threads
         explicit Pool(int threads, std::function<void()> init = {})
-            : m_T(std::max(1, threads)), m_init(std::move(init)), m_cvs(static_cast<size_t>(std::max(1, threads))) {
+            : m_T(std::max(1, threads)), m_init(std::move(init)),
+              m_words(static_cast<size_t>((std::max(1, threads) + 63) / 64)) {
+            m_wakes = std::make_unique<WorkerWake[]>(static_cast<size_t>(m_T));
+            m_parked = std::make_unique<std::atomic<uint64_t>[]>(m_words);
+            for (size_t i = 0; i < m_words; ++i) m_parked[i].store(0, std::memory_order_relaxed);
             unsigned const hw = std::thread::hardware_concurrency();
             int const targetUs = (hw >= 2 && static_cast<unsigned>(m_T) > hw / 2) ? 100 : 350;
             constexpr uint32_t kProbe = 4096u;
@@ -1829,17 +1844,17 @@ namespace ap::sim::search_impl {
                                     .count();
             double const perIterNs = ns > 0 ? (static_cast<double>(ns) / static_cast<double>(kProbe)) : 20.0;
             double const want = (static_cast<double>(targetUs) * 1000.0) / std::max(1.0, perIterNs);
-            m_spinIters = static_cast<uint32_t>(std::clamp(want, 512.0, 200000.0));
+            m_spinIters = targetUs <= 0 ? 0u : static_cast<uint32_t>(std::clamp(want, 512.0, 200000.0));
             for (int worker = 1; worker < m_T; ++worker) m_workers.emplace_back([this, worker] { loop(worker); });
         }
 
         // stops and joins all the workers
         ~Pool() {
             m_quit.store(true, std::memory_order_seq_cst);
-            {
-                std::lock_guard<std::mutex> lock(m_mx);
+            for (int worker = 1; worker < m_T; ++worker) {
+                m_wakes[static_cast<size_t>(worker)].v.store(~0ull, std::memory_order_seq_cst);
+                m_wakes[static_cast<size_t>(worker)].v.notify_all();
             }
-            for (auto& cv : m_cvs) cv.notify_all();
             for (auto& t : m_workers) t.join();
         }
 
@@ -1861,19 +1876,26 @@ namespace ap::sim::search_impl {
             uint64_t const nextGen = ++m_gen;
             m_gate.store((nextGen << kGenShift) | kOpenBit | (static_cast<uint64_t>(use) << kUseShift),
                          std::memory_order_seq_cst);
-            uint64_t const wakeAll = use >= 64 ? ~1ull : (((1ull << use) - 1ull) & ~1ull);
-            uint64_t const mask = m_parkedMask.load(std::memory_order_seq_cst) & wakeAll;
-            if (mask != 0) {
-                std::lock_guard<std::mutex> lock(m_mx);
-                if (use > 64) {
-                    for (int w = 1; w < use; ++w) m_cvs[static_cast<size_t>(w)].notify_one();
-                } else {
-                    uint64_t bits = mask;
-                    while (bits) {
-                        int const w = __builtin_ctzll(bits);
-                        m_cvs[static_cast<size_t>(w)].notify_one();
-                        bits &= bits - 1;
+            for (size_t wi = 0; wi < m_words; ++wi) {
+                uint64_t const parked = m_parked[wi].load(std::memory_order_seq_cst);
+                if (parked == 0) continue;
+                int const base = static_cast<int>(wi * 64);
+                int const hi = std::min(use, base + 64);
+                uint64_t eligible = 0;
+                if (hi > base) {
+                    int const cnt = hi - base;
+                    eligible = cnt >= 64 ? ~0ull : ((1ull << cnt) - 1);
+                    if (base == 0) eligible &= ~1ull;
+                }
+                uint64_t bits = parked & eligible;
+                int w = base;
+                while (bits) {
+                    if ((bits & 1ull) != 0) {
+                        m_wakes[static_cast<size_t>(w)].v.store(nextGen, std::memory_order_seq_cst);
+                        m_wakes[static_cast<size_t>(w)].v.notify_one();
                     }
+                    bits >>= 1;
+                    ++w;
                 }
             }
             job(0);
@@ -1888,9 +1910,10 @@ namespace ap::sim::search_impl {
                     auto const waitStart = std::chrono::steady_clock::now();
                     ++slowWaits;
                     m_mainWaiting.store(true, std::memory_order_seq_cst);
-                    if ((m_gate.load(std::memory_order_seq_cst) & kActiveMask) != 0u) {
-                        std::unique_lock<std::mutex> lock(m_mx);
-                        m_done.wait(lock, [this] { return (m_gate.load(std::memory_order_acquire) & kActiveMask) == 0u; });
+                    uint64_t s = m_gate.load(std::memory_order_seq_cst);
+                    while ((s & kActiveMask) != 0u) {
+                        m_gate.wait(s, std::memory_order_seq_cst);
+                        s = m_gate.load(std::memory_order_seq_cst);
                     }
                     m_mainWaiting.store(false, std::memory_order_relaxed);
                     waitSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count();
@@ -1905,6 +1928,9 @@ namespace ap::sim::search_impl {
         void run(F&& job) { run(std::forward<F>(job), m_T); }
 
     private:
+        struct alignas(64) WorkerWake {
+            std::atomic<uint64_t> v{0};
+        };
         static constexpr uint64_t kActiveMask = 0xfffu;
         static constexpr int kUseShift = 12;
         static constexpr uint64_t kUseMask = 0xfffu;
@@ -1914,17 +1940,20 @@ namespace ap::sim::search_impl {
         // worker loop, until the pool is destroyed
         void loop(int worker) {
             if (m_init) m_init();
+            uint64_t const padBit = 1ull << (worker & 63);
+            std::atomic<uint64_t>& padWord = m_parked[static_cast<size_t>(worker >> 6)];
+            std::atomic<uint64_t>& wake = m_wakes[static_cast<size_t>(worker)].v;
             uint64_t seen = 0;
+            uint64_t wakeSeen = 0;
             bool spinNext = false;
-            uint64_t const myBit = worker < 64 ? (1ull << worker) : 0ull;
             uint32_t const limit = m_spinIters;
             while (true) {
+                if (m_quit.load(std::memory_order_acquire)) return;
                 bool got = false;
                 if (spinNext) {
                     for (uint32_t spin = 0; spin < limit; ++spin) {
                         if (m_quit.load(std::memory_order_acquire)) return;
-                        uint64_t const s = m_gate.load(std::memory_order_acquire);
-                        if ((s >> kGenShift) != seen) {
+                        if ((m_gate.load(std::memory_order_acquire) >> kGenShift) != seen) {
                             got = true;
                             break;
                         }
@@ -1933,15 +1962,19 @@ namespace ap::sim::search_impl {
                 }
                 if (!got) {
                     lateStarts.fetch_add(1, std::memory_order_relaxed);
-                    std::unique_lock<std::mutex> lock(m_mx);
-                    if (myBit) m_parkedMask.fetch_or(myBit, std::memory_order_seq_cst);
-                    m_cvs[static_cast<size_t>(worker)].wait(lock, [&] {
-                        if (m_quit.load(std::memory_order_acquire)) return true;
-                        uint64_t const s = m_gate.load(std::memory_order_acquire);
-                        return (s >> kGenShift) != seen && (s & kOpenBit) != 0u &&
-                               worker < static_cast<int>((s >> kUseShift) & kUseMask);
-                    });
-                    if (myBit) m_parkedMask.fetch_and(~myBit, std::memory_order_relaxed);
+                    padWord.fetch_or(padBit, std::memory_order_seq_cst);
+                    for (;;) {
+                        if (m_quit.load(std::memory_order_acquire)) {
+                            padWord.fetch_and(~padBit, std::memory_order_seq_cst);
+                            return;
+                        }
+                        uint64_t const w = wake.load(std::memory_order_seq_cst);
+                        if (w != wakeSeen) { wakeSeen = w; break; }
+                        uint64_t const g = m_gate.load(std::memory_order_seq_cst);
+                        if ((g >> kGenShift) != seen) break;
+                        wake.wait(w, std::memory_order_seq_cst);
+                    }
+                    padWord.fetch_and(~padBit, std::memory_order_seq_cst);
                 }
                 if (m_quit.load(std::memory_order_acquire)) return;
                 uint64_t s = m_gate.load(std::memory_order_acquire);
@@ -1966,10 +1999,7 @@ namespace ap::sim::search_impl {
                 uint64_t const prev = m_gate.fetch_sub(1, std::memory_order_acq_rel);
                 if ((prev & kActiveMask) == 1u && (prev & kOpenBit) == 0u) {
                     std::atomic_thread_fence(std::memory_order_seq_cst);
-                    if (m_mainWaiting.load(std::memory_order_relaxed)) {
-                        std::lock_guard<std::mutex> lock(m_mx);
-                        m_done.notify_one();
-                    }
+                    if (m_mainWaiting.load(std::memory_order_relaxed)) m_gate.notify_one();
                 }
                 spinNext = true;
             }
@@ -1978,14 +2008,13 @@ namespace ap::sim::search_impl {
         uint32_t m_spinIters = 2048u;
         std::function<void()> m_init;
         std::vector<std::thread> m_workers;
-        std::mutex m_mx;
-        std::vector<std::condition_variable> m_cvs;
-        std::condition_variable m_done;
+        std::unique_ptr<WorkerWake[]> m_wakes;
+        std::unique_ptr<std::atomic<uint64_t>[]> m_parked;
+        size_t m_words;
         alignas(64) void (*m_fn)(void*, int) = nullptr;
         void* m_ctx = nullptr;
         uint64_t m_gen = 0;
         alignas(64) std::atomic<uint64_t> m_gate{0};
-        alignas(64) std::atomic<uint64_t> m_parkedMask{0};
         alignas(64) std::atomic<bool> m_mainWaiting{false};
         alignas(64) std::atomic<bool> m_quit{false};
     };
@@ -2213,16 +2242,16 @@ namespace ap::sim::search_impl {
         }
         std::vector<int> liveRetrySpots;
         bool dbgHoldTrack;
-        std::vector<std::vector<int>> killersOf;
+        std::vector<PaddedVec<int>> killersOf;
         static constexpr int kAwayKiller = -7;
-        std::vector<std::vector<float>> awayKillsOf;
+        std::vector<PaddedVec<float>> awayKillsOf;
         static constexpr int kStuckKiller = -9;
-        std::vector<std::vector<float>> stuckKillsOf;
+        std::vector<PaddedVec<float>> stuckKillsOf;
         static constexpr int kEscapeKiller = -10;
         static constexpr int kMenuKiller = -12;
         static constexpr int kFlyKiller = -13;
         static constexpr int kTrapKiller = -14;
-        std::vector<std::vector<float>> escapeKillsOf;
+        std::vector<PaddedVec<float>> escapeKillsOf;
         std::vector<std::pair<float, float>> awayZones;
         std::vector<std::pair<float, float>> awayFreeZones;
         static constexpr float kAwayChainGap = 900.f;
@@ -2254,7 +2283,7 @@ namespace ap::sim::search_impl {
         };
         std::vector<std::vector<Visit>> visitBins;
         std::vector<int> visitOrder;
-        std::vector<std::vector<float>> revisitKillsOf;
+        std::vector<PaddedVec<float>> revisitKillsOf;
         std::vector<std::pair<float, float>> revisitOk;
         int lastRevisitKillTick;
         float lastRevisitX;
@@ -2264,7 +2293,7 @@ namespace ap::sim::search_impl {
         void visitAddXY(float x, float y, int atTick);
         void visitAdd(Game const& g);
         bool revisited(Game const& g);
-        std::vector<std::vector<int>> loopStartsOf;
+        std::vector<PaddedVec<int>> loopStartsOf;
         struct LoopZone {
             float x0;
             float x1;
@@ -2296,7 +2325,7 @@ namespace ap::sim::search_impl {
         int backPortalDeadEnds = 0;
         static constexpr int kSeedLoopKiller = -18;
         void findBackPortals();
-        std::vector<std::vector<LoopZone>> loopZonesOf;
+        std::vector<PaddedVec<LoopZone>> loopZonesOf;
         std::vector<LoopZone> loopZones;
         struct TrapCorr {
             float x0 = 0;
@@ -2401,20 +2430,20 @@ namespace ap::sim::search_impl {
         void applyPassed(float rootX);
         int nThreads;
         std::optional<Pool> pool;
-        std::vector<std::vector<Node>> curBuckets;
-        std::vector<std::vector<Node>> nextBuckets;
+        std::vector<PaddedVec<Node>> curBuckets;
+        std::vector<PaddedVec<Node>> nextBuckets;
         std::vector<Arena> arenas;
         std::vector<Node*> live;
         std::vector<Node*> liveNext;
-        void releaseUnkept(std::vector<std::vector<Node>>& buckets);
+        void releaseUnkept(std::vector<PaddedVec<Node>>& buckets);
         std::vector<KeyTable<int>> localSeen;
         KeyTable<Node*> seen;
-        std::vector<std::vector<std::vector<Node*>>> shardLists;
+        std::vector<std::vector<PaddedVec<Node*>>> shardLists;
         std::vector<KeyTable<Node*>> shardSeen;
-        std::vector<std::vector<std::pair<uint64_t, Node*>>> shardSort;
+        std::vector<PaddedVec<std::pair<uint64_t, Node*>>> shardSort;
         bool mergeSorted = false;
         int mergeShards = 1;
-        std::vector<std::vector<MissRect>> missRectsOf;
+        std::vector<PaddedVec<MissRect>> missRectsOf;
         std::vector<MissRect> missRects;
         std::vector<std::pair<uint64_t, Node*>> sortBuf;
         std::vector<uint64_t> cellsBuf;

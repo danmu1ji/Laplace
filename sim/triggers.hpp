@@ -776,7 +776,7 @@ namespace ap::sim {
         }
     };
 
-    struct TrigLocalCtx {
+    struct alignas(64) TrigLocalCtx {
         std::vector<std::pair<TrigHeavy const*, RefPtr<TrigHeavy>>> mapH;
         std::vector<std::pair<TrigDyn const*, RefPtr<TrigDyn>>> mapD;
         std::vector<RefPtr<TrigHeavy>> deferredH;
