@@ -13,11 +13,13 @@ namespace ap::sim {
             h = mix64(h, T.areaVer);
             if (T.pv) {
                 if (PSet const* playerSet = psetOf(g)) {
-                    thread_local PSet const* lastPs = nullptr;
+                    // by signature, not address: a freed player set's address can come back
+                    thread_local uint64_t lastSig = 0;
+                    thread_local bool known = false;
                     thread_local bool lastAny = false;
                     thread_local WKey lastW;
                     World const& w = *g.world;
-                    if (playerSet != lastPs || lastW != &w) {
+                    if (!known || playerSet->sig != lastSig || lastW != &w) {
                         bool any = false;
                         auto check = [&](int idx) {
                             if (!any && bitOf(playerSet->objBits, idx)) any = true;
@@ -30,7 +32,8 @@ namespace ap::sim {
                                 for (int i : cell) check(i);
                             }
                         }
-                        lastPs = playerSet;
+                        lastSig = playerSet->sig;
+                        known = true;
                         lastAny = any;
                         lastW = &w;
                     }
