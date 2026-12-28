@@ -33,8 +33,22 @@ STEAM_SH = f"{STEAM_ROOT}/steam.sh"
 STEAM_PIDFILE = Path("/home/admin/.steam/steam.pid")
 STEAM_CONNLOG = Path(STEAM_ROOT) / "logs/connection_log.txt"
 MOD_PATH = GD_DIR / "geode/mods/local.apt-replay.geode"
-BATCH_MOD = GD_DIR / "geode/mods/local.apt-batch-exporter.geode"
-BATCH_MOD_HIDDEN = GD_DIR / "geode/mods/local.apt-batch-exporter.geode.disabled"
+# Verdicts must come from the game plus the replay mod only. Everything else is hidden
+# for the run: our own mod hooks destroyPlayer/levelComplete, the exporter exits the game.
+ALLOWED_MODS = {"local.apt-replay.geode", "geode.node-ids.geode"}
+HIDDEN_SUFFIX = ".replay-hidden"
+
+
+def restore_mods():
+    for p in (GD_DIR / "geode/mods").glob(f"*.geode{HIDDEN_SUFFIX}"):
+        os.replace(p, p.with_name(p.name[: -len(HIDDEN_SUFFIX)]))
+
+
+def hide_other_mods():
+    restore_mods()  # left over from a killed run
+    for p in (GD_DIR / "geode/mods").glob("*.geode"):
+        if p.name not in ALLOWED_MODS:
+            os.replace(p, p.with_name(p.name + HIDDEN_SUFFIX))
 
 
 def win_path(p: Path) -> str:
@@ -114,7 +128,7 @@ def load_route(path: Path):
         ticks = int(g.get("ticks", 0))
         p1, p2 = seq_bits(g)
         name = g.get("level", {}).get("name") or "level"
-        has_setup = "setup" in g
+        has_setup = "setup" in g or Path(f"{path}.setup").exists()
         return dict(file=str(path), level_id=lid, name=name, tps=tps, ticks=ticks,
                     p1=p1, p2=p2, has_setup=has_setup, two_player=False)
     # plain text route: one char per tick, TPS from <id>@<tps>.txt
@@ -129,7 +143,7 @@ def load_route(path: Path):
     p1 = "".join("1" if (ord(c) - 48) & 1 else "0" for c in raw.strip())
     p2 = "".join("1" if (ord(c) - 48) & 2 else "0" for c in raw.strip())
     return dict(file=str(path), level_id=lid, name="level", tps=tps, ticks=len(p1),
-                p1=p1, p2=p2, has_setup=False, two_player=False)
+                p1=p1, p2=p2, has_setup=Path(f"{path}.setup").exists(), two_player=False)
 
 
 def collect_routes(args):
@@ -180,6 +194,10 @@ def main():
     ap.add_argument("--log-from", type=int, default=-2)
     ap.add_argument("--log-to", type=int, default=-2)
     args = ap.parse_args()
+
+    if "steamapps" in GD_DIR.resolve().parts:
+        print(f"ERROR: refusing to run against a Steam install: {GD_DIR}", file=sys.stderr)
+        return 2
 
     if not MOD_PATH.exists():
         print(f"ERROR: replay mod not installed: {MOD_PATH}", file=sys.stderr)
@@ -233,7 +251,13 @@ def main():
 
     work = Path(args.work_dir)
     work.mkdir(parents=True, exist_ok=True)
-    run_tag = time.strftime("%Y%m%d_%H%M%S")
+    run_tag = f'{time.strftime("%Y%m%d_%H%M%S")}_{os.getpid()}'
+    # Results are matched by trial name, so two files with one basename must not share it.
+    seen_names = defaultdict(int)
+    for r in runnable:
+        n = Path(r["file"]).name
+        r["trial"] = f"{n}#{seen_names[n]}" if seen_names[n] else n
+        seen_names[n] += 1
     queue_path = work / f"queue_{run_tag}.jsonl"
     log_path = work / f"replay_{run_tag}.jsonl"
     gd_log = work / f"gd_{run_tag}.log"
@@ -251,7 +275,7 @@ def main():
             trials = []
             for r in items:
                 trials.append({
-                    "name": Path(r["file"]).name,
+                    "name": r["trial"],
                     "max_ticks": r["ticks"] + max(0, args.extra_ticks),
                     "tps": r["tps"],
                     "p1": r["p1"],
@@ -291,10 +315,7 @@ def main():
     last_size = 0
     last_growth = t0
     reason = None
-    # The exporter mod is not inert without its env: its MenuLayer::init sees an
-    # empty default queue and calls _Exit(0). Hide it for the duration of our run.
-    if BATCH_MOD.exists():
-        os.replace(BATCH_MOD, BATCH_MOD_HIDDEN)
+    hide_other_mods()
     try:
         with gd_log.open("w") as gl:
             proc = subprocess.Popen([PROTON, "run", GD_EXE], cwd=str(GD_DIR), env=env,
@@ -335,8 +356,7 @@ def main():
                     pass
                 kill_gd_wine()
     finally:
-        if BATCH_MOD_HIDDEN.exists() and not BATCH_MOD.exists():
-            os.replace(BATCH_MOD_HIDDEN, BATCH_MOD)
+        restore_mods()
 
     # Parse log
     events = []
@@ -356,7 +376,7 @@ def main():
     level_errors = {int(e.get("level_id", 0)): e for e in events if e.get("ev") == "error"}
     # tick lines for deaths/completion details if trial_end missing
     for r in runnable:
-        ev = trial_end.get(Path(r["file"]).name)
+        ev = trial_end.get(r["trial"])
         base = {"file": r["file"], "level_id": r["level_id"], "name": r["name"],
                 "tps": r["tps"], "requested_ticks": r["ticks"]}
         if ev is None:
@@ -367,6 +387,9 @@ def main():
             dead = int(ev.get("dead", 0))
             complete = int(ev.get("complete", 0))
             status = "complete" if (dead == 0 and complete == 1) else ("dead" if dead else "incomplete")
+            if ev.get("tps_ok") is not True:  # wrong physics step, or a mod build too old to say
+                status = "error"
+                base["error"] = "tps_not_applied"
             base.update({
                 "status": status,
                 "ticks": ev.get("ticks"),
@@ -420,7 +443,8 @@ def emit(report, args):
         print(f"[{st:18s}] {r['level_id']}@{r['tps']} {Path(r['file']).name}{extra}")
     s = report["summary"]
     print(f"SUMMARY total={s['total']} complete={s['complete']} dead={s['dead']} "
-          f"incomplete={s['incomplete']} error={s['error']} missing_export={s['missing_export']}")
+          f"incomplete={s['incomplete']} error={s['error']} no_result={s['no_result']} "
+          f"missing_export={s['missing_export']} unsupported_setup={s['unsupported_setup']}")
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=1))
     else:

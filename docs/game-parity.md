@@ -1,148 +1,137 @@
 # Game-parity verification
 
-`apsim` routes are only useful if the simulator reproduces what real Geometry Dash
-does. This document describes the tooling that replays a route inside the game,
-the corpus that was checked, and the simulation divergences it uncovered.
+`apsim` routes are only useful if real Geometry Dash agrees with them. This
+document describes the tool that replays a route inside the game, how far its
+verdicts can be trusted, and what has been checked with it.
 
 ## Tooling
 
-Two pieces, both added by this PR:
+* `tools/gd_replay_mod/`: a Geode mod for GD 2.2091. Each route gets a reset
+  level, is stepped exactly `1/tps` seconds at a time, and is reported as
+  `complete`, `dead` (with the killing object) or `incomplete`. One game process
+  replays many routes from a queue file. `--log-from`/`--log-to` log every tick
+  (mode bitmask `md`: 1 wave, 2 ship, 4 ball, 8 swing, 16 ufo, 32 robot,
+  64 spider).
+* `tools/gd_replay.py`: the driver. It writes the queue, launches GD, collects
+  the results and writes them as JSON.
 
-* `tools/gd_replay_mod/` — a small Geode mod for GD 2.2091. It hooks
-  `PlayLayer::update` and, for every trial, feeds the recorded button bits through
-  `handleButton` and steps the game exactly `1/tps` seconds at a time. Everything
-  is driven from a queue file, so **one game process replays many routes**; each
-  route gets a fresh level load. Per trial it reports whether the player died
-  (with the killing object), completed the level, or ran out of ticks, and it can
-  log a full per-tick trace (`--log-from`, `--log-to`), including the mode bitmask
-  (`md`: 1 dart, 2 ship, 4 ball, 8 swing, 16 bird, 32 robot, 64 spider) and the
-  mini flag.
-* `tools/gd_replay.py` — the driver. It writes the queue, launches GD headless,
-  waits for the per-trial results, converts them to JSON, and optionally attaches
-  metadata from `routes/meta.json`. `--no-lock` skips taking `sisyphus/gd.lock`
-  when the caller already holds it.
+Both are for a separate copy of the game, never the Steam install.
 
-Build it against a Geode SDK the same way any other mod is built
-(`GEODE_SDK=<sdk> ninja -C build-win`), drop the `.geode` into
-`geode/mods/`, and delete `geode/unzipped/local.apt-replay` afterwards — Geode
-serves a cached unzip and will otherwise silently keep the old binary.
+`APT_DUMP_OBJ` + `APT_DUMP_FROM/TO` + `APT_DUMP_FILE` prints the objects of one
+id near the player for a tick window. `APT_DUMP_JUMP` + `APT_JUMP_FILE` prints
+each press with the velocity at the start and at the end of that tick. The file
+variables take a Windows path (`Z:\tmp\x.txt` is the host's `/tmp/x.txt`).
 
-Two dumps help when a route disagrees: `APT_DUMP_OBJ` + `APT_DUMP_FROM/TO` +
-`APT_DUMP_FILE` prints every object the player touches (id, rect, rotation) for
-a tick window, and `APT_DUMP_JUMP` + `APT_JUMP_FILE` prints every button press
-with the velocity before and after it. `APT_DUMP_FILE`/`APT_JUMP_FILE` take a
-Windows-style path because the game writes them (`Z:\tmp\x.txt` lands in the
-host's `/tmp/x.txt`). Note the player `x` in those dumps is the position before
-that tick's motion, while `y` and `yv` are after it.
+## What a verdict depends on
 
-Annotation on a full trace: `t` tick, `b1` button, `x`/`y` player position,
-`yv` y velocity, `rot` rotation, `ud` upside-down, `md` mode, `mini`, `dead`,
-`complete`, `killerUid`/`killerId`.
+The replay loop is not normal play, so three things have to be imitated. Getting
+any of them wrong kills routes that are fine.
 
-## Corpus
+* **Input is queued** (`queueButton`, as real input and our mod do). GD then
+  applies it inside `update()`, after that step's portals. `handleButton()`
+  before `update()` applies it first.
+* **Cocos actions are advanced every tick.** The loop renders no frames. The
+  dash spin is a cocos action, and `stopDashing()` copies the icon's rotation to
+  the player, so without this the player leaves every cube or ball dash
+  unrotated. The end-of-level animation also needs it.
+* **Nothing carries over between trials.** Held and queued buttons are released
+  and running actions are removed before each reset.
 
-Routes come from the two pinned level lists (`AREDL` top 500, `ILL` top 500).
-`apsim` finds a start position for 396 + 143 = **539 distinct (level, tps)** pairs;
-495 run at 240 TPS, the rest are non-standard rates (60, 241, 242, 243, 247, 251,
-254, 257, 266, 276, 300, 347, 360, 400, 405, 406, 420, 480, 540, 720, 840, 1025).
+The driver also:
 
-Batches of 8–17 routes are replayed in one GD process at 3–8.5× realtime; the
-game lock (`sisyphus/gd.lock`) is held for a batch and released between batches.
+* hides every other mod for the run (only `geode.node-ids` and the replay mod
+  load), because our mod hooks `destroyPlayer` and `levelComplete`;
+* reports `error` instead of a verdict when a non-240 rate did not get its step
+  patch;
+* refuses a game directory under `steamapps`, and skips routes with a start-state
+  `.setup`.
+
+`complete` means GD's own end-of-level check fired with no `destroyPlayer` call.
+As a check on the tool, six routes with all input removed die, and the same six
+cut to half length report `incomplete`.
+
+Results are **not fully deterministic**. Some levels die at different ticks in
+identical runs (see below), so repeat a `dead` before treating it as a
+simulator bug, and expect that a single `complete` on such a level may not
+repeat.
 
 ## Results
 
-300 of 539 routes have been replayed in the game so far:
+The first pass recorded 366 (level, tps) routes: 290 `complete`, 60 `dead`,
+16 `incomplete`. That pass used a harness with the input and dash bugs above, so
+its failures were re-run:
 
-| result | routes | share |
+| recorded | re-run | complete now | still not |
+| --- | ---: | ---: | ---: |
+| `dead` | 60 | 49 | 11 |
+| `incomplete` | 16 | 15 | 1 |
+| `complete` (random sample) | 28 | 28 | 0 |
+
+The other 262 recorded `complete` routes have **not** been re-run with the fixed
+harness. Of the 28 sampled, 12 ran on the final build and 16 on the build with
+queued input but no action stepping.
+
+## The 12 routes that still fail
+
+Each ran three times on the final build. None of these is explained yet, so none
+should be read as a proven simulator bug.
+
+| route | verdict (ticks over the runs) | first difference from `apsim` |
 | --- | --- | --- |
-| complete (game agrees) | 236 | 78.7% |
-| dead (game kills the player) | 49 | 16.3% |
-| incomplete (alive when the route ends) | 15 | 5.0% |
+| `108708033` | dead 18641 | tick 18624, GD leaves the ground |
+| `122196131` | dead **4338 / 4477** | tick 4319, ufo velocity |
+| `122941596` | dead **10664 / 15685** | none before a death at 10602 |
+| `123730441` | dead 598 | tick 442, velocity sign |
+| `127865552` | **incomplete / dead 14846** | ends 2 units short in x |
+| `134942736` | dead 11632 | tick 11571, GD lands, `apsim` falls |
+| `139508889` | dead **10804 to 10865** | tick 10519, ufo gravity flip |
+| `144087103` | dead 10579 | none |
+| `147802805` | dead 6414 | tick 6246, x differs by 2 |
+| `4125776` | dead 3757 | tick 3524, x differs by 2 |
+| `52919433` | dead 6348 | tick 6316, wave velocity sign |
+| `90853661` | dead 13911 | none |
 
-`incomplete` is not a failure: the route ran out of ticks while the player was
-still alive (levels without an end wall, or macros that stop before the end).
+"First difference" comes from one fully logged run, compared tick by tick.
+"None" means position matched to the death, which points at collision or at
+something that moves differently.
 
-## Divergences
+## Withdrawn findings
 
-Census of all 45 dead routes: 26 first diverge on a jump tick, 13 elsewhere,
-4 on a portal tick, 1 on a gravity flip and 1 never diverges (collision).
+An earlier version of this document reported these. All were artifacts of the old
+harness. On the final build the routes complete, and GD matches `apsim` at the
+ticks in question:
 
-### Grounded cube jump: the velocity table is right, the gravity step is off by one
+* jump impulse applied one tick late (also a logging error: the velocity was read
+  before `update()`); 146 grounded cube presses now have identical tick-end
+  velocity;
+* jump strength lagging one tick across a speed portal (`92269608`);
+* wave portal firing one tick early (`66137361`);
+* mini cube losing ground at a ceiling edge (`131112558`);
+* ball portal drift and later death (`97380154`).
 
-The impulse is measurable directly: the mod dumps every press
-(`APT_DUMP_JUMP=1 APT_JUMP_FILE=…`), and pairing those with the simulator's
-trace gives the game's velocity per speed. 69 grounded cube jumps across five
-speeds say the table already matches:
+## Running it
 
-| speed | game's impulse | `p.yStart` in `sim/physics.cpp` |
-|------:|------:|------:|
-| 0.7 | 10.62 | 10.620032 |
-| 0.9 | 11.18 | 11.180031776 |
-| 1.1 | 11.42 | 11.420032 |
-| 1.3 | 11.23 | 11.230032 |
-| 1.6 | 11.23 | 11.230032 |
-
-What differs is the **tick the impulse lands on**: the game leaves the new
-velocity untouched for that tick's motion (`m_yVelocity` is 11.18 right after
-the press, upright and upside down, at every speed above), while the
-simulator's first tick already has a gravity step subtracted (10.964). A jump
-is therefore 0.216 (one 0.9 × 0.24 step) slower in the simulator for the whole
-arc — 0.0486 lower per tick at 240 TPS, worse at lower TPS. 22 of 22 sampled
-jumps show exactly that ±0.216, and it is the largest census bucket, but it is
-deliberately **not patched here**: a change of that size moves every trajectory
-in the corpus, so the routed pairs have to be re-solved in the same change, not
-before it.
-
-The same dump yields the game's orb and pad impulses for free, useful against
-the orb table in `sim/physics.cpp`: 8.05 (yellow orb at 0.9), 8.086 and 4.472
-(pink orb at 1.3 and 1.6), 15.0 and 15.497 (pads at 1.3 and 1.6).
-
-One route does not fit: `92269608@240` presses at t=214 with the traces
-identical up to that tick and gets 10.62 at a spot where every other 0.9 route
-gets 11.18, which is 0.126 lower after one tick (0.560 × 0.225) and puts it
-into the spikes at t=317. 10.62 is exactly 0.95 × 11.18 and exactly the
-0.7-speed row, so the suspects are a speed portal the game has not applied yet
-or a scaled-jump state (small cube); the level does start small and the dump
-does not report mini by box size, so this stays open.
-
-### The wave portal fires one tick early (`66137361@480`)
-
-Both sides report the same activation rect — the bounding box of the 45°-
-rotated 30×30 portal, `1921.29 136.29 42.43 42.43` — so it is *when* the
-touch is processed, not geometry. The simulator leaves the cube mode at
-t=3178, the game at t=3179, and the game dies at t=3347. A blanket +1 tick is
-wrong: `97380154@240` switches on the same tick in both. The export's `rot`
-was verified against the value the game reports in-process, so a rotation
-mismatch cannot explain a one-tick difference either.
-
-### Upside-down small cube against a ceiling edge (`131112558@266`)
-
-The game drops ground support when the player's right edge (7891.7) crosses the
-ceiling's right edge (7890.0) and the player falls 1.82 in one tick; the
-simulator keeps it attached. The one clear collision divergence.
-
-### Ball portal, later death (`97380154@240`)
-
-Both switch to ball at t=6612 and positions differ by 0.07 the tick after; the
-game dies at t=6718. The portal touched there is not the ball portal at
-x=11038 (the player is at x=11023), so it is the 36×36 game-mode object at
-x=10977; the exact object is still unidentified.
-
-## Reproducing
+Build against a Geode SDK. The build does not install the mod:
 
 ```sh
-# one route, full per-tick trace
+GEODE_SDK=<sdk> cmake -S tools/gd_replay_mod -B <build> -G Ninja <toolchain flags> -DFMT_MODULE=OFF
+ninja -C <build>
+```
+
+If configure fails on C++ module scanning, add
+`-DCMAKE_POLICY_DEFAULT_CMP0155=OLD`. Copy the `.geode` into the test copy's
+`geode/mods/` and delete `geode/unzipped/local.apt-replay`, or Geode keeps
+running the old binary.
+
+```sh
+# one route, with a per-tick trace
 python3 tools/gd_replay.py --out /tmp/one.json --work-dir /tmp/gdwork \
     --log-from 0 --log-to 2000 path/to/route.txt
 
-# many routes in one game process (the shape used for the corpus)
+# many routes in one game process
 python3 tools/gd_replay.py --out /tmp/batch.json --work-dir /tmp/gdwork \
     sisyphus/routes/{4125776,12169905,19680667}.gdr.json
 ```
 
-Batches are what make this cheap: GD boots once per batch and each route only
-costs its own replay time, so 8–17 routes per process run at 3–8.5× realtime.
-
-The mod must be built for GD 2.2091 (`ninja -C build-win`) and copied into
-`…/geode/mods/`; delete `…/geode/unzipped/local.apt-replay` afterwards so Geode
-re-extracts it.
+`APT_GD_DIR` selects the game copy. The driver takes `sisyphus/gd.lock` itself,
+so wrapping it in `flock` needs `--no-lock` or it deadlocks.

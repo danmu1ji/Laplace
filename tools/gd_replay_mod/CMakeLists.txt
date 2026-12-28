@@ -22,6 +22,9 @@ if (NOT DEFINED ENV{GEODE_SDK})
 endif()
 
 set(SKIP_BUILDING_CODEGEN OFF)
+# Never install into a Geode CLI profile: it may point at the real Steam install.
+# Copy the .geode into the test copy by hand.
+set(GEODE_DONT_INSTALL_MODS ON)
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 setup_geode_mod(${PROJECT_NAME})

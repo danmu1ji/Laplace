@@ -216,6 +216,11 @@ namespace {
         std::vector<Trial> trials;
     };
 
+    void advanceActions(float dt) {
+        struct Open : cocos2d::CCActionManager { using cocos2d::CCActionManager::update; };
+        static_cast<Open*>(CCDirector::sharedDirector()->getActionManager())->update(dt);
+    }
+
     struct ReplayState : public CCObject {
         std::filesystem::path queuePath;
         std::filesystem::path logPath;
@@ -358,9 +363,22 @@ namespace {
             }));
 
             for (auto const& tr : activeItem.trials) {
+                // buttons held or queued by the previous trial must not reach this one
+                auto releaseInputs = [pl]() {
+                    pl->handleButton(false, 1, true);
+                    pl->handleButton(false, 1, false);
+                    pl->m_queuedButtons.clear();
+                };
+                releaseInputs();
+                // a death reset or end animation left by the previous trial must not fire in this one
+                CCDirector::sharedDirector()->getActionManager()->removeAllActions();
                 replay_tps::sync(tr.tps, true);
+                // at a non-240 rate without the step patch the game runs the wrong physics step
+                bool const tpsOk = std::abs(tr.tps - replay_tps::kVanillaTps) < replay_tps::kTpsEpsilon ||
+                                   replay_tps::isActive();
                 pl->resetLevel();
                 if (!pl->m_started) pl->startGame();
+                releaseInputs();
                 pl->m_started = true;
                 pl->m_isPracticeMode = false;
                 pl->m_player1->m_isLocked = false;
@@ -415,16 +433,16 @@ namespace {
                     bool p2 = tr.downAt(tr.p2Bits, t);
                     pl->m_extraDelta = 0.0;
                     pl->m_resumeTimer = 0;
+                    // Queued, like real input and our mod: GD applies it inside update(), after
+                    // this step's portals. handleButton() here would apply it before them.
+                    bool const pressed = p1 && !prevP1;
+                    double const yvBefore = pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0;
                     if (p1 != prevP1) {
-                        double const yvBefore = pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0;
-                        pl->handleButton(p1, 1, true);
-                        if (p1 && jumpLog) {
-                            jumpDump("press", t, yvBefore, pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0);
-                        }
+                        pl->queueButton(1, p1, false, 0.0);
                         prevP1 = p1;
                     }
                     if (p2 != prevP2) {
-                        pl->handleButton(p2, 1, false);
+                        pl->queueButton(1, p2, true, 0.0);
                         prevP2 = p2;
                     }
                     float timeWarp = pl->m_gameState.m_timeWarp;
@@ -437,7 +455,14 @@ namespace {
                         pl->PlayLayer::update(dt);
                     }
                     allowUpdate = false;
+                    // Real play advances cocos actions between frames and this loop has no frames.
+                    // The dash spin is one: without it stopDashing() leaves the player unrotated.
+                    advanceActions(dt);
                     endTick = t + 1;
+                    // "after" is the tick-end velocity, the same point the simulator's trace reports
+                    if (pressed && jumpLog) {
+                        jumpDump("press", t, yvBefore, pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0);
+                    }
                     if (jumpLog && t >= jumpWin.first && t <= jumpWin.second) {
                         jumpDump("update", t, 0.0, pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0);
                     }
@@ -534,6 +559,7 @@ namespace {
                     {"name", activeItem.name},
                     {"trial", tr.name},
                     {"tps", tr.tps},
+                    {"tps_ok", tpsOk},
                     {"requested_ticks", tr.maxTicks},
                     {"ticks", endTick},
                     {"dead", died ? 1 : 0},
