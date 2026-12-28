@@ -1413,16 +1413,29 @@ namespace ap::sim {
         p.lastLandTime = 0;
         p.dashRing = 0;
         if (!p.isShip && !p.isBird && !p.isDart && !p.isSwing && !p.isRobot && !p.isSpider) {
-            int const frames = std::max(0, g.tick - p.dashArtTick - 1);
-            float const stepSecF = (!g.world || g.world->tps == 240.0) ? (1.f / 240.f) : static_cast<float>(g.world->stepSec());
-            float const rotation = p.dashArtSign * (288.f / 0.3f) * stepSecF * static_cast<float>(frames);
-            if (p.rotation != rotation) {
-                p.rotation = rotation;
+            // 0x1404f4850: the icon snaps upright; the dash-end half turn only exists in platformer mode
+            if (p.rotation != 0.f) {
+                p.rotation = 0.f;
                 playerMoved(p);
             }
-            bool const modPlays = g.world && (g.world->modPlays || g.world->frameCadence > 1);
-            p.rotUncertain = !modPlays;
-            p.rotUnc = modPlays ? 0.f : 18.f;
+            p.isRotating = false;
+            p.rotationSpeed = 0.f;
+            if (p.isPlatformer) {
+                double const vx = static_cast<double>(p.playerSpeed) * p.speedMultiplier;
+                double const vy = p.yVelocity;
+                float const speed = static_cast<float>(std::sqrt(vx * vx + vy * vy));
+                float const speedFactor = (speed <= 17.310005f) ? (speed / 17.310005f * 1.5f + 0.5f) : 2.f;
+                float const rotDuration = (p.vehicleSize == 1.f) ? 0.43333334f : 0.33333334f;
+                int const halfTurn = p.isUpsideDown ? -0xb4 : 0xb4;
+                int const leftSign = p.isGoingLeft ? -1 : 1;
+                int const sideSign = p.isSideways ? -1 : 1;
+                p.isRotating = true;
+                p.rotationSpeed =
+                        (static_cast<float>(halfTurn * leftSign) * static_cast<float>(sideSign) * p.gravityMod * speedFactor) /
+                        rotDuration;
+            }
+            p.rotUnc = 0.f;
+            p.rotUncertain = false;
         }
         if (p.isBall) runBallRotation(p, 1.f);
         trigGameEvent(g, GameEvent::DashStop, 0, p.uniqueID);
