@@ -2527,6 +2527,10 @@ namespace ap::sim::search_impl {
             bool wideProbeDone = false;
         };
         std::vector<ExhaustedSpot> exhaustedSpots;
+        // set at the first exhausted dead end; the search then stops after kExhaustedStallTicks without a new record
+        static constexpr long kExhaustedStallTicks = 150'000'000;
+        long exhaustedFrom = -1;
+        int exhaustedRecord = 0;
         bool runWideProbeNow = false;
         int wideProbeStartDebt = -1;
         int lastRestartRoots = 0;
@@ -2830,6 +2834,7 @@ namespace ap::sim::search_impl {
         std::vector<int> optionalOrbs;
         // checks whether the current dead end has already exhausted full-capability retries with zero progress
         Flow checkExhaustedDeadEnd();
+        void armExhaustedStop();
         // jumps directly to the checkpoint before an upstream causal decision affecting the killers
         Flow jumpToUpstreamCause();
         // records a failed upstream causal choice signature when a dead end is dominated by one choice
