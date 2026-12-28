@@ -333,15 +333,35 @@ namespace ap::sim {
     extern thread_local long g_trigCounters[8];
     extern thread_local int g_noShare;
 
+    // hash of a shared state part, filled on first use by any of the threads that hold it
+    struct LazyHash {
+        std::atomic<uint64_t> value{0};
+        std::atomic<bool> valid{false};
+        LazyHash() = default;
+        LazyHash(LazyHash const& o) { *this = o; }
+        // the flag is read first: a copy that sees it set also sees the value
+        LazyHash& operator=(LazyHash const& o) {
+            bool const ok = o.valid.load(std::memory_order_acquire);
+            value.store(ok ? o.value.load(std::memory_order_relaxed) : 0, std::memory_order_relaxed);
+            valid.store(ok, std::memory_order_relaxed);
+            return *this;
+        }
+        bool ready() const { return valid.load(std::memory_order_acquire); }
+        uint64_t get() const { return value.load(std::memory_order_relaxed); }
+        void set(uint64_t h) {
+            value.store(h, std::memory_order_relaxed);
+            valid.store(true, std::memory_order_release);
+        }
+        void reset() { valid.store(false, std::memory_order_relaxed); }
+    };
+
     struct TrigDyn : RefHdr {
         ChunkMap<int, ObjDyn, 32, 16> objDyn;
         FlatMap<int, AfPhys> afPhys;
         std::vector<int> afObjs;
         std::vector<uint64_t> dynGroups;
-        mutable uint64_t hashValue = 0;
-        mutable bool hashValid = false;
-        mutable uint64_t keysValue = 0;
-        mutable bool keysValid = false;
+        mutable LazyHash hash;
+        mutable LazyHash keys;
         mutable uint64_t exclValue = 0;
         mutable void const* exclSet = nullptr;
         uint64_t ver = 0;
@@ -354,10 +374,8 @@ namespace ap::sim {
             afPhys(o.afPhys),
             afObjs(o.afObjs),
             dynGroups(o.dynGroups),
-            hashValue(o.hashValue),
-            hashValid(o.hashValid),
-            keysValue(o.keysValue),
-            keysValid(o.keysValid),
+            hash(o.hash),
+            keys(o.keys),
             exclValue(o.exclValue),
             exclSet(o.exclSet),
             ver(o.ver),
@@ -372,10 +390,8 @@ namespace ap::sim {
             afPhys.clear();
             afObjs.clear();
             dynGroups.clear();
-            hashValue = 0;
-            hashValid = false;
-            keysValue = 0;
-            keysValid = false;
+            hash.reset();
+            keys.reset();
             exclValue = 0;
             exclSet = nullptr;
             ver = 0;
@@ -411,8 +427,7 @@ namespace ap::sim {
         uint64_t dynBloom = 0;
         std::vector<std::pair<double, double>> kfSnap;
         uint64_t ver = 0;
-        mutable uint64_t hashValue = 0;
-        mutable bool hashValid = false;
+        mutable LazyHash hash;
         void assignClone(TrigPv const& o) { *this = o; }
         void resetForCreate() {
             off.clear();
@@ -422,8 +437,7 @@ namespace ap::sim {
             dynBloom = 0;
             kfSnap.clear();
             ver = 0;
-            hashValue = 0;
-            hashValid = false;
+            hash.reset();
         }
         void onRecycle() noexcept {}
         bool oversized() const noexcept { return afObjs.capacity() > 1024 || kfSnap.capacity() > 1024; }
@@ -842,7 +856,7 @@ namespace ap::sim {
                 pv = RefPtr<TrigPv>::create();
             else if (pv.use_count() > 1)
                 pv = RefPtr<TrigPv>::clone(*pv);
-            pv->hashValid = false;
+            pv->hash.reset();
             pv->ver = trigNextVer();
             return *pv;
         }
@@ -922,8 +936,8 @@ namespace ap::sim {
                 d = RefPtr<TrigDyn>::clone(*d);
                 ++g_trigCounters[1];
             }
-            d->hashValid = false;
-            d->keysValid = false;
+            d->hash.reset();
+            d->keys.reset();
             d->exclSet = nullptr;
             d->ver = trigNextVer();
             return *d;
