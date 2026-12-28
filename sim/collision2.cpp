@@ -58,6 +58,8 @@ namespace ap::sim {
         std::vector<int> filtered;
         std::vector<std::array<int, 5>> areaCells;
         std::vector<uint32_t> amMark;
+        // the list the marks of amStamp were made from
+        std::vector<int> amList;
         std::vector<CandObj> fullS;
         std::vector<CandObj> fullH;
         uint32_t amStamp = 0;
@@ -1582,12 +1584,17 @@ namespace ap::sim {
                 if (tl_amMark.size() != nObj) {
                     tl_amMark.assign(nObj, 0u);
                     tl_amStamp = 0;
+                    col.amList.clear();
                 }
-                if (++tl_amStamp == 0) {
-                    std::fill(tl_amMark.begin(), tl_amMark.end(), 0u);
-                    tl_amStamp = 1;
+                // the list rarely changes from one call to the next, the marks are then still right
+                if (col.amList != areaMoved) {
+                    if (++tl_amStamp == 0) {
+                        std::fill(tl_amMark.begin(), tl_amMark.end(), 0u);
+                        tl_amStamp = 1;
+                    }
+                    for (int i : areaMoved) tl_amMark[static_cast<size_t>(i)] = tl_amStamp;
+                    col.amList = areaMoved;
                 }
-                for (int i : areaMoved) tl_amMark[static_cast<size_t>(i)] = tl_amStamp;
             }
             return tl_amMark[static_cast<size_t>(idx)] == tl_amStamp;
         };

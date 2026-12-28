@@ -281,11 +281,14 @@ namespace ap::sim {
 
     thread_local bool tl_rectCacheOn = false;
 
+    // trigRect with the area offset of the object already looked up
+    static Rect trigRectWith(Game const& g, int idx, AreaOff const* off);
+
     // trigRect with a cache keyed by motion and dyn versions
     Rect trigRectCached(Game const& g, int idx) {
         if (!tl_rectCacheOn || !g.trig.d || !g.trig.h) return trigRect(g, idx);
         if (isPO(g, idx)) return trigRect(g, idx);
-        if (trigAreaOff(g, idx)) return trigRect(g, idx);
+        if (AreaOff const* off = trigAreaOff(g, idx)) return trigRectWith(g, idx, off);
         struct Slot {
             uint64_t mv;
             uint64_t dv;
@@ -313,10 +316,12 @@ namespace ap::sim {
     }
 
     // current collision rect of an object, triggers included (getObjectRect of the game)
-    Rect trigRect(Game const& g, int idx) {
+    Rect trigRect(Game const& g, int idx) { return trigRectWith(g, idx, trigAreaOff(g, idx)); }
+
+    static Rect trigRectWith(Game const& g, int idx, AreaOff const* off) {
         Obj const& o = objAt(g, idx);
         double x, y;
-        if (AreaOff const* off = trigAreaOff(g, idx)) {
+        if (off) {
             ObjDyn const* entry = dynOf(g, idx);
             realPosBase(g, idx, x, y);
             x += static_cast<double>(off->dx);
@@ -676,8 +681,15 @@ namespace ap::sim {
             if (rect.w >= 3000.f || rect.h >= 3000.f) return false;
             return intersectsRect(box, rect);
         };
-        for (int idx : g.trig.areaMoved)
-            if (hit(idx)) return true;
+        // the result is "any of them", so trying the one that hit last first can't change it
+        static thread_local int lastHit = -1;
+        std::vector<int> const& moved = g.trig.areaMoved;
+        if (std::binary_search(moved.begin(), moved.end(), lastHit) && hit(lastHit)) return true;
+        for (int idx : moved)
+            if (hit(idx)) {
+                lastHit = idx;
+                return true;
+            }
         auto const& overrides = g.trig.r().M().cellOv.items;
         int const cx0 = std::max(0, World::cellOfF(x0) - 1);
         int const cx1 = World::cellOfF(x1) + 1;
