@@ -319,7 +319,7 @@ namespace ap::sim {
 
     // hash of the dyn state, cached in it
     uint64_t trigDynHash(TrigDyn const& D) {
-        if (D.hashValid) return D.hashValue;
+        if (D.hash.ready()) return D.hash.get();
         ++g_trigCounters[2];
         uint64_t hash = 0x13198a2e03707344ull;
         hash = mix64(hash, D.objDyn.size());
@@ -337,15 +337,14 @@ namespace ap::sim {
                 hash = hashPod(hash, e.second);
             }
         }
-        D.hashValue = hash;
-        D.hashValid = true;
+        D.hash.set(hash);
         return hash;
     }
 
     // true if both dyn states have the same content
     bool trigDynEqual(TrigDyn const& a, TrigDyn const& b) {
         if (&a == &b) return true;
-        if (a.hashValid && b.hashValid) return a.hashValue == b.hashValue;
+        if (a.hash.ready() && b.hash.ready()) return a.hash.get() == b.hash.get();
         if (a.objDyn.size() != b.objDyn.size() || a.afObjs != b.afObjs || a.afPhys.size() != b.afPhys.size()) {
             return false;
         }
@@ -370,7 +369,7 @@ namespace ap::sim {
     namespace trigger_impl {
         // hash of the object list of the dyn state only (not the values)
         uint64_t dynKeysHash(TrigDyn const& dyn) {
-            if (dyn.keysValid) return dyn.keysValue;
+            if (dyn.keys.ready()) return dyn.keys.get();
             uint64_t hash = 0xa4093822299f31d0ull;
             hash = mix64(hash, dyn.objDyn.size());
             for (size_t c = 0; c < dyn.objDyn.chunks.size(); ++c) {
@@ -380,8 +379,7 @@ namespace ap::sim {
                     return h;
                 }));
             }
-            dyn.keysValue = hash;
-            dyn.keysValid = true;
+            dyn.keys.set(hash);
             return hash;
         }
 
@@ -932,7 +930,7 @@ namespace ap::sim {
     namespace trigger_impl {
         // hash of the player part, cached
         uint64_t pvHash(TrigPv const& P) {
-            if (P.hashValid) return P.hashValue;
+            if (P.hash.ready()) return P.hash.get();
             uint64_t h = 0x3c6ef372fe94f82bull;
             h = mix64(h, P.off.size());
             for (auto const& e : P.off.items) {
@@ -952,8 +950,7 @@ namespace ap::sim {
             h = mix64(h, P.afObjs.size());
             for (int i : P.afObjs) h = mix64(h, static_cast<uint64_t>(static_cast<uint32_t>(i)));
             if (!P.kfSnap.empty()) h = mix64(hashVec(h, P.kfSnap), 0x6b8b4567ull);
-            P.hashValue = h;
-            P.hashValid = true;
+            P.hash.set(h);
             return h;
         }
 
