@@ -753,6 +753,17 @@ namespace ap::sim {
         bool allowStaticRotate = false;
 
         std::vector<Obj> objs;
+        std::vector<int> trigObjs;
+        std::vector<int> coinObjs;
+        std::vector<int> teleportObjs;
+        std::vector<int> collisionBlockObjs;
+        std::vector<int> ringObjs;
+        std::vector<int> padObjs;
+        std::vector<int> toggleChoiceObjs;
+        std::vector<int> portalObjs;
+        std::vector<int> decorObjs;
+        std::vector<int> moveOptObjs;
+        std::vector<int> groupedObjs;
         std::vector<ObjTrig> trigParams;
         std::vector<short> objGroups;
         static ObjTrig const& emptyTrig() noexcept {

@@ -371,7 +371,10 @@ namespace ap::sim {
                 if (option.idx == static_cast<int>(touchIdx) && option.value == w.trigOf(setter).count) return;
             menu.options.push_back(World::MenuOption{static_cast<int>(touchIdx), w.trigOf(setter).count, *label});
         };
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        std::vector<int> menuCands;
+        std::set_union(w.trigObjs.begin(), w.trigObjs.end(), w.coinObjs.begin(), w.coinObjs.end(), std::back_inserter(menuCands));
+        for (int oi : menuCands) {
+            size_t const i = static_cast<size_t>(oi);
             Obj const& o = w.objs[i];
             if (isSetter(o) && o.touchTriggered) {
                 addOption(i, o);
@@ -446,6 +449,20 @@ namespace ap::sim {
                 float const dy = t.y - o.y;
                 return dx * dx + dy * dy;
             };
+            std::vector<int> ringCands;
+            ringCands.reserve(w.ringObjs.size() + w.coinObjs.size());
+            for (int oi : w.ringObjs) ringCands.push_back(oi);
+            for (int oi : w.coinObjs) {
+                if (w.objs[static_cast<size_t>(oi)].type == Collectible) ringCands.push_back(oi);
+            }
+            {
+                for (int oi : w.trigObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(oi)];
+                    if (o.touchTriggered && !isRing(o) && o.type != Collectible) ringCands.push_back(oi);
+                }
+            }
+            std::sort(ringCands.begin(), ringCands.end());
+            ringCands.erase(std::unique(ringCands.begin(), ringCands.end()), ringCands.end());
             std::vector<char> mark(w.objs.size(), 0);
             for (auto const& [ti, txt] : w.texts) {
                 if (!isLdm(txt)) continue;
@@ -454,20 +471,21 @@ namespace ap::sim {
                 int bestTrig = -1;
                 float ringDist = 1e30f;
                 float trigDist = 1e30f;
-                for (size_t i = 0; i < w.objs.size(); ++i) {
+                for (int oi : ringCands) {
+                    size_t const i = static_cast<size_t>(oi);
                     Obj const& o = w.objs[i];
                     bool const ring = isRing(o) || o.type == Collectible;
-                    bool const touchTrig = o.cls == 1 && o.touchTriggered;
-                    if (!(ring || touchTrig) || !inRange(t, o)) continue;
+                    if (!ring && !(o.cls == 1 && o.touchTriggered)) continue;
+                    if (!inRange(t, o)) continue;
                     float const dist = dist2(t, o);
                     if (ring) {
                         if (dist < ringDist) {
                             ringDist = dist;
-                            bestRing = static_cast<int>(i);
+                            bestRing = oi;
                         }
                     } else if (dist < trigDist) {
                         trigDist = dist;
-                        bestTrig = static_cast<int>(i);
+                        bestTrig = oi;
                     }
                 }
                 if (bestRing >= 0)
@@ -720,7 +738,8 @@ namespace ap::sim {
             for (size_t i = 0; i < w.groupParent.size() && i < parents.size(); ++i) parents[i] = w.groupParent[i];
             w.groupParent.swap(parents);
         }
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        for (int oi : w.groupedObjs) {
+            size_t const i = static_cast<size_t>(oi);
             auto const& o = w.objs[i];
             bool const area = o.cls == 1 && o.id >= 3006 && o.id <= 3008;
             bool const stoppable = area || (o.cls == 1 && canBeControlled(o.id));
@@ -738,8 +757,9 @@ namespace ap::sim {
         {
             std::vector<char> sortGroup(w.groupAll.size(), w.sortGroups ? 1 : 0);
             if (!w.sortGroups) {
-                for (auto const& o : w.objs) {
-                    if (o.cls == 1 && o.id == ObjId::SpawnTrigger) {
+                for (int oi : w.trigObjs) {
+                    auto const& o = w.objs[static_cast<size_t>(oi)];
+                    if (o.id == ObjId::SpawnTrigger) {
                         int gr = std::clamp(w.trigOf(o).targetGroup, 0, 9999);
                         if (static_cast<size_t>(gr) < sortGroup.size()) sortGroup[static_cast<size_t>(gr)] = 1;
                     }
@@ -758,9 +778,10 @@ namespace ap::sim {
     // the triggers of each spawn order list (spawnLists), in the order the game fires them
     auto TriggerAnalysis::listSpawnOrder() -> void {
         w.spawnLists.clear();
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        for (int oi : w.trigObjs) {
+            size_t const i = static_cast<size_t>(oi);
             auto const& o = w.objs[i];
-            if (!(o.trigger && o.cls == 1 && !o.touchTriggered && !o.spawnTriggered)) continue;
+            if (!(o.trigger && !o.touchTriggered && !o.spawnTriggered)) continue;
             std::vector<int>* list = nullptr;
             for (auto& e : w.spawnLists)
                 if (e.first == o.channel) list = &e.second;
@@ -851,12 +872,17 @@ namespace ap::sim {
             auto markInf = [&](int gr) {
                 if (gr > 0 && gr <= w.maxGroup) activationX[static_cast<size_t>(gr)] = kInf;
             };
-            for (size_t i = 0; i < w.objs.size(); ++i) {
+            for (int oi : w.ringObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.cls != 1) markInf(w.trigOf(o).targetGroup);
+            }
+            for (int oi : w.coinObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.cls != 1) markInf(w.trigOf(o).targetGroup);
+            }
+            for (int oi : w.trigObjs) {
+                size_t const i = static_cast<size_t>(oi);
                 Obj const& o = w.objs[i];
-                if (o.cls != 1) {
-                    if (o.isRing() || o.type == Collectible || o.type == UserCoin) markInf(w.trigOf(o).targetGroup);
-                    continue;
-                }
                 switch (o.id) {
                 case 901:
                 case 1346:
@@ -1097,8 +1123,9 @@ namespace ap::sim {
     auto TriggerAnalysis::listDelaysItemsMenus() -> void {
         w.fyDelayX.clear();
         w.fyDelayAlways = false;
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 || o.id != ObjId::FollowPlayerYTrigger || !(w.trigOf(o).fyDelay > 0.f)) continue;
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::FollowPlayerYTrigger || !(w.trigOf(o).fyDelay > 0.f)) continue;
             if (o.spawnTriggered || o.touchTriggered)
                 w.fyDelayAlways = true;
             else
@@ -1106,8 +1133,9 @@ namespace ap::sim {
         }
         std::sort(w.fyDelayX.begin(), w.fyDelayX.end());
         w.persistItemIds.clear();
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 || o.id != ObjId::PersistentItemTrigger || o.ext < 0) continue;
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::PersistentItemTrigger || o.ext < 0) continue;
             if (w.prop(o, 491, 0.0) == 0.0 || w.prop(o, 494, 0.0) != 0.0) continue;
             int const itemId = std::clamp(w.trigOf(o).itemID, 0, 9999);
             if (std::find(w.persistItemIds.begin(), w.persistItemIds.end(), itemId) == w.persistItemIds.end())
@@ -1119,13 +1147,14 @@ namespace ap::sim {
     // keyframe and teleport targets count as centers too
     auto TriggerAnalysis::findKeyframeCenters() -> void {
         {
-            for (size_t i = 0; i < w.objs.size(); ++i) {
-                if (w.objs[i].cls == 1 && w.objs[i].id == ObjId::KeyframeObject && w.objs[i].ext >= 0)
-                    byKfGroup[static_cast<int>(w.prop(w.objs[i], 373, 0.0))].push_back(static_cast<int>(i));
+            for (int oi : w.trigObjs) {
+                if (w.objs[static_cast<size_t>(oi)].id == ObjId::KeyframeObject && w.objs[static_cast<size_t>(oi)].ext >= 0)
+                    byKfGroup[static_cast<int>(w.prop(w.objs[static_cast<size_t>(oi)], 373, 0.0))].push_back(oi);
             }
             if (!byKfGroup.empty()) {
-                for (auto const& t : w.objs) {
-                    if (t.cls != 1 || t.id != ObjId::KeyframeAnimTrigger || t.ext < 0) continue;
+                for (int oi : w.trigObjs) {
+                    auto const& t = w.objs[static_cast<size_t>(oi)];
+                    if (t.id != ObjId::KeyframeAnimTrigger || t.ext < 0) continue;
                     int const animGroup = static_cast<int>(w.prop(t, 76, 0.0));
                     if (animGroup <= 0) continue;
                     forRemapped(animGroup, [&](int remapped) {
@@ -1142,10 +1171,9 @@ namespace ap::sim {
                 }
             }
         }
-        for (auto const& o : w.objs) {
-            bool const isTeleport = o.type == TeleportPortal || o.type == TeleportOrb ||
-                                    (o.cls == 1 && (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea));
-            if (!isTeleport || w.trigOf(o).targetGroup <= 0) continue;
+        for (int oi : w.teleportObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            if (w.trigOf(o).targetGroup <= 0) continue;
             for (int idx : w.allOfGroup(w.trigOf(o).targetGroup)) {
                 w.centerLike[static_cast<size_t>(idx)] = 1;
                 strongCenter[static_cast<size_t>(idx)] |= 2;
@@ -1260,8 +1288,9 @@ namespace ap::sim {
                 w.targetGroupIdx[key] = static_cast<int>(w.targetGroups.size());
                 w.targetGroups.push_back(std::move(targets));
             };
-            for (auto const& o : w.objs) {
-                if (o.cls != 1 || !((o.id >= 3006 && o.id <= 3008) || o.id == ObjId::AdvancedFollowTrigger)) continue;
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
+                if (!((o.id >= 3006 && o.id <= 3008) || o.id == ObjId::AdvancedFollowTrigger)) continue;
                 auto const* ex = w.extOf(o);
                 if (!ex) continue;
                 int target = static_cast<int>(ex->num(51, w.trigOf(o).targetGroup));
@@ -1284,8 +1313,9 @@ namespace ap::sim {
 
     // the objects that rotate triggers aim at or snap to count as centers
     auto TriggerAnalysis::markRotateTargets() -> void {
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 || o.id != ObjId::RotateTrigger || !(o.tf(Obj::TF_UseMoveTarget) || o.tf(Obj::TF_DirSnap)))
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::RotateTrigger || !(o.tf(Obj::TF_UseMoveTarget) || o.tf(Obj::TF_DirSnap)))
                 continue;
             for (int gr0 : {w.trigOf(o).centerGroup, w.trigOf(o).targetGroup, w.trigOf(o).rotTarget, w.trigOf(o).rotMinX, w.trigOf(o).rotMinY, w.trigOf(o).rotMaxX, w.trigOf(o).rotMaxY}) {
                 forRemapped(gr0, [&](int gr) {
@@ -1319,16 +1349,18 @@ namespace ap::sim {
                 });
             };
             std::vector<int> controlEdits;
-            for (auto const& o : w.objs) {
-                if (o.cls != 1 || o.id != ObjId::EditAdvancedFollowTrigger || o.ext < 0) continue;
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.id != ObjId::EditAdvancedFollowTrigger || o.ext < 0) continue;
                 if (w.prop(o, 535, 0.0) != 0.0)
                     controlEdits.push_back(w.trigOf(o).targetGroup);
                 else
                     keepGroup(w.trigOf(o).targetGroup);
             }
             if (!controlEdits.empty()) {
-                for (auto const& o : w.objs) {
-                    if (o.cls == 1 && o.id == ObjId::AdvancedFollowTrigger && o.ext >= 0 &&
+                for (int oi : w.trigObjs) {
+                    auto const& o = w.objs[static_cast<size_t>(oi)];
+                    if (o.id == ObjId::AdvancedFollowTrigger && o.ext >= 0 &&
                         std::find(controlEdits.begin(), controlEdits.end(), w.trigOf(o).controlID) != controlEdits.end())
                         keepGroup(static_cast<int>(w.prop(o, 51, static_cast<double>(w.trigOf(o).targetGroup))));
                 }
@@ -1372,12 +1404,23 @@ namespace ap::sim {
             std::vector<char> orderedGroups(static_cast<size_t>(w.maxGroup) + 1, 0);
             bool usesRandom = false;
             std::unordered_map<int, std::vector<int>> areaByEffect;
-            for (size_t i = 0; i < w.objs.size(); ++i) {
+            for (int oi : w.teleportObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.cls == 1) continue;
+                if (w.trigOf(o).targetGroup > 0) {
+                    forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
+                        if (gr <= 0 || gr > w.maxGroup) return;
+                        for (int idx : w.allOfGroup(gr)) markCenterRaw(idx);
+                    });
+                }
+            }
+            for (int oi : w.trigObjs) {
+                size_t const i = static_cast<size_t>(oi);
                 Obj const& o = w.objs[i];
                 {
                     bool const isTeleport =
                             o.type == TeleportPortal || o.type == TeleportOrb ||
-                            (o.cls == 1 && (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea));
+                            (o.id == ObjId::TeleportTrigger || o.id == ObjId::TeleportArea);
                     if (isTeleport && w.trigOf(o).targetGroup > 0) {
                         forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                             if (gr <= 0 || gr > w.maxGroup) return;
@@ -1385,7 +1428,6 @@ namespace ap::sim {
                         });
                     }
                 }
-                if (o.cls != 1) continue;
                 switch (o.id) {
                 case 1346:
                     conds.push_back({w.trigOf(o).targetGroup, w.trigOf(o).centerGroup});
@@ -1527,17 +1569,16 @@ namespace ap::sim {
                 return false;
             };
             enum : uint8_t { kObsFalse = 0, kObsTrue = 1, kObsDep = 2 };
-            std::vector<uint8_t> obsClass(w.objs.size(), kObsFalse);
+            std::vector<uint8_t> obsClass(w.objs.size(), kObsTrue);
             std::vector<int> depObjs;
             depObjs.reserve(w.objs.size() / 8);
-            for (size_t i = 0; i < w.objs.size(); ++i) {
+            for (int di : w.decorObjs) obsClass[static_cast<size_t>(di)] = kObsFalse;
+            for (int ti : w.trigObjs) {
+                size_t const i = static_cast<size_t>(ti);
                 Obj const& o = w.objs[i];
+                if (o.type == Decoration || !isSpawnableTrigger(o.id)) continue;
                 uint8_t cls;
-                if (o.type == Decoration) {
-                    cls = kObsFalse;
-                } else if (!(o.cls == 1 && isSpawnableTrigger(o.id))) {
-                    cls = kObsTrue;
-                } else if (!hasSimEffect(o.id)) {
+                if (!hasSimEffect(o.id)) {
                     cls = kObsFalse;
                 } else if (o.spawnTriggered && !o.touchTriggered) {
                     bool any = false;
@@ -1635,22 +1676,19 @@ namespace ap::sim {
             w.decoLike.assign(w.objs.size(), 0);
             {
                 size_t inertCount = 0;
-                for (size_t i = 0; i < w.objs.size(); ++i) {
+                for (int di : w.decorObjs) w.decoLike[static_cast<size_t>(di)] = 1;
+                for (int ti : w.trigObjs) {
+                    size_t const i = static_cast<size_t>(ti);
                     Obj const& o = w.objs[i];
-                    if (o.type == Decoration) {
+                    if (o.type == Decoration || !isSpawnableTrigger(o.id)) continue;
+                    bool obs;
+                    uint8_t const cls = obsClass[i];
+                    if (cls == kObsTrue) obs = true;
+                    else if (cls == kObsFalse) obs = false;
+                    else obs = posObservable(o, relevantGroups);
+                    if (!obs) {
                         w.decoLike[i] = 1;
-                        continue;
-                    }
-                    if (o.cls == 1 && isSpawnableTrigger(o.id)) {
-                        bool obs;
-                        uint8_t const cls = obsClass[i];
-                        if (cls == kObsTrue) obs = true;
-                        else if (cls == kObsFalse) obs = false;
-                        else obs = posObservable(o, relevantGroups);
-                        if (!obs) {
-                            w.decoLike[i] = 1;
-                            ++inertCount;
-                        }
+                        ++inertCount;
                     }
                 }
                 if (debugOptions().check) {
@@ -1680,8 +1718,8 @@ namespace ap::sim {
                 };
                 for (int gr = 1; gr <= w.maxGroup; ++gr)
                     if (relevantGroups[static_cast<size_t>(gr)]) keepMain(gr, 32);
-                for (auto const& o : w.objs) {
-                    if (o.cls != 1) continue;
+                for (int oi : w.trigObjs) {
+                    auto const& o = w.objs[static_cast<size_t>(oi)];
                     auto const* ex = w.extOf(o);
                     bool relevant = relAny(w.trigOf(o).targetGroup);
                     if (!relevant && ex) {
@@ -1722,8 +1760,9 @@ namespace ap::sim {
                     if (used)
                         for (int q : it->second) strongCenter[static_cast<size_t>(q)] |= 1;
                 }
-                for (auto const& o : w.objs) {
-                    if (o.cls != 1 || !((o.id >= 3006 && o.id <= 3008) || o.id == ObjId::AdvancedFollowTrigger))
+                for (int oi : w.trigObjs) {
+                    auto const& o = w.objs[static_cast<size_t>(oi)];
+                    if (!((o.id >= 3006 && o.id <= 3008) || o.id == ObjId::AdvancedFollowTrigger))
                         continue;
                     auto const* ex = w.extOf(o);
                     if (!ex) continue;
@@ -1778,11 +1817,11 @@ namespace ap::sim {
         {
             std::unordered_map<int, std::vector<int>> keyGroups;
             bool anyKeys = false;
-            for (size_t i = 0; i < w.objs.size(); ++i) {
-                Obj const& o = w.objs[i];
-                if (o.cls != 1 || o.id != ObjId::KeyframeObject || o.ext < 0) continue;
+            for (int oi : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.id != ObjId::KeyframeObject || o.ext < 0) continue;
                 anyKeys = true;
-                keyGroups[static_cast<int>(w.prop(o, 373, 0.0))].push_back(static_cast<int>(i));
+                keyGroups[static_cast<int>(w.prop(o, 373, 0.0))].push_back(oi);
             }
             for (auto& e : keyGroups) {
                 std::stable_sort(e.second.begin(), e.second.end(), [&](int a, int b) {
@@ -1791,9 +1830,10 @@ namespace ap::sim {
                 });
             }
             if (anyKeys)
-                for (size_t i = 0; i < w.objs.size(); ++i) {
+                for (int oi : w.trigObjs) {
+                    size_t const i = static_cast<size_t>(oi);
                     Obj const& t = w.objs[i];
-                    if (t.cls != 1 || t.id != ObjId::KeyframeAnimTrigger || t.ext < 0) continue;
+                    if (t.id != ObjId::KeyframeAnimTrigger || t.ext < 0) continue;
                     int const animGroup = static_cast<int>(w.prop(t, 76, 0.0));
                     if (animGroup <= 0) continue;
                     float const timeMod = static_cast<float>(w.prop(t, 520, 0.0));
@@ -1859,9 +1899,9 @@ namespace ap::sim {
     // objects that can get their own position, rotation or scale (mayHaveDyn, scaleTarget), and whether the player can be moved (pPossible)
     auto TriggerAnalysis::markDynamicObjects() -> void {
         w.mayHaveDyn.assign(w.objs.size(), 0);
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 ||
-                (o.id != ObjId::RotateTrigger && o.id != ObjId::FollowPlayerYTrigger && o.id != ObjId::ScaleTrigger))
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::RotateTrigger && o.id != ObjId::FollowPlayerYTrigger && o.id != ObjId::ScaleTrigger)
                 continue;
             forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                 for (int idx : w.allOfGroup(gr)) w.mayHaveDyn[static_cast<size_t>(idx)] = 1;
@@ -1876,8 +1916,9 @@ namespace ap::sim {
             });
         }
         w.scaleTarget.assign(w.objs.size(), 0);
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 || o.id != ObjId::ScaleTrigger) continue;
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::ScaleTrigger) continue;
             forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                 for (int idx : w.allOfGroup(gr)) w.scaleTarget[static_cast<size_t>(idx)] = 1;
             });
@@ -1888,8 +1929,8 @@ namespace ap::sim {
             });
         }
         w.pPossible = false;
-        for (auto const& o : w.objs) {
-            if (o.cls != 1) continue;
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
             if (o.id == ObjId::FollowPlayerYTrigger || o.id == ObjId::AdvancedFollowTrigger ||
                 (o.id == ObjId::MoveTrigger && (o.tf(Obj::TF_LockPY) || o.tf(Obj::TF_LockCY)))) {
                 w.pPossible = true;
@@ -1913,9 +1954,9 @@ namespace ap::sim {
         w.areaTarget.assign(w.objs.size(), 0);
         for (auto& o : w.objs) o.linkedMove = false;
         w.hasAreaEffects = false;
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        for (int oi : w.trigObjs) {
+            size_t const i = static_cast<size_t>(oi);
             Obj const& o = w.objs[i];
-            if (o.cls != 1) continue;
             bool const isEdit = o.id >= 3011 && o.id <= 3013;
             if (!(o.id >= 3006 && o.id <= 3008) && !isEdit) continue;
             auto const* ex = w.extOf(o);
@@ -2011,9 +2052,10 @@ namespace ap::sim {
     auto TriggerAnalysis::buildAdvancedFollows() -> void {
         w.advDefs.clear();
         w.advDefOf.assign(w.objs.size(), -1);
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        for (int oi : w.trigObjs) {
+            size_t const i = static_cast<size_t>(oi);
             Obj const& o = w.objs[i];
-            if (o.cls != 1 || o.id != ObjId::AdvancedFollowTrigger) continue;
+            if (o.id != ObjId::AdvancedFollowTrigger) continue;
             auto const* ex = w.extOf(o);
             if (!ex) continue;
             World::AdvDef follow;
@@ -2134,8 +2176,9 @@ namespace ap::sim {
                     forRemapped(follow.key, [&](int gr) { addKey(gr, size); });
             }
             if (maxSize > 0)
-                for (auto const& o : w.objs)
-                    if (o.cls == 1 && o.id == ObjId::RetargetAdvancedFollowTrigger) {
+                for (int oi : w.trigObjs) {
+                    auto const& o = w.objs[static_cast<size_t>(oi)];
+                    if (o.id == ObjId::RetargetAdvancedFollowTrigger) {
                         int const key = o.tf(Obj::TF_TargetP1)    ? -1
                                         : o.tf(Obj::TF_TargetP2)  ? -2
                                         : o.tf(Obj::TF_FollowCPP) ? -3
@@ -2145,6 +2188,7 @@ namespace ap::sim {
                         else if (key > 0)
                             forRemapped(key, [&](int gr) { addKey(gr, maxSize); });
                     }
+                }
             for (auto const& [key, size] : wanted) {
                 World::AfRing ring;
                 ring.key = key;
@@ -2188,33 +2232,32 @@ namespace ap::sim {
         w.kfOptGroups.clear();
         kfCandidate = std::vector<uint8_t>(w.objs.size(), 0);
         anyKfCandidate = false;
+        std::vector<int> kfCandList;
+        auto addKfCand = [&](int idx) {
+            if (kfCandidate[static_cast<size_t>(idx)]) return;
+            kfCandidate[static_cast<size_t>(idx)] = 1;
+            kfCandList.push_back(idx);
+            anyKfCandidate = true;
+        };
         for (auto const& anim : w.kfAnims) {
             if (anim.dynKeys)
-                for (int k : anim.keys) {
-                    kfCandidate[static_cast<size_t>(k)] = 1;
-                    anyKfCandidate = true;
-                }
+                for (int k : anim.keys) addKfCand(k);
         }
-        for (auto const& t : w.objs) {
-            if (t.cls != 1 || !(t.id == ObjId::TeleportTrigger || t.type == TeleportPortal) || w.trigOf(t).targetGroup <= 0 ||
+        for (int oi : w.trigObjs) {
+            auto const& t = w.objs[static_cast<size_t>(oi)];
+            if (!(t.id == ObjId::TeleportTrigger || t.type == TeleportPortal) || w.trigOf(t).targetGroup <= 0 ||
                 w.trigOf(t).tpOrange)
                 continue;
             for (int i : w.allOfGroup(w.trigOf(t).targetGroup)) {
                 Obj const& o = w.objs[static_cast<size_t>(i)];
                 bool const opt = w.moveOptExported ? o.moveOpt : (o.type == Decoration && o.cls != 1);
-                if (opt && o.movable) {
-                    kfCandidate[static_cast<size_t>(i)] = 1;
-                    anyKfCandidate = true;
-                }
+                if (opt && o.movable) addKfCand(i);
             }
         }
         if (w.moveOptExported)
-            for (size_t i = 0; i < w.objs.size(); ++i) {
-                Obj const& o = w.objs[i];
-                if (o.moveOpt && o.movable && o.type != Decoration && o.cls != 1) {
-                    kfCandidate[i] = 1;
-                    anyKfCandidate = true;
-                }
+            for (int i : w.moveOptObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(i)];
+                if (o.movable && o.type != Decoration && o.cls != 1) addKfCand(i);
             }
         if (anyKfCandidate) {
             std::vector<uint8_t> deopt(w.objs.size(), 0);
@@ -2236,8 +2279,8 @@ namespace ap::sim {
                         for (int i : w.allOfGroup(gr)) deopt[static_cast<size_t>(i)] = 1;
                 });
             };
-            for (auto const& t : w.objs) {
-                if (t.cls != 1) continue;
+            for (int oi : w.trigObjs) {
+                auto const& t = w.objs[static_cast<size_t>(oi)];
                 int const centerGroup = w.trigOf(t).centerGroup != 0 ? w.trigOf(t).centerGroup : static_cast<int>(w.prop(t, 71, 0.0));
                 switch (t.id) {
                 case 901:
@@ -2273,8 +2316,9 @@ namespace ap::sim {
                 }
             }
             std::vector<uint8_t> moverKind(static_cast<size_t>(w.maxGroup) + 1, 0);
-            for (auto const& t : w.objs) {
-                if (t.cls != 1 || w.trigOf(t).targetGroup <= 0) continue;
+            for (int oi : w.trigObjs) {
+                auto const& t = w.objs[static_cast<size_t>(oi)];
+                if (w.trigOf(t).targetGroup <= 0) continue;
                 uint8_t bit = 0;
                 switch (t.id) {
                 case 901:
@@ -2295,9 +2339,9 @@ namespace ap::sim {
                 });
             }
             auto followOnly = [&](short gr) { return gr > 0 && gr <= w.maxGroup && moverKind[static_cast<size_t>(gr)] == 2; };
-            for (size_t k = 0; k < w.objs.size(); ++k) {
-                if (!kfCandidate[k] || deopt[k]) continue;
-                Obj& o = w.objs[k];
+            for (int k : kfCandList) {
+                if (deopt[static_cast<size_t>(k)]) continue;
+                Obj& o = w.objs[static_cast<size_t>(k)];
                 bool deferred = false;
                 for (short gr : w.groupsOf(o))
                     if (gr > 0 && !followOnly(gr)) deferred = true;
@@ -2315,17 +2359,18 @@ namespace ap::sim {
     auto TriggerAnalysis::assignTriggerSlots() -> void {
         w.trigSlot.assign(w.objs.size(), -1);
         w.nTrigSlots = 0;
-        for (size_t i = 0; i < w.objs.size(); ++i) {
-            if (w.objs[i].cls == 1 && isSpawnableTrigger(w.objs[i].id) && hasSimEffect(w.objs[i].id))
-                w.trigSlot[i] = w.nTrigSlots++;
+        for (int oi : w.trigObjs) {
+            if (isSpawnableTrigger(w.objs[static_cast<size_t>(oi)].id) && hasSimEffect(w.objs[static_cast<size_t>(oi)].id))
+                w.trigSlot[static_cast<size_t>(oi)] = w.nTrigSlots++;
         }
     }
 
     // collision blocks, their pairs and cells, and which of them move (blockMoving)
     auto TriggerAnalysis::buildCollisionBlocks() -> void {
         w.hasCollisionTriggers = false;
-        for (auto const& o : w.objs)
-            if (o.cls == 1 && (o.id == ObjId::CollisionTrigger || o.id == ObjId::InstantCollisionTrigger))
+        for (int oi : w.trigObjs)
+            if (w.objs[static_cast<size_t>(oi)].id == ObjId::CollisionTrigger ||
+                w.objs[static_cast<size_t>(oi)].id == ObjId::InstantCollisionTrigger)
                 w.hasCollisionTriggers = true;
         w.dynamicBlocks.clear();
         w.blockCells.clear();
@@ -2338,8 +2383,8 @@ namespace ap::sim {
                 int const lo = a < b ? a : b;
                 w.collisionPairs.push_back((hi + 1000) * 10000 + lo);
             };
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
                 if ((o.id == ObjId::CollisionTrigger || o.id == ObjId::InstantCollisionTrigger) &&
                     o.tf(Obj::TF_FollowCPP))
                     addPair(10000, 10001);
@@ -2391,16 +2436,17 @@ namespace ap::sim {
                 partners.erase(std::unique(partners.begin(), partners.end()), partners.end());
             }
         }
-        for (auto const& o : w.objs) {
-            if (o.isCollisionBlock() && o.tf(Obj::TF_DynamicBlock)) dynItems.push_back(w.trigOf(o).itemID);
+        for (int oi : w.collisionBlockObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.tf(Obj::TF_DynamicBlock)) dynItems.push_back(w.trigOf(o).itemID);
         }
         std::sort(dynItems.begin(), dynItems.end());
         dynItems.erase(std::unique(dynItems.begin(), dynItems.end()), dynItems.end());
-        for (size_t i = 0; i < w.objs.size(); ++i) {
+        for (int oi : w.collisionBlockObjs) {
+            size_t const i = static_cast<size_t>(oi);
             auto const& o = w.objs[i];
-            if (!o.isCollisionBlock()) continue;
             if (o.tf(Obj::TF_DynamicBlock)) {
-                w.dynamicBlocks.push_back(static_cast<int>(i));
+                w.dynamicBlocks.push_back(oi);
                 continue;
             }
             if (o.extendedCollision) {
@@ -2452,16 +2498,20 @@ namespace ap::sim {
     // whether teleports have several targets (tpMulti) and whether the level has random triggers (hasRandom)
     auto TriggerAnalysis::findRandomness() -> void {
         w.tpMulti = false;
-        for (auto const& o : w.objs) {
-            if (!((o.cls == 1 && o.id == ObjId::TeleportTrigger) || o.type == TeleportPortal || o.type == TeleportOrb) || w.trigOf(o).tpOrange || w.trigOf(o).targetGroup <= 0)
-                continue;
+        for (int oi : w.teleportObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            // teleport areas do not count here, only portals, orbs and teleport triggers
+            if (o.id == ObjId::TeleportArea && o.type != TeleportPortal && o.type != TeleportOrb) continue;
+            if (w.trigOf(o).tpOrange || w.trigOf(o).targetGroup <= 0) continue;
             forRemapped(w.trigOf(o).targetGroup, [&](int gr) {
                 if (gr > 0 && w.allOfGroup(gr).size() > 1) w.tpMulti = true;
             });
         }
         w.hasRandom = false;
-        for (auto const& o : w.objs) {
-            if (o.cls == 1 && (o.id == ObjId::RandomTrigger || o.id == ObjId::AdvancedRandomTrigger || (o.id == ObjId::SpawnTrigger && w.trigOf(o).spawnDelayRange != 0.f)))
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id == ObjId::RandomTrigger || o.id == ObjId::AdvancedRandomTrigger ||
+                (o.id == ObjId::SpawnTrigger && w.trigOf(o).spawnDelayRange != 0.f))
                 w.hasRandom = true;
         }
         {
@@ -2476,8 +2526,9 @@ namespace ap::sim {
     // game events that the event triggers listen to (eventUsed)
     auto TriggerAnalysis::listEvents() -> void {
         w.eventUsed[0] = w.eventUsed[1] = 0;
-        for (auto const& o : w.objs) {
-            if (o.cls != 1 || o.id != ObjId::EventTrigger) continue;
+        for (int oi : w.trigObjs) {
+            auto const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id != ObjId::EventTrigger) continue;
             auto const* ex = w.extOf(o);
             if (!ex) continue;
             if (auto const* events = ex->list(430)) {
@@ -2506,8 +2557,8 @@ namespace ap::sim {
                 if (!area.edit && area.special <= -3) screen = true;
             bool cam = screen;
             bool camOld = false;
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
                 if (o.id == ObjId::StaticCameraTrigger)
                     cam = true;
                 else if (o.id == ObjId::MoveTrigger && (o.tf(Obj::TF_LockCX) || o.tf(Obj::TF_LockCY)))
@@ -2520,7 +2571,8 @@ namespace ap::sim {
             w.needsCamera = cam;
         }
         if (w.hasTriggerData) {
-            for (auto const& o : w.objs) {
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
                 if (o.type == Decoration) continue;
                 if (o.cls == 1 && o.id == ObjId::AdvancedFollowTrigger && !w.relevantGroup(w.trigOf(o).targetGroup)) continue;
                 bool const decoOnly = o.cls == 1 && (o.id == ObjId::MoveTrigger || o.id == ObjId::RotateTrigger) && !w.relevantGroup(w.trigOf(o).targetGroup);
@@ -2665,8 +2717,8 @@ namespace ap::sim {
                     if (gr > 0 && gr <= w.maxGroup) targetable[static_cast<size_t>(gr)] = 1;
                 });
             };
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
+            for (int oi : w.trigObjs) {
+                auto const& o = w.objs[static_cast<size_t>(oi)];
                 switch (o.id) {
                 case 901:
                 case 1346:

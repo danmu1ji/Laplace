@@ -133,12 +133,14 @@ namespace ap::sim {
             World const& world = *start.world;
 
             std::unordered_map<int, float> maxMoveOfGroup;
-            for (auto const& o : world.objs)
-                if (o.id == ObjId::MoveTrigger && o.cls == 1 && world.trigOf(o).targetGroup > 0) {
+            for (int oi : world.trigObjs) {
+                auto const& o = world.objs[static_cast<size_t>(oi)];
+                if (o.id == ObjId::MoveTrigger && world.trigOf(o).targetGroup > 0) {
                     float const dist = std::fabs(world.trigOf(o).mvX) + std::fabs(world.trigOf(o).mvY);
                     float& maxMove = maxMoveOfGroup[world.trigOf(o).targetGroup];
                     maxMove = std::max(maxMove, dist);
                 }
+            }
             for (auto const& cluster : world.portalClusters) {
                 if (!cluster.speed || !cluster.dyn) continue;
                 float moved = 0.f;
@@ -165,9 +167,9 @@ namespace ap::sim {
 
             if (opt.autoTouch && start.trig.on) {
                 World const& w = *start.world;
-                for (size_t i = 0; i < w.objs.size(); ++i) {
-                    Obj const& o = w.objs[i];
-                    if (o.cls != 1 || !o.touchTriggered || o.spawnTriggered || !hasSimEffect(o.id) ||
+                for (int oi : w.trigObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(oi)];
+                    if (!o.touchTriggered || o.spawnTriggered || !hasSimEffect(o.id) ||
                         !touchMatters(w, o))
                         continue;
                     if (o.id == ObjId::SpeedSlow || o.id == ObjId::SpeedNormal || o.id == ObjId::SpeedFast ||
@@ -176,7 +178,7 @@ namespace ap::sim {
                     if (o.rect.w > 600.f || o.rect.h > 600.f) continue;
                     if (isTrapTouch(w, o)) continue;
                     if (o.multiTriggered) continue;
-                    toTouch.push_back(static_cast<int>(i));
+                    toTouch.push_back(oi);
                 }
                 std::sort(toTouch.begin(), toTouch.end());
                 toTouch.erase(std::unique(toTouch.begin(), toTouch.end()), toTouch.end());
@@ -184,10 +186,10 @@ namespace ap::sim {
 
             if (opt.trapTouchCost > 0 && start.trig.on) {
                 World const& w = *start.world;
-                for (size_t i = 0; i < w.objs.size(); ++i) {
-                    Obj const& o = w.objs[i];
-                    if (o.cls != 1 || !o.touchTriggered || o.multiTriggered || !isTrapTouch(w, o)) continue;
-                    cues.traps.push_back(Trap{o.rect.x - 60.f, o.rect.x + o.rect.w + 60.f, static_cast<int>(i)});
+                for (int oi : w.trigObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(oi)];
+                    if (!o.touchTriggered || o.multiTriggered || !isTrapTouch(w, o)) continue;
+                    cues.traps.push_back(Trap{o.rect.x - 60.f, o.rect.x + o.rect.w + 60.f, oi});
                     if (debugOptions().check)
                         std::fprintf(stderr,"[trap] touch trigger uid %d (x %.0f, y %.0f): turns off a part of the level ahead or turns a hidden wall back on, avoided\n", o.uid, o.x, o.y);
                 }
@@ -218,14 +220,17 @@ namespace ap::sim {
             }
 
             if (opt.bandCost > 0) buildBands(*start.world, cues.bands);
-            for (size_t k = 0; k < start.world->objs.size(); ++k) {
-                Obj const& o = start.world->objs[k];
-                if ((o.id == ObjId::ToggleOrb || o.id == ObjId::ToggleBlock) && start.world->trigOf(o).targetGroup > 0)
-                    choiceObjs.emplace_back(o.x, static_cast<int>(k));
-                if (o.isRing()) ringX.push_back(o.x);
-                if (o.isPad()) padX.push_back(o.x);
-                if (o.cls == 1 && o.id == ObjId::EventTrigger) hasEventTrigger = true;
+            for (int k : start.world->toggleChoiceObjs) {
+                Obj const& o = start.world->objs[static_cast<size_t>(k)];
+                if (start.world->trigOf(o).targetGroup > 0) choiceObjs.emplace_back(o.x, k);
             }
+            for (int k : start.world->ringObjs) ringX.push_back(start.world->objs[static_cast<size_t>(k)].x);
+            for (int k : start.world->padObjs) padX.push_back(start.world->objs[static_cast<size_t>(k)].x);
+            for (int k : start.world->trigObjs)
+                if (start.world->objs[static_cast<size_t>(k)].id == ObjId::EventTrigger) {
+                    hasEventTrigger = true;
+                    break;
+                }
             std::sort(choiceObjs.begin(), choiceObjs.end());
             std::sort(ringX.begin(), ringX.end());
             std::sort(padX.begin(), padX.end());
@@ -265,15 +270,18 @@ namespace ap::sim {
     // counters the level waits for: count triggers, the clicks owed to event triggers, the pace of the items
     auto SearchRun::findItemGoals() -> void {
         if (start.world && start.trig.on)
-            for (auto const& o : start.world->objs)
-                if (o.cls == 1 && (o.id == ObjId::CountTrigger || o.id == ObjId::InstantCountTrigger) &&
+            for (int oi : start.world->trigObjs) {
+                Obj const& o = start.world->objs[static_cast<size_t>(oi)];
+                if ((o.id == ObjId::CountTrigger || o.id == ObjId::InstantCountTrigger) &&
                     !o.spawnTriggered && !o.touchTriggered)
                     countTargets.push_back(CountTarget{std::clamp(start.world->trigOf(o).itemID, 0, 9999), start.world->trigOf(o).count, o.x, o.id == ObjId::InstantCountTrigger});
+            }
         if (start.world && start.trig.on) {
             World const& w = *start.world;
             hasClickCountGoal = false;
-            for (auto const& e : w.objs) {
-                if (e.cls != 1 || (e.id != ObjId::EventTrigger && e.id != 1595) || e.spawnTriggered ||
+            for (int ei : w.trigObjs) {
+                Obj const& e = w.objs[static_cast<size_t>(ei)];
+                if ((e.id != ObjId::EventTrigger && e.id != 1595) || e.spawnTriggered ||
                     e.touchTriggered || w.trigOf(e).targetGroup <= 0)
                     continue;
                 for (int i : w.allOfGroup(w.trigOf(e).targetGroup)) {
@@ -311,9 +319,10 @@ namespace ap::sim {
                 std::set<int> clickItems;
                 std::set<int> spawnedItems;
 
-                for (size_t i = 0; i < w.objs.size(); ++i) {
+                for (int oi : w.trigObjs) {
+                    size_t const i = static_cast<size_t>(oi);
                     Obj const& o = w.objs[i];
-                    if (o.cls == 1 && o.id == ObjId::PickupTrigger) {
+                    if (o.id == ObjId::PickupTrigger) {
                         ObjTrig const& ot = w.trigOf(o);
                         int const item = std::clamp(ot.itemID, 0, 9999);
                         if (ot.compare != 0 || o.tf(Obj::TF_CountOverride) || ot.count < 0)
@@ -322,37 +331,41 @@ namespace ap::sim {
                             for (short gr : w.groupsOf(o))
                                 if (gr > 0) pickupsByGroup[gr].push_back(item);
                         }
-                    } else if ((o.type == Collectible || o.type == UserCoin) && o.tf(Obj::TF_PickupItem)) {
-                        int const item = std::clamp(w.trigOf(o).itemID, 0, 9999);
-                        if (o.tf(Obj::TF_SubtractCount)) nonMonoItems.insert(item);
-                    } else if (o.cls == 1 && o.id == 3619 && o.ext >= 0) {
+                    } else if (o.id == 3619 && o.ext >= 0) {
                         int const targetMode0 = static_cast<int>(w.prop(o, 478));
                         int const targetMode = targetMode0 < 1 ? 1 : targetMode0;
                         if (targetMode == 1) nonMonoItems.insert(std::clamp(w.trigOf(o).targetGroup, 0, 9999));
-                    } else if (o.cls == 1 && o.id == ObjId::PersistentItemTrigger && o.ext >= 0) {
+                    } else if (o.id == ObjId::PersistentItemTrigger && o.ext >= 0) {
                         if (w.prop(o, 494) == 0.0 && w.prop(o, 493) != 0.0) {
                             if (w.prop(o, 492) != 0.0)
                                 allNonMono = true;
                             else
                                 nonMonoItems.insert(std::clamp(w.trigOf(o).itemID, 0, 9999));
                         }
-                    } else if (o.cls == 1 && o.id == ObjId::ItemCompareTrigger) {
+                    } else if (o.id == ObjId::ItemCompareTrigger) {
                         comparedItems.insert(std::clamp(w.trigOf(o).itemID, 0, 9999));
                         comparedItems.insert(std::clamp(w.trigOf(o).itemID2, 0, 9999));
-                    } else if (o.cls == 1 && o.id == ObjId::CountTrigger) {
+                    } else if (o.id == ObjId::CountTrigger) {
                         if (o.spawnTriggered || o.touchTriggered)
                             spawnedItems.insert(std::clamp(w.trigOf(o).itemID, 0, 9999));
                         else
                             countTrigByItem[std::clamp(w.trigOf(o).itemID, 0, 9999)].push_back(static_cast<int>(i));
-                    } else if (o.cls == 1 && o.id == ObjId::InstantCountTrigger) {
+                    } else if (o.id == ObjId::InstantCountTrigger) {
                         if (o.spawnTriggered || o.touchTriggered)
                             spawnedItems.insert(std::clamp(w.trigOf(o).itemID, 0, 9999));
                         else
                             instCountByItem[std::clamp(w.trigOf(o).itemID, 0, 9999)].push_back(static_cast<int>(i));
                     }
-                    if (o.cls == 1 && (o.id == ObjId::ToggleTrigger || o.id == ObjId::SpawnTrigger)) {
+                    if (o.id == ObjId::ToggleTrigger || o.id == ObjId::SpawnTrigger) {
                         int const tg = w.trigOf(o).targetGroup;
                         if (tg > 0) targetsByGroup[tg].push_back(static_cast<int>(i));
+                    }
+                }
+                for (int oi : w.coinObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(oi)];
+                    if (o.tf(Obj::TF_PickupItem)) {
+                        int const item = std::clamp(w.trigOf(o).itemID, 0, 9999);
+                        if (o.tf(Obj::TF_SubtractCount)) nonMonoItems.insert(item);
                     }
                 }
                 // Identify click-driven items via TouchTrigger (1595) or EventTrigger (3604) -> PickupTrigger (1817).
@@ -372,8 +385,9 @@ namespace ap::sim {
                             self(w.trigOf(ch).targetGroup, trigX, depth + 1, self);
                     }
                 };
-                for (auto const& o : w.objs) {
-                    if (o.cls != 1 || (o.id != 1595 && o.id != ObjId::EventTrigger) || o.spawnTriggered ||
+                for (int oi : w.trigObjs) {
+                    Obj const& o = w.objs[static_cast<size_t>(oi)];
+                    if ((o.id != 1595 && o.id != ObjId::EventTrigger) || o.spawnTriggered ||
                         o.touchTriggered)
                         continue;
                     markClickGroup(w.trigOf(o).targetGroup, o.x, 0, markClickGroup);
@@ -528,8 +542,9 @@ namespace ap::sim {
         itemRewardUntilX = std::numeric_limits<float>::infinity();
         if (start.world && start.trig.on) {
             float lastCounterX = -std::numeric_limits<float>::infinity();
-            for (auto const& o : start.world->objs) {
-                if (o.cls != 1 || (o.id != ObjId::CountTrigger && o.id != ObjId::InstantCountTrigger && o.id != ObjId::ItemCompareTrigger))
+            for (int oi : start.world->trigObjs) {
+                Obj const& o = start.world->objs[static_cast<size_t>(oi)];
+                if (o.id != ObjId::CountTrigger && o.id != ObjId::InstantCountTrigger && o.id != ObjId::ItemCompareTrigger)
                     continue;
                 if (o.spawnTriggered || o.touchTriggered) {
                     lastCounterX = std::numeric_limits<float>::infinity();
@@ -542,8 +557,9 @@ namespace ap::sim {
         if (start.world && start.trig.on) {
             std::map<int, PaceItem> byItem;
             std::set<int> unknownItems;
-            for (auto const& o : start.world->objs) {
-                if (o.cls != 1 || (o.id != ObjId::CountTrigger && o.id != ObjId::InstantCountTrigger))
+            for (int oi : start.world->trigObjs) {
+                Obj const& o = start.world->objs[static_cast<size_t>(oi)];
+                if (o.id != ObjId::CountTrigger && o.id != ObjId::InstantCountTrigger)
                 continue;
                 int const item = std::clamp(start.world->trigOf(o).itemID, 0, 9999);
                 if (o.spawnTriggered || o.touchTriggered) {
@@ -557,11 +573,13 @@ namespace ap::sim {
                 pace.item = item;
                 pace.th.emplace_back(o.x, threshold);
             }
-            for (auto const& o : start.world->objs)
-                if (o.cls == 1 && o.id == ObjId::ItemCompareTrigger) {
+            for (int oi : start.world->trigObjs) {
+                Obj const& o = start.world->objs[static_cast<size_t>(oi)];
+                if (o.id == ObjId::ItemCompareTrigger) {
                     unknownItems.insert(std::clamp(start.world->trigOf(o).itemID, 0, 9999));
                     unknownItems.insert(std::clamp(start.world->trigOf(o).itemID2, 0, 9999));
                 }
+            }
             for (auto& e : byItem) {
                 if (unknownItems.count(e.first) || paceItems.size() >= 8) continue;
                 if (std::any_of(monoGoals.begin(), monoGoals.end(),
@@ -577,7 +595,8 @@ namespace ap::sim {
     auto SearchRun::findBackPortals() -> void {
         if (!start.world || start.world->platformer) return;
         World const& w = *start.world;
-        for (auto const& o : w.objs) {
+        for (int oi : w.trigObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
             if (o.id != ObjId::TeleportArea || w.trigOf(o).targetGroup <= 0 || o.spawnTriggered || o.disabled) continue;
             auto const& dest = w.allOfGroup(w.trigOf(o).targetGroup);
             if (dest.empty()) continue;
@@ -612,10 +631,14 @@ namespace ap::sim {
             }
             return std::numeric_limits<float>::quiet_NaN();
         };
-        for (auto const& o : w.objs) {
-            if ((o.type == Collectible || o.type == UserCoin) && o.tf(Obj::TF_PickupItem) && w.trigOf(o).itemID > 0)
+        for (int oi : w.coinObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.tf(Obj::TF_PickupItem) && w.trigOf(o).itemID > 0)
                 playerSources[w.trigOf(o).itemID].push_back(o.x);
-            else if (o.id == ObjId::PickupTrigger && o.spawnTriggered && w.trigOf(o).itemID > 0) {
+        }
+        for (int oi : w.trigObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            if (o.id == ObjId::PickupTrigger && o.spawnTriggered && w.trigOf(o).itemID > 0) {
                 float const x = spawnedByPlayer(o);
                 if (!std::isnan(x)) playerSources[w.trigOf(o).itemID].push_back(x);
             }
@@ -674,13 +697,16 @@ namespace ap::sim {
             }
             return false;
         };
-        for (auto const& o : w.objs)
-            if ((o.id == ObjId::ToggleOrb || o.id == ObjId::ToggleBlock) && w.trigOf(o).targetGroup > 0 && causeSpawns(w, o) &&
+        for (int oi : w.toggleChoiceObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
+            if (w.trigOf(o).targetGroup > 0 && causeSpawns(w, o) &&
                 turnsControlsOff(w.trigOf(o).targetGroup))
                 addZone(o.x - kChoiceZoneBefore, o.x + 300.f, true);
-        for (auto const& c : w.objs) {
+        }
+        for (int ci : w.trigObjs) {
             if (playerSources.empty()) break;
-            if (c.cls != 1 || c.spawnTriggered || c.touchTriggered) continue;
+            Obj const& c = w.objs[static_cast<size_t>(ci)];
+            if (c.spawnTriggered || c.touchTriggered) continue;
             bool const counter = c.id == ObjId::CountTrigger || c.id == ObjId::InstantCountTrigger;
             if (!counter && c.id != ObjId::ItemCompareTrigger) continue;
             float x0 = std::numeric_limits<float>::infinity();
@@ -1144,8 +1170,8 @@ namespace ap::sim {
         for (auto const& ts : w.carryTimers) addClamped(info.persistTimerIds, ts.id);
 
         resetWalk();
-        for (auto const& o : w.objs) {
-            if (o.cls != 1) continue;
+        for (int oi : w.trigObjs) {
+            Obj const& o = w.objs[static_cast<size_t>(oi)];
             if (o.id == 1812) {
                 info.onDeathUids.push_back(o.uid);
                 if (o.tf(Obj::TF_ActivateGroup)) enqueueGroup(w.trigOf(o).targetGroup);
@@ -1188,8 +1214,9 @@ namespace ap::sim {
         if (!info.persistItemIds.empty() || !info.persistTimerIds.empty()) {
             std::vector<int> tmpItems;
             std::vector<int> tmpTimers;
-            for (auto const& o : w.objs) {
-                if (o.cls != 1 || !o.touchTriggered || o.id == 1812) continue;
+            for (int oi : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (!o.touchTriggered || o.id == 1812) continue;
                 switch (o.id) {
                 case 1817:
                 case 3619:
@@ -1232,8 +1259,8 @@ namespace ap::sim {
         }
 
         if (!allWrittenItems.empty() || !allWrittenTimers.empty()) {
-            for (auto const& o : w.objs) {
-                if (o.cls != 1) continue;
+            for (int oi : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
                 ObjTrig const& ot = w.trigOf(o);
                 if (o.id == 1611 || o.id == 1811) {
                     if (containsInt(allWrittenItems, ot.itemID)) info.gatedItems.push_back(ot.itemID);
@@ -1341,8 +1368,9 @@ namespace ap::sim {
             bool touch = false;
         };
         std::vector<TargetTrig> targets;
-        for (auto const& o : start.world->objs) {
-            if (o.cls == 1 && isTargetOnDeathUid(info, o.uid)) {
+        for (int oi : start.world->trigObjs) {
+            Obj const& o = start.world->objs[static_cast<size_t>(oi)];
+            if (isTargetOnDeathUid(info, o.uid)) {
                 targets.push_back(TargetTrig{o.x, o.y, o.touchTriggered});
             }
         }
