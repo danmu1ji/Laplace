@@ -2,7 +2,10 @@
 
 #include <array>
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+#define APSIM_SSE2 1
 #include <emmintrin.h>
+#include <cstddef>
+#include <limits>
 #endif
 #include <cstdlib>
 #include <cstring>
@@ -698,7 +701,7 @@ namespace ap::sim {
     }
 
     // collisionCheckObjects on the objects close to the player on y (and x via BandHot) only
-    static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt) {
+    [[gnu::flatten]] static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt) {
         ColTls& col = tl_col;
         World const& world = *g.world;
         Rect const playerBox = playerRect(player);
@@ -754,18 +757,35 @@ namespace ap::sim {
             }
         };
         if (hasHotBands) {
+            static_assert(offsetof(BandHot, minY) == 8 && offsetof(BandHot, maxY) == 12 &&
+                          offsetof(BandHot, x0) == 16 && offsetof(BandHot, x1) == 20);
+            // y window and (unless the band is wide) x window in one branch, the common rejection
+#ifdef APSIM_SSE2
+            // lanes minY, maxY, x0, x1 ; a lane with an infinite bound never rejects
+            constexpr float kInf = std::numeric_limits<float>::infinity();
+            __m128 const above = _mm_setr_ps(hi, kInf, useXFilter ? xHi : kInf, kInf);
+            __m128 const below = _mm_setr_ps(-kInf, lo, -kInf, useXFilter ? xLo : -kInf);
+            auto outsideWindow = [&](BandHot const& entry) {
+                __m128 const v = _mm_loadu_ps(&entry.minY);
+                int const out = _mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(v, above), _mm_cmplt_ps(v, below)));
+                // HF_WideBand (top bit) turns the two x lanes off
+                return (out & (3 | (12 & (static_cast<int>(entry.flags >> 31) - 1)))) != 0;
+            };
+#else
+            auto outsideWindow = [&](BandHot const& entry) { return entry.maxY < lo || entry.minY > hi; };
+#endif
             for (int band = firstBand; band <= lastBand; ++band) {
                 auto const& hb = index.hotBands[static_cast<size_t>(band)];
                 col.filtStatScanned += hb.size();
                 if (band == firstBand) {
                     for (auto const& entry : hb) {
-                        if (entry.maxY < lo || entry.minY > hi) continue;
+                        if (outsideWindow(entry)) continue;
                         routeHot(entry.idx, entry.uid, entry.minY, entry.maxY, entry.x0, entry.x1, entry.flags, entry.type, useXFilter);
                     }
                 } else {
                     float const bandF = static_cast<float>(band);
                     for (auto const& entry : hb) {
-                        if (entry.maxY < lo || entry.minY > hi) continue;
+                        if (outsideWindow(entry)) continue;
                         if (!(entry.minY / World::CellIndex::kBandH >= bandF)) continue;
                         routeHot(entry.idx, entry.uid, entry.minY, entry.maxY, entry.x0, entry.x1, entry.flags, entry.type, useXFilter);
                     }
@@ -1353,7 +1373,7 @@ namespace ap::sim {
     }
 
     // same as GJBaseGameLayer::checkCollisions
-    static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
+    [[gnu::flatten]] static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
         bool const wasTeleported = player.wasTeleported;
         player.wasTeleported = false;
         player.ringJumpRelated = false;
