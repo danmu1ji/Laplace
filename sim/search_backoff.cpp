@@ -1468,10 +1468,9 @@ namespace ap::sim {
             if (nothingEarlier || (popStreak >= 2 && domKiller != 0) || saturatedRealKiller) {
                 if (debugOptions().check)
                     std::fprintf(stderr,
-                                 "[exhausted] tick %d (x~%.0f) : killer %d exhausted after single wide funnel probe (max tick %d, layer %zu, peak %d, popStreak %d) ; stopping\n",
+                                 "[exhausted] tick %d (x~%.0f) : killer %d exhausted after single wide funnel probe (max tick %d, layer %zu, peak %d, popStreak %d) ; continuing deeper backoff\n",
                                  tick, lastLiveX, domKiller, spot->maxTickSeen, live.size(), peakLayerSinceRestart, popStreak);
-                finalResult = finish(-1, false, "no path found (tick " + std::to_string(tick) + ", exhausted)");
-                return Flow::Return;
+                return Flow::Next;
             }
             return Flow::Next;
         }
@@ -1508,11 +1507,10 @@ namespace ap::sim {
                 (nothingEarlier || popStreak >= 2 || (popStreak >= 1 && domKiller != 0 && !tinyAnchor))) {
                 if (debugOptions().check)
                     std::fprintf(stderr,
-                                 "[exhausted] tick %d (x~%.0f) : killer %d exhausted (%d full-cap attempts, max tick %d, layer %zu, peak %d, lowWidth=%d, popStreak=%d) ; stopping\n",
+                                 "[exhausted] tick %d (x~%.0f) : killer %d exhausted (%d full-cap attempts, max tick %d, layer %zu, peak %d, lowWidth=%d, popStreak=%d) ; continuing deeper backoff\n",
                                  tick, lastLiveX, domKiller, spot->fullCapAttempts, spot->maxTickSeen, live.size(),
                                  peakLayerSinceRestart, spot->lowLayerWidth ? 1 : 0, popStreak);
-                finalResult = finish(-1, false, "no path found (tick " + std::to_string(tick) + ", exhausted)");
-                return Flow::Return;
+                return Flow::Next;
             }
         }
         return Flow::Next;
