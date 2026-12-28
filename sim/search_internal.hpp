@@ -545,8 +545,11 @@ namespace ap::sim::search_impl {
                 }
                 return !(o.rect.w > 3000.f || o.rect.h > 3000.f);
             };
+            std::vector<Obj const*> geoObjs;
+            geoObjs.reserve(w.objs.size() / 2);
             for (auto const& o : w.objs)
                 if (geo(o)) {
+                    geoObjs.push_back(&o);
                     minX = std::min(minX, o.rect.x);
                     maxX = std::max(maxX, o.rect.x + o.rect.w);
                 }
@@ -555,8 +558,8 @@ namespace ap::sim::search_impl {
             size_t const n = static_cast<size_t>((maxX - x0) / 30.f) + 2;
             numCols = n;
             std::vector<uint32_t> counts(n, 0);
-            for (auto const& o : w.objs) {
-                if (!geo(o)) continue;
+            for (Obj const* op : geoObjs) {
+                Obj const& o = *op;
                 size_t const firstCol = static_cast<size_t>(std::max(0.f, (o.rect.x - x0) / 30.f));
                 size_t const lastCol =
                         std::min(n - 1, static_cast<size_t>(std::max(0.f, (o.rect.x + o.rect.w - x0) / 30.f)));
@@ -566,8 +569,8 @@ namespace ap::sim::search_impl {
             for (size_t c = 0; c < n; ++c) colOff[c + 1] = colOff[c] + counts[c];
             std::vector<std::pair<float, float>> raw(colOff[n]);
             std::vector<uint32_t> cursor = colOff;
-            for (auto const& o : w.objs) {
-                if (!geo(o)) continue;
+            for (Obj const* op : geoObjs) {
+                Obj const& o = *op;
                 size_t const firstCol = static_cast<size_t>(std::max(0.f, (o.rect.x - x0) / 30.f));
                 size_t const lastCol =
                         std::min(n - 1, static_cast<size_t>(std::max(0.f, (o.rect.x + o.rect.w - x0) / 30.f)));
