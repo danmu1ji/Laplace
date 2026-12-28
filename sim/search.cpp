@@ -843,6 +843,7 @@ namespace ap::sim {
         jumpedCauses.clear();
         failedCausalSigs.clear();
         exhaustedSpots.clear();
+        exhaustedFrom = -1;
         busy = std::vector<double>(static_cast<size_t>(nThreads), 0.0);
         nodesDone = std::vector<long>(static_cast<size_t>(nThreads), 0);
         nodeCostUs = 0.0;

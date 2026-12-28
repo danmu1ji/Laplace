@@ -1388,7 +1388,14 @@ namespace ap::sim {
         return restartBeforeX(causeX);
     }
 
-    // stops retrying a dead end once full-capability attempts (wide beam, fine quant, gap=1) repeat with zero progress
+    // starts the no-progress budget of checkBudget, once per search
+    auto SearchRun::armExhaustedStop() -> void {
+        if (exhaustedFrom >= 0) return;
+        exhaustedFrom = simulated.load();
+        exhaustedRecord = tick;
+    }
+
+    // queues one wide probe when full-capability attempts (wide beam, fine quant, gap=1) repeat with zero progress
     auto SearchRun::checkExhaustedDeadEnd() -> Flow {
         runWideProbeNow = false;
         if (trapImpasse || loopImpasse) return Flow::Next;
@@ -1470,6 +1477,7 @@ namespace ap::sim {
                     std::fprintf(stderr,
                                  "[exhausted] tick %d (x~%.0f) : killer %d exhausted after single wide funnel probe (max tick %d, layer %zu, peak %d, popStreak %d) ; continuing deeper backoff\n",
                                  tick, lastLiveX, domKiller, spot->maxTickSeen, live.size(), peakLayerSinceRestart, popStreak);
+                armExhaustedStop();
                 return Flow::Next;
             }
             return Flow::Next;
@@ -1510,6 +1518,7 @@ namespace ap::sim {
                                  "[exhausted] tick %d (x~%.0f) : killer %d exhausted (%d full-cap attempts, max tick %d, layer %zu, peak %d, lowWidth=%d, popStreak=%d) ; continuing deeper backoff\n",
                                  tick, lastLiveX, domKiller, spot->fullCapAttempts, spot->maxTickSeen, live.size(),
                                  peakLayerSinceRestart, spot->lowLayerWidth ? 1 : 0, popStreak);
+                armExhaustedStop();
                 return Flow::Next;
             }
         }

@@ -45,6 +45,16 @@ namespace ap::sim {
                 }
             }
         }
+        if (exhaustedFrom >= 0) {
+            if (tick > exhaustedRecord) {
+                exhaustedRecord = tick;
+                exhaustedFrom = simulated.load();
+            } else if (simulated.load() - exhaustedFrom > kExhaustedStallTicks) {
+                if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
+                finalResult = finish(-1, false, "no path found (tick " + std::to_string(exhaustedRecord) + ", exhausted)");
+                return Flow::Return;
+            }
+        }
         if ((opt.maxTicks > 0 && simulated.load() > opt.maxTicks) ||
             (opt.timeLimit > 0 && (tick & 63) == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count() > opt.timeLimit)) {
             if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
