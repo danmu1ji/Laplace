@@ -1,0 +1,194 @@
+[
+ {
+  "level_id": "135547923",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "127336234",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "114281093",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "135148907",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "137757402",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "110705712",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "115151904",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "122949631",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "144012996",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "144304575",
+  "maxticks": 200000,
+  "tps": 240,
+  "group": "trigger-heavy"
+ },
+ {
+  "level_id": "126105053",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "110540426",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "101068588",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "136396693",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "76653933",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "151600881",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "113443235",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "147838076",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "133175713",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "86084399",
+  "maxticks": 100000,
+  "tps": 240,
+  "group": "large"
+ },
+ {
+  "level_id": "144845980",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "87838640",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "97165057",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "127003769",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "115691382",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "124228880",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "141338716",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "82141289",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "64151855",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "122060729",
+  "maxticks": 300000,
+  "tps": 240,
+  "group": "ordinary"
+ },
+ {
+  "level_id": "1286951",
+  "maxticks": 100000,
+  "tps": 480,
+  "group": "high-tps"
+ },
+ {
+  "level_id": "98950709",
+  "maxticks": 100000,
+  "tps": 300,
+  "group": "high-tps"
+ }
+]
