@@ -13,11 +13,13 @@ namespace ap::sim {
             h = mix64(h, T.areaVer);
             if (T.pv) {
                 if (PSet const* playerSet = psetOf(g)) {
-                    thread_local PSet const* lastPs = nullptr;
+                    // by signature, not address: a freed player set's address can come back
+                    thread_local uint64_t lastSig = 0;
+                    thread_local bool known = false;
                     thread_local bool lastAny = false;
                     thread_local WKey lastW;
                     World const& w = *g.world;
-                    if (playerSet != lastPs || lastW != &w) {
+                    if (!known || playerSet->sig != lastSig || lastW != &w) {
                         bool any = false;
                         auto check = [&](int idx) {
                             if (!any && bitOf(playerSet->objBits, idx)) any = true;
@@ -30,7 +32,8 @@ namespace ap::sim {
                                 for (int i : cell) check(i);
                             }
                         }
-                        lastPs = playerSet;
+                        lastSig = playerSet->sig;
+                        known = true;
                         lastAny = any;
                         lastW = &w;
                     }
@@ -189,14 +192,24 @@ namespace ap::sim {
         thread_local size_t bpEvict = 0;
         thread_local size_t bpIdxAdds = 0;
         thread_local WKey bpW;
+        // with few blocks the pass key only pays off when passes repeat: count the hits, pause when they don't
+        thread_local uint32_t bpLooks = 0;
+        thread_local uint32_t bpHits = 0;
+        thread_local uint32_t bpPause = 0;
         if (bpW != &w) {
+            bpLooks = bpHits = bpPause = 0;
             bpW = &w;
             bpIdx.clear();
             bpIdxAdds = 0;
             for (auto& bp : bpPool) bp.valid = false;
             bpEvict = 0;
         }
-        bool const cacheOn = !(g_noShare & 2) && dynCount >= 30 && g.trig.h && g.trig.d && g.rotOvN == 0;
+        constexpr size_t kBlkAlwaysShare = 30;
+        bool cacheOn = !(g_noShare & 2) && dynCount >= 4 && g.trig.h && g.trig.d && g.rotOvN == 0;
+        if (cacheOn && dynCount < kBlkAlwaysShare && bpPause != 0) {
+            --bpPause;
+            cacheOn = false;
+        }
         uint64_t const passKey = cacheOn ? blkPassKey(g) : 0;
         int bpSlot = -1;
         if (cacheOn) {
@@ -206,6 +219,14 @@ namespace ap::sim {
             });
         }
         bool const reuse = cacheOn && bpSlot >= 0;
+        if (cacheOn && dynCount < kBlkAlwaysShare) {
+            ++bpLooks;
+            bpHits += reuse;
+            if (bpLooks == 1024) {
+                if (bpHits < 512) bpPause = 1u << 14;
+                bpLooks = bpHits = 0;
+            }
+        }
         bool const build = cacheOn && !reuse;
         if (build) {
             bpSlot = static_cast<int>(bpEvict & (kBlkPassCap - 1));

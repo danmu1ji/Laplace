@@ -11,9 +11,11 @@ namespace ap::sim {
     // cells of the moved objects that touch the window, from the cells of each part (memoized per tick)
     static void collectAreaCells(Game const& g, std::vector<std::array<int, 5>>& out, int wx0, int wx1, int wy0, int wy1) {
         out.clear();
-        auto inWindow = [&](std::array<int, 5> const& e) {
-            return (e[3] >= wx0 && e[3] <= wx1 && e[4] >= wy0 && e[4] <= wy1) ||
-                (e[1] >= wx0 && e[1] <= wx1 && e[2] >= wy0 && e[2] <= wy1);
+        auto inWindow = [wx0, wy0, spanX = static_cast<unsigned>(wx1 - wx0),
+                         spanY = static_cast<unsigned>(wy1 - wy0)](std::array<int, 5> const& e) {
+            // one unsigned compare per axis (the window is never empty), x first rejects most entries
+            auto const in = [](int v, int lo, unsigned span) { return static_cast<unsigned>(v - lo) <= span; };
+            return (in(e[3], wx0, spanX) && in(e[4], wy0, spanY)) || (in(e[1], wx0, spanX) && in(e[2], wy0, spanY));
         };
         auto const& moved = g.trig.areaMoved;
         AreaCellsHint hint;
@@ -29,9 +31,64 @@ namespace ap::sim {
         }
         PSet const* const playerSet = psetOf(g);
         std::vector<uint64_t> const* const ownBits = g.trig.areaYBits ? g.trig.areaYBits.get() : nullptr;
+
+        // the own/shared split of the moved list only depends on the list and the two bit sets, which are
+        // immutable and held here, so most calls find it unchanged
+        struct Split {
+            bool valid = false;
+            std::shared_ptr<std::vector<uint64_t> const> ownBits;
+            std::shared_ptr<PSet const> playerSet;
+            std::vector<int> moved;
+            std::vector<int> own;
+            std::vector<int> shared;
+            std::vector<uint64_t> ownNoPlayer;
+            uint64_t ownHash = 0;
+            uint64_t sharedHash = 0;
+            bool anyPlayerObj = false;
+        };
+        static thread_local Split sp;
+        if (!sp.valid || sp.ownBits != g.trig.areaYBits || sp.playerSet.get() != playerSet || sp.moved != moved) {
+            sp.valid = true;
+            sp.ownBits = g.trig.areaYBits;
+            sp.playerSet = playerSet ? g.trig.h->mo->pset : nullptr;
+            sp.moved = moved;
+            sp.own.clear();
+            sp.shared.clear();
+            sp.ownNoPlayer.assign((g.world->objs.size() + 63) / 64, 0);
+            sp.ownHash = 0x0e1f5ull;
+            sp.sharedHash = 0x54a9edull;
+            sp.anyPlayerObj = false;
+            for (int i : moved) {
+                bool const player = playerSet && bitOf(playerSet->objBits, i);
+                if (player || (ownBits && ((((*ownBits)[static_cast<size_t>(i) >> 6]) >> (i & 63)) & 1u))) {
+                    sp.own.push_back(i);
+                    sp.ownHash = mix64(sp.ownHash, static_cast<uint64_t>(static_cast<uint32_t>(i)));
+                    if (player)
+                        sp.anyPlayerObj = true;
+                    else
+                        sp.ownNoPlayer[static_cast<size_t>(i) >> 6] |= 1ull << (i & 63);
+                } else {
+                    sp.shared.push_back(i);
+                    sp.sharedHash = mix64(sp.sharedHash, static_cast<uint64_t>(static_cast<uint32_t>(i)));
+                }
+            }
+            sp.sharedHash = mix64(sp.sharedHash, sp.shared.size());
+        }
+
         auto isOwn = [&](int i) {
             return (playerSet && bitOf(playerSet->objBits, i)) ||
                 (ownBits && (((*ownBits)[static_cast<size_t>(i) >> 6] >> (i & 63)) & 1u));
+        };
+
+        // cells of every object of list, written in place
+        auto fill = [&](std::vector<std::array<int, 5>>& cells, std::vector<int> const& list) {
+            cells.resize(list.size());
+            AreaCellsHint h;
+            for (size_t k = 0; k < list.size(); ++k) {
+                auto& e = cells[k];
+                e[0] = list[k];
+                trigAreaCellsHint(g, list[k], e[1], e[2], e[3], e[4], h);
+            }
         };
 
         struct M {
@@ -51,17 +108,8 @@ namespace ap::sim {
         uint64_t sharedKey =
                 mix64(ownBits ? mix64(g.trig.areaVerS, 0x5157a11ull) : g.trig.areaVer, trigHeavyHash(g.trig.r()));
         sharedKey = mix64(sharedKey, g.trig.d ? trigDynHash(*g.trig.d) : 0u);
-        size_t sharedCount = 0;
-        uint64_t ownListHash = 0x0e1f5ull;
-        for (int i : moved) {
-            if (isOwn(i)) {
-                ownListHash = mix64(ownListHash, static_cast<uint64_t>(static_cast<uint32_t>(i)));
-                continue;
-            }
-            sharedKey = mix64(sharedKey, static_cast<uint64_t>(static_cast<uint32_t>(i)));
-            ++sharedCount;
-        }
-        sharedKey = mix64(sharedKey, sharedCount);
+        sharedKey = mix64(sharedKey, sp.sharedHash);
+        size_t const sharedCount = sp.shared.size();
         std::vector<std::array<int, 5>> const* sharedCells = nullptr;
         if (int found = memo.idx.find(sharedKey, [&](int i) { return memo.e[static_cast<size_t>(i)].first == sharedKey; });
             found >= 0) {
@@ -70,16 +118,7 @@ namespace ap::sim {
         }
         static thread_local std::vector<std::array<int, 5>> sharedScratch;
         if (!sharedCells) {
-            sharedScratch.clear();
-            hint = AreaCellsHint{};
-            for (int idx : moved) {
-                if (!isOwn(idx)) {
-                    std::array<int, 5> e;
-                    e[0] = idx;
-                    trigAreaCellsHint(g, idx, e[1], e[2], e[3], e[4], hint);
-                    sharedScratch.push_back(e);
-                }
-            }
+            fill(sharedScratch, sp.shared);
             ++g_areaMemoStat[4];
             if (memo.e.size() < 512) {
                 memo.idx.add(sharedKey, static_cast<int>(memo.e.size()));
@@ -126,44 +165,29 @@ namespace ap::sim {
             if (inWindow(e)) out.push_back(e);
         if (sharedCount == moved.size()) return;
 
-        size_t const ownCount = moved.size() - sharedCount;
+        size_t const ownCount = sp.own.size();
         hint = AreaCellsHint{};
         if (ownCount < 16) {
-            for (int idx : moved)
-                if (isOwn(idx)) addOne(idx);
+            for (int idx : sp.own) addOne(idx);
             return;
         }
         uint64_t ownKey =
-                mix64(mix64(ownListHash, ownCount), ownBits ? mix64(g.trig.areaVerY, 0x7a11ull) : g.trig.areaVer);
+                mix64(mix64(sp.ownHash, ownCount), ownBits ? mix64(g.trig.areaVerY, 0x7a11ull) : g.trig.areaVer);
         ownKey = mix64(ownKey, trigHeavyHash(g.trig.r()));
-        bool anyPlayerObj = false;
+        bool const anyPlayerObj = sp.anyPlayerObj;
         if (g.trig.d) {
+            // own non player objects with a dyn entry, in index order
             auto const& dynItems = g.trig.rd().objDyn.view();
-            auto dynIt = dynItems.begin();
-            for (int idx : moved) {
-                if (!isOwn(idx)) continue;
-                if (playerSet && bitOf(playerSet->objBits, idx)) {
-                    anyPlayerObj = true;
-                    continue;
-                }
-                while (dynIt != dynItems.end() && dynIt->first < idx) ++dynIt;
-                if (dynIt != dynItems.end() && dynIt->first == idx) {
-                    ownKey = hashPod(mix64(ownKey, static_cast<uint64_t>(static_cast<uint32_t>(idx))), dynIt->second);
-                }
-            }
-        } else if (playerSet) {
-            for (int idx : moved) {
-                if (isOwn(idx) && bitOf(playerSet->objBits, idx)) {
-                    anyPlayerObj = true;
-                    break;
-                }
+            for (auto const& entry : dynItems) {
+                int const idx = entry.first;
+                if (bitOf(sp.ownNoPlayer, idx))
+                    ownKey = hashPod(mix64(ownKey, static_cast<uint64_t>(static_cast<uint32_t>(idx))), entry.second);
             }
         }
         ownKey = mix64(ownKey, (anyPlayerObj && g.trig.pv) ? pvHash(*g.trig.pv) : 0x9d0ull);
         if (ownBits && g.trig.areaVerY == 0) {
             hint = AreaCellsHint{};
-            for (int idx : moved)
-                if (isOwn(idx)) addOne(idx);
+            for (int idx : sp.own) addOne(idx);
             return;
         }
         struct MY {
@@ -186,16 +210,7 @@ namespace ap::sim {
         }
         static thread_local std::vector<std::array<int, 5>> ownScratch;
         if (!ownCells) {
-            ownScratch.clear();
-            hint = AreaCellsHint{};
-            for (int idx : moved) {
-                if (isOwn(idx)) {
-                    std::array<int, 5> e;
-                    e[0] = idx;
-                    trigAreaCellsHint(g, idx, e[1], e[2], e[3], e[4], hint);
-                    ownScratch.push_back(e);
-                }
-            }
+            fill(ownScratch, sp.own);
             if (ownMemo.e.size() < 512) {
                 ownMemo.idx.add(ownKey, static_cast<int>(ownMemo.e.size()));
                 ownMemo.e.emplace_back(ownKey, ownScratch);
