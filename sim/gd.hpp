@@ -249,6 +249,8 @@ namespace ap::sim {
         bool mirrorBack = false;
         float mirrorT = 0.f;
         float mirrorDir = 1.f;
+        float mirrorShare = 0.f;  // while the screen flips: how far the objects are drawn towards their mirrored place
+        float mirrorCamX = 0.f;   // and the camera they are mirrored in, both of the last tick
 
         // true in the second half of a mirror transition, when the game flips objects
         bool mirrorFlipPhase() const {
@@ -486,6 +488,8 @@ namespace ap::sim {
             mirrorBack = src.mirrorBack;
             mirrorT = src.mirrorT;
             mirrorDir = src.mirrorDir;
+            mirrorShare = src.mirrorShare;
+            mirrorCamX = src.mirrorCamX;
             camKey = src.camKey;
             tickGap = src.tickGap;
             obbGap = src.obbGap;

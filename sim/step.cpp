@@ -1417,6 +1417,11 @@ namespace ap::sim {
         if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1)) cameraUpdate(g, betweenSteps ? dt * 2.f : dt);
         if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? std::max(g.cameraZoom, 0.4f) : 1.f))
             g.completed = true;
+        if (g.mirrorT != 0.f && g.mirrorT != 1.f) {
+            g.mirrorShare = g.mirrorDir == 1.f ? g.mirrorT : 1.f - g.mirrorT;
+            g.mirrorCamX = g.cam.on ? g.cam.px : g.p1.x - (g.world ? g.world->winW : 569.f) * 0.5f + 75.f;
+        } else
+            g.mirrorShare = 0.f;
         if (g.spikeOn && g.spikeVerified && std::fabs(g.p1.x - g.spikeX) > 200.f &&
             (!g.isDualMode || std::fabs(g.p2.x - g.spikeX) > 200.f))
             g.spikeOn = false;
