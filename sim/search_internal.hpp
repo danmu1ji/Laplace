@@ -2188,14 +2188,18 @@ namespace ap::sim::search_impl {
         int gapNow;
         Rung const* ladder;
         int gapForRung(int rung);
-        // Swifts: only on the last rung, while the search goes back from a dead end no rung got past, and on every
-        // widened rung once the search would have given up without them.
+        // Swifts: only on widened rungs, once the search would have given up without them or made no progress for
+        // kSwiftStallTicks. Until then it is the same search as without them.
         SwiftRules swiftRules;
         SwiftTable swiftTable;
         bool swiftStage = false;
         bool swiftNow = false;
+        static constexpr long kSwiftStallTicks = 60'000'000;
+        int swiftRecordTick = -1;
+        long swiftRecordSim = 0;
+        void noteSwiftStall();
         bool swiftsAtRung(int rung) const;
-        // at the end of the search: starts over with swifts, false if they are off or already in use
+        // at the end of the search: tries again with swifts, false if they are off or already in use
         bool retryWithSwifts();
         // adds the useful swifts of a state to its inputs
         void addSwifts(Node const& parent, bool twoButtons, uint8_t (&acts)[kMaxActs], int& nActs);

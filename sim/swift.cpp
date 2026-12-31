@@ -47,10 +47,10 @@ namespace ap::sim {
         return sum;
     }
 
-    bool PressMeter::allows(int tick, int presses, bool swift, SwiftRules const& rules) const {
+    bool PressMeter::allows(int tick, int presses, bool swift, SwiftRules const& rules, bool freeRun) const {
         if (swift) {
-            if (!rules.on || presses > rules.maxPresses || tick - lastSwift < rules.spacing) return false;
-            if (tokensAt(tick, rules) < 1.f) return false;
+            if (!rules.on || presses > rules.maxPresses) return false;
+            if (!freeRun && (tick - lastSwift < rules.spacing || tokensAt(tick, rules) < 1.f)) return false;
         } else if (tick - lastSwift > rules.secondTicks) {
             return true;
         }
@@ -82,7 +82,7 @@ namespace ap::sim {
                                                      swift && !(player == 0 ? swift->p1 : swift->p2).empty(), rules);
     }
 
-    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held) {
+    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held, bool freeRuns) {
         PressMeters meters;
         for (size_t i = 0; i < inputs.size(); ++i) {
             int const tick = static_cast<int>(i);
@@ -92,7 +92,7 @@ namespace ap::sim {
                 for (int player = 0; player < 2; ++player)
                     if (!meters[static_cast<size_t>(player)].allows(
                                 tick, pressesInTick(buttons, player, (held >> player) & 1),
-                                swift && !(player == 0 ? swift->p1 : swift->p2).empty(), rules))
+                                swift && !(player == 0 ? swift->p1 : swift->p2).empty(), rules, freeRuns))
                         return false;
             noteTick(meters, tick, held, buttons, rules);
             held = buttons & 3;
@@ -177,14 +177,22 @@ namespace ap::sim {
             }
     }
 
+    bool touchesMultiOrb(Game& g, Player const& p) {
+        for (int uid : p.touchingRings)
+            if (GObj const orb = g.objByUid(uid); orb && orb.o->multiActivate) return true;
+        return false;
+    }
+
     // Useful presses are bounded by the orbs touched, plus one for a jump from the ground or a restarted dash. The
     // flap of a UFO and the flip of a swing run once a tick from the final state: only a release before it helps.
-    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount) {
+    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, bool multiOrb) {
         SwiftUse use;
         if (p.controlsDisabled || p.isLocked || p.isDead) return use;
         bool const fly = p.isShip || p.isBird || p.isDart || p.isSwing;
         bool const ground = !fly && p.isOnGround;
         use.presses = static_cast<int>(p.touchingRings.size()) + (ground ? 1 : 0);
+        // the orb is back after the collision pass, so a second press in the tick fires it again
+        if (multiOrb) use.presses = std::max(use.presses, 2);
         if (use.presses == 0 && held && p.isDashing) use.presses = 1;
         if (use.presses == 0 && (clicksCount || (held && (p.isBird || p.isSwing)))) {
             use.presses = 1;

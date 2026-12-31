@@ -282,7 +282,7 @@ namespace ap::sim {
     }
 
     auto SearchRun::addSwifts(Node const& parent, bool twoButtons, uint8_t (&acts)[kMaxActs], int& nActs) -> void {
-        Game const& game = *parent.g;
+        Game& game = *parent.g;
         if (game.p1Btn != game.p1.holdingJump) return;
         bool clicksCount = hasClickCountGoal || !monoGoals.empty();
         if (!clicksCount && game.trig.on)
@@ -296,10 +296,12 @@ namespace ap::sim {
             bool const held = player == 0 ? game.p1Btn : game.p2Btn;
             int const since = tick - (player == 0 ? parent.lastPress : parent.lastPress2);
             bool const ring = player == 0 ? parent.ringSincePress : parent.ringSincePress2;
-            if (since < gapNow && !(ring && since >= std::min(gapNow, ringGapHere))) continue;
-            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount);
+            bool multiOrb = touchesMultiOrb(game, player == 0 ? game.p1 : game.p2);
+            if (game.isDualMode && !twoButtons) multiOrb = multiOrb || touchesMultiOrb(game, game.p2);
+            if (!multiOrb && since < gapNow && !(ring && since >= std::min(gapNow, ringGapHere))) continue;
+            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount, multiOrb);
             if (game.isDualMode && !twoButtons) {
-                SwiftUse const other = swiftUse(game.p2, held, clicksCount);
+                SwiftUse const other = swiftUse(game.p2, held, clicksCount, multiOrb);
                 if (other.presses > use.presses) use.presses = other.presses;
                 use.heldToReleased |= other.heldToReleased;
             }
@@ -307,7 +309,7 @@ namespace ap::sim {
             uint8_t const otherHeld = twoButtons ? (player == 0 ? game.p2Btn : game.p1Btn) : 0;
             PressMeter const& otherMeter = parent.meters[static_cast<size_t>(1 - player)];
             for (int presses = 1; presses <= std::min(use.presses, swiftRules.maxPresses); ++presses) {
-                if (!meter.allows(tick, presses, true, swiftRules)) break;
+                if (!meter.allows(tick, presses, true, swiftRules, multiOrb)) break;
                 for (int endHeld = 0; endHeld < 2; ++endHeld) {
                     // released before: one press ending held is a plain press
                     if (held ? (!endHeld && !use.heldToReleased) : (endHeld && presses == 1)) continue;
@@ -1198,7 +1200,7 @@ namespace ap::sim {
     // expands every live state by its inputs on the workers
     auto SearchRun::expandLayer() -> void {
         nNodes = live.size();
-        swiftNow = swiftsAtRung(currentRung) || (swiftRules.on && popStreak >= 2 && beam >= std::min(opt.maxBeamWidth, opt.beamWidth * 16));
+        swiftNow = swiftsAtRung(currentRung);
         expandStart = std::chrono::steady_clock::now();
         perThread = 6;
         if (nodeCostUs > 0.0) perThread = std::clamp(static_cast<int>(32.0 / nodeCostUs), 1, 8);

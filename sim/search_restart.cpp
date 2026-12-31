@@ -45,13 +45,23 @@ namespace ap::sim {
     }
 
     auto SearchRun::swiftsAtRung(int rung) const -> bool {
-        return swiftRules.on && (rung >= kNLadder - 1 || (swiftStage && rung >= 1));
+        return swiftStage && rung >= 1;
+    }
+
+    auto SearchRun::noteSwiftStall() -> void {
+        long const now = simulated.load();
+        if (tick > swiftRecordTick) {
+            swiftRecordTick = tick;
+            swiftRecordSim = now;
+        } else if (now - swiftRecordSim > kSwiftStallTicks) {
+            retryWithSwifts();
+        }
     }
 
     auto SearchRun::retryWithSwifts() -> bool {
         if (!swiftRules.on || swiftStage) return false;
         swiftStage = true;
-        if (debugOptions().check) std::fprintf(stderr, "[swift] tick %d : no way through, starting over with swifts\n", tick);
+        if (debugOptions().check) std::fprintf(stderr, "[swift] tick %d : no way through, trying again with swifts\n", tick);
         spotRungs.clear();
         triedRetries.clear();
         exhaustedSpots.clear();

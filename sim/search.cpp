@@ -953,8 +953,8 @@ namespace ap::sim {
                     finalResult.robustRecoveryCentered = rep.recoveryCentered;
                     finalResult.robustValidated = rep.validated;
                     if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) &&
-                        (!withinSwiftRules(finalResult.inputs, swiftRules, startHeld) ||
-                         withinSwiftRules(centered, swiftRules, startHeld))) {
+                        (!withinSwiftRules(finalResult.inputs, swiftRules, startHeld, true) ||
+                         withinSwiftRules(centered, swiftRules, startHeld, true))) {
                         finalResult.inputs = std::move(centered);
                         finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
                         finalResult.presses = countPresses(finalResult.inputs, startHeld);

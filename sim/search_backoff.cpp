@@ -34,6 +34,7 @@ namespace ap::sim {
             noteFailedCausalSig();
             if (Flow const flow = jumpToUpstreamCause(); flow != Flow::Next) return flow;
             if (Flow const flow = checkExhaustedDeadEnd(); flow != Flow::Next) return flow;
+            noteSwiftStall();
             pickRung();
             learnPortalGoals();
             findLiveAnchor();

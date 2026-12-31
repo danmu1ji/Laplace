@@ -5279,6 +5279,41 @@ namespace {
             check(jumpOk && finishes(centered) && swiftsOf(centered) == swiftsOf(busy), "swift : centering keeps them in order");
         }
 
+        // a multi-activate orb fires on every tick with a new press
+        World orbs = w;
+        for (int i = 0; i < 2; ++i) {
+            Obj orb = makeEffect(100 + i, 36, YellowJumpRing, 400.f + 600.f * static_cast<float>(i), 135.f, 90.f, 90.f);
+            orb.multiActivate = i == 0;
+            orbs.objs.push_back(orb);
+        }
+        orbs.build();
+        for (bool multi : {true, false}) {
+            Game g;
+            setupGame(g, orbs);
+            g.noclip = true;
+            int const uid = multi ? 100 : 101;
+            while (g.p1.touchingRings.count(uid) == 0 && !g.completed) stepTick(g, 0);
+            int fired = 0;
+            PressMeter meter;
+            int allowed = 0;
+            for (int i = 0; i < 8; ++i) {
+                bool const touched = g.p1.touchingRings.count(uid) != 0;
+                bool const free = touchesMultiOrb(g, g.p1);
+                if (free && swiftUse(g.p1, i > 0, false, free).presses >= 1 && meter.allows(g.tick, 1, true, rules, free)) ++allowed;
+                meter.note(g.tick, 1, true, rules);
+                stepTick(g, i == 0 ? 1 : static_cast<uint8_t>(1 | swiftCode("rh", "")));
+                if (touched && std::fabs(g.p1.yVelocity) > 5.0) ++fired;
+            }
+            std::printf("  %s orb : fired on %d of 8 ticks, swifts allowed on %d\n", multi ? "multi-activate" : "plain", fired, allowed);
+            check(multi ? fired == 8 && allowed == 8 : fired <= 1 && allowed == 0,
+                  multi ? "swift : a multi-activate orb fires on consecutive ticks, past the burst budget"
+                        : "swift : a plain orb fires once and gets no free run");
+        }
+        PressMeter spent;
+        for (int t = 0; t < 12; ++t) spent.note(t, 1, true, rules);
+        check(!spent.allows(12, 1, true, rules, true) && !PressMeter().allows(0, 4, true, rules, true),
+              "swift : a free run keeps the click and press limits");
+
         // no way through: the search tries swifts before it gives up, within the limits
         World wall = w;
         for (int i = 0; i < 40; ++i) wall.objs.push_back(makeBlock(10 + i, 900.f, 105.f + 30.f * static_cast<float>(i), Hazard));
@@ -5289,7 +5324,7 @@ namespace {
         for (bool on : {true, false}) {
             so.swift.on = on;
             SearchResult const none = searchPath(blocked, so);
-            check(!none.success && withinSwiftRules(none.inputs, SwiftRules(so.swift, 240.0, 30)), "swift : search keeps the limits");
+            check(!none.success && withinSwiftRules(none.inputs, SwiftRules(so.swift, 240.0, 30), 0, true), "swift : search keeps the limits");
         }
         return check.failures;
     }

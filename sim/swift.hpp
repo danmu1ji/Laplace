@@ -45,7 +45,9 @@ namespace ap::sim {
         int bucket = -1000000;
         std::array<uint8_t, kBuckets> counts{};
 
-        bool allows(int tick, int presses, bool swift, SwiftRules const& rules) const;
+        // freeRun: on a multi-activate orb, which fires again on every tick with a new press. Swifts may then follow each
+        // other without the burst budget, only maxPresses and maxCps count.
+        bool allows(int tick, int presses, bool swift, SwiftRules const& rules, bool freeRun = false) const;
         void note(int tick, int presses, bool swift, SwiftRules const& rules);
 
     private:
@@ -57,8 +59,9 @@ namespace ap::sim {
 
     // adds the inputs of one tick, `held` are the buttons before it (bits 0 and 1)
     void noteTick(PressMeters& meters, int tick, uint8_t held, uint8_t buttons, SwiftRules const& rules);
-    // true if every swift of the route is within the rules
-    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held = 0);
+    // True if every swift of the route is within the rules. `freeRuns`: do not check the burst budget, which depends on
+    // the orbs touched.
+    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held = 0, bool freeRuns = false);
     // true if `to` has the same swifts as `from` between two ticks, each with the same buttons before it
     bool sameSwifts(std::vector<uint8_t> const& from, std::vector<uint8_t> const& to, int first, int last);
 
@@ -91,6 +94,8 @@ namespace ap::sim {
         int presses = 0;
         bool heldToReleased = true;
     };
-    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount);
+    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, bool multiOrb);
+    // true if the player touches an orb that can fire several times
+    bool touchesMultiOrb(Game& g, Player const& p);
 
 }
