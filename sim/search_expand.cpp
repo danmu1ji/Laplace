@@ -95,6 +95,8 @@ namespace ap::sim {
         Span const nSpan = parent.span;
         uint8_t const parentOwner = parent.owner;
         float const prevX = parentGame->p1.x;
+        float const prevY = parentGame->p1.y;
+        float const prevY2 = parentGame->p2.y;
         uint16_t const prevTp1 = parentGame->p1.tpCount;
         uint16_t const prevTp2 = parentGame->p2.tpCount;
         unsigned const prevItemChanges = parentGame->itemChanges;
@@ -260,7 +262,7 @@ namespace ap::sim {
                     nLastRelease2, nDebt,          nPdebt,        nOut,            nBound,
                     nAway,         nFlyMiss,       parentMode,    nDebtX0,         nDebtX1,
                     nBackX,        nBackSig,       nBackSigP,     nBackN,          nBackTick0,
-                    nSpan,         parentOwner,    prevX,         prevTp1,         prevTp2,
+                    nSpan,         parentOwner,    prevX,         prevY,         prevY2,          prevTp1,         prevTp2,
                     prevItemChanges, persistWatch, prevPersist,   prevTraps,       itemV0,
                     paceV0,        monoV0,         countV0,        needMask,      prevObbFragile,  prevHaz,
                     prevSpeed,     openPortals,    prevRotAmb,    prevRings1,      prevRings2,
@@ -950,6 +952,10 @@ namespace ap::sim {
                 }
                 int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt);
                 if (bypassPen > 0) c.child->cost += bypassPen;
+            }
+            if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone) {
+                std::copy(std::begin(pn.parent.passes), std::end(pn.parent.passes), std::begin(c.child->passes));
+                c.child->cost += cues.intent.cost(*c.game, pn.prevX, pn.prevY, pn.prevY2, opt, c.child->passes);
             }
             if (!fineNow && c.game->hazGap < opt.tightGap && !(pn.prevHaz < opt.tightGap))
                 c.child->cost += opt.tightCost;

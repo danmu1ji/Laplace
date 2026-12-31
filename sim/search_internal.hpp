@@ -806,7 +806,49 @@ namespace ap::sim::search_impl {
         int idx;
     };
 
+    // where a player last went through a wall of spikes, while it may still come back
+    struct FencePass {
+        float x = -1e30f;
+        float y = 0;
+    };
+
+    // where the level means the player to go, see search_intent.cpp
+    struct IntentMap {
+        // gap between two free standing obstacles, one above the other, and the walls around them
+        struct Gate {
+            float x;
+            float lo;
+            float hi;
+            float roomLo;
+            float roomHi;
+        };
+        // portal of a two player level, `x` is its right end
+        struct LanePortal {
+            float x;
+            float yLo;
+            float yHi;
+            int id;
+            std::vector<int> members;
+        };
+        // line between two neighbours of a wall of spikes
+        struct Fence {
+            float x0;
+            float y0;
+            float x1;
+            float y1;
+        };
+        std::vector<Fence> fences;
+        using Pass = FencePass;
+        std::vector<Gate> gates;
+        std::vector<LanePortal> lanePortals;
+
+        void build(World const& w);
+        bool crossesFence(float x0, float y0, float x1, float y1) const;
+        int cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2]) const;
+    };
+
     struct Cues {
+        IntentMap intent;
         std::vector<Trap> traps;
         std::vector<World::PortalCluster> const* clusters = nullptr;
         std::vector<World::PortalCluster> extra;
@@ -1296,6 +1338,7 @@ namespace ap::sim::search_impl {
         float debtX1 = 0;
         int outTicks = 0;
         int boundTicks = 0;
+        FencePass passes[2];
         int away = -1;
         Span span;
         bool outJust = false;
@@ -2640,6 +2683,8 @@ namespace ap::sim::search_impl {
             Span const& nSpan;
             uint8_t const& parentOwner;
             float const& prevX;
+            float const& prevY;
+            float const& prevY2;
             uint16_t const& prevTp1;
             uint16_t const& prevTp2;
             unsigned int const& prevItemChanges;

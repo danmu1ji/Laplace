@@ -38,6 +38,7 @@ add_library(${PROJECT_NAME} SHARED
     sim/search_costs.cpp
     sim/search_debt.cpp
     sim/search_expand.cpp
+    sim/search_intent.cpp
     sim/search_layer.cpp
     sim/search_maps.cpp
     sim/search_restart.cpp

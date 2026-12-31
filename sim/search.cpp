@@ -245,7 +245,10 @@ namespace ap::sim {
             if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.humanClicks) &&
                 !start.world->platformer) {
                 cues.structure.build(*start.world);
-                if (opt.antiSecretWay) cues.structure.buildIntent(*start.world);
+                if (opt.antiSecretWay) {
+                    cues.structure.buildIntent(*start.world);
+                    cues.intent.build(*start.world);
+                }
             }
             if (!start.world->platformer) {
                 constexpr float kEndSlack = 900.f;
