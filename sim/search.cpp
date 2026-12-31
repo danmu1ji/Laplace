@@ -95,6 +95,10 @@ namespace ap::sim {
         tpsFineScale = (tps > 240.0) ? static_cast<float>(std::clamp(1.0 / tpsScale, 0.05, 1.0)) : 1.f;
         highTpsStride = (tps > 240.0) ? std::clamp(static_cast<int>(std::llround(tps / 240.0)), 1, 8) : 1;
         basePressGap = pressGapAt(opt, tps);
+        if (opt.swift.on && start.world && !start.world->platformer) {
+            swiftRules = swiftRulesOf(opt, tps);
+            swiftTable.fill(swiftRules.maxPresses);
+        }
         for (int i = 0; i < kNLadder; ++i) {
             scaledLadder[static_cast<size_t>(i)] = kLadder[i];
             scaledLadder[static_cast<size_t>(i)].back = scaleTicks(kLadder[i].back);
@@ -902,6 +906,14 @@ namespace ap::sim {
         return tps > 0.0 && std::isfinite(tps) ? tps : 240.0;
     }
 
+    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    SwiftRules search_impl::swiftRulesOf(SearchOptions const& opt, double tps) {
+        int cps = opt.maxCps;
+        if (cps <= 0)
+            cps = std::max(1, static_cast<int>(std::lround((opt.scalePressGap ? 240.0 : tps) / std::max(1, opt.minPressGap))));
+        return SwiftRules(opt.swift, tps, cps);
+    }
+
     int search_impl::pressGapAt(SearchOptions const& opt, double tps) {
         if (!opt.scalePressGap || tps == 240.0) return std::max(1, opt.minPressGap);
         return std::clamp(static_cast<int>(std::llround(opt.minPressGap * (tps / 240.0))), 1, 32);
@@ -961,7 +973,10 @@ namespace ap::sim {
             result.robustRecoveryUsed = rep.recoveryUsed;
             result.robustRecoveryCentered = rep.recoveryCentered;
             result.robustValidated = rep.validated;
-            if (rep.validated && rep.moved > 0 && !(cancel && cancel->load())) {
+            uint8_t const held = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
+            SwiftRules const rules = swiftRulesOf(opt, tps);
+            if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) &&
+                (!withinSwiftRules(result.inputs, rules, held, true) || withinSwiftRules(centered, rules, held, true))) {
                 result.inputs = std::move(centered);
                 changed();
             }

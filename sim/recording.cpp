@@ -89,6 +89,7 @@ namespace ap::sim {
                 rec.deathKillerId = v.intOr("killerId");
                 rec.deathX = static_cast<float>(v.numOr("x"));
                 rec.deathY = static_cast<float>(v.numOr("y"));
+                rec.deathSwift = v.strOr("sw");
                 rec.deathHeld = v.get("in") ? v.intOr("in") : (v.get("h") ? v.intOr("h") : -1);
                 continue;
             }
@@ -131,6 +132,7 @@ namespace ap::sim {
             row.p = v.intOr("p", 1);
             row.held = v.intOr("h") != 0;
             if (v.get("in")) row.input = v.intOr("in");
+            row.swift = v.strOr("sw");
             row.x = static_cast<float>(v.numOr("x"));
             row.y = static_cast<float>(v.numOr("y"));
             row.nx = static_cast<float>(v.numOr("nx"));

@@ -165,9 +165,9 @@ namespace ap::sim {
         }
 
         // Swifts worth trying, per player: they alternate and start opposite to the held state.
-        class SwiftTable {
+        class ArchiveSwifts {
         public:
-            explicit SwiftTable(SwiftLimits const& limits) : m_max(limits.on ? std::min(limits.maxPressesPerTick, kMaxPresses) : 0) {
+            explicit ArchiveSwifts(SwiftLimits const& limits) : m_max(limits.on ? std::min(limits.maxPressesPerTick, kMaxPresses) : 0) {
                 for (int player = 0; player < 2; ++player)
                     for (bool held : {false, true}) {
                         std::string seq;
@@ -294,7 +294,7 @@ namespace ap::sim {
         bool checkMenus = false;
         float endZoneX = std::numeric_limits<float>::infinity();
         LevelPresence presence;
-        SwiftTable swifts;
+        ArchiveSwifts swifts;
         std::vector<Worker> workers;
 
         mutable std::mutex mx;

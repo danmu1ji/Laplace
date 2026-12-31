@@ -20,6 +20,7 @@
 
 #include "triggers.hpp"
 #include "camera.hpp"
+#include "swift.hpp"
 
 namespace ap::sim {
 
@@ -316,18 +317,26 @@ namespace ap::sim {
                 uint8_t const baseAct = t < static_cast<int>(basePlan.size()) ? basePlan[static_cast<size_t>(t)] : 0;
                 uint8_t const baseBit = baseAct & bitMask;
                 uint8_t const otherBits = baseAct & otherMask;
+                // a swift stays as it is, on states that hold the same buttons before it
+                bool const swift = baseAct > 3;
+                uint8_t const baseHeld = t > 0 && t <= static_cast<int>(basePlan.size()) ? basePlan[static_cast<size_t>(t - 1)] & 3 : 0;
                 std::vector<BNode> nextBeam;
                 nextBeam.reserve(curBeam.size() * 2);
 
                 for (size_t i = 0; i < curBeam.size(); ++i) {
                     BNode& pn = curBeam[i];
                     bool const holding = segBit == 0 ? pn.g->p1Btn : pn.g->p2Btn;
+                    if (swift && holding != ((baseHeld & bitMask) != 0)) {
+                        spare.push_back(std::move(pn.g));
+                        continue;
+                    }
                     bool const canPress = holding || (t - pn.lastPress >= gapMin);
-                    int const nActs = canPress ? 2 : 1;
-                    for (int on = 0; on < nActs; ++on) {
-                        uint8_t const act = static_cast<uint8_t>(otherBits | (on ? bitMask : 0u));
+                    int const nActs = canPress && !swift ? 2 : 1;
+                    for (int k = 0; k < nActs; ++k) {
+                        bool const on = swift ? baseBit != 0 : k != 0;
+                        uint8_t const act = swift ? baseAct : static_cast<uint8_t>(otherBits | (on ? bitMask : 0u));
                         BNode ch;
-                        ch.g = on + 1 < nActs ? copyOf(*pn.g) : std::move(pn.g);
+                        ch.g = k + 1 < nActs ? copyOf(*pn.g) : std::move(pn.g);
                         stepTick(*ch.g, act);
                         if (ch.g->died) {
                             spare.push_back(std::move(ch.g));
@@ -372,7 +381,7 @@ namespace ap::sim {
                         int missObj = 0;
                         for (int idx : rf.activated)
                             if (!objActivated(*ch.g, idx)) ++missObj;
-                        bool const isPress = (on != 0) && !holding;
+                        bool const isPress = (on && !holding) || swift;
                         ch.lastPress = isPress ? t : pn.lastPress;
                         ch.extraPress = pn.extraPress + (isPress ? 1 : 0);
                         ch.parent = static_cast<int>(i);
@@ -788,6 +797,7 @@ namespace ap::sim {
                         if (a + shift <= curTick) continue;
                         fill(variant, a + shift, a, !on);
                     }
+                    if (!sameSwifts(plan, variant, curTick, c)) continue;
                     int portals = 0;
                     // the button held after the chunk must not change under what follows
                     if (rejoin && variant.back() != inputs.back()) continue;
@@ -993,6 +1003,8 @@ namespace ap::sim {
                 if (shiftedOut.b <= shiftedOut.a) return std::vector<uint8_t>{};
                 setSeg(variant, seg, false);
                 setSeg(variant, shiftedOut, true);
+                if (!sameSwifts(plan, variant, std::min(seg.a, shiftedOut.a), std::max(seg.b, shiftedOut.b)))
+                    return std::vector<uint8_t>{};
                 return variant;
             };
 

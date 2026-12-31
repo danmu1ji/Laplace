@@ -22,6 +22,8 @@ namespace ap {
             "center-clicks",
             "human-clicks",
             "anti-secret-way",
+            "swift-clicks",
+            "max-presses-per-tick",
             "tps-bypass",
             "tps-value",
             "max-cps",
@@ -66,6 +68,8 @@ namespace ap {
         centerClicks = mod->getSettingValue<bool>("center-clicks");
         humanClicks = mod->getSettingValue<bool>("human-clicks");
         antiSecretWay = mod->getSettingValue<bool>("anti-secret-way");
+        swiftClicks = mod->getSettingValue<bool>("swift-clicks");
+        maxPressesPerTick = std::clamp(getInt("max-presses-per-tick"), 1, 5);
 
         overlay = mod->getSettingValue<bool>("overlay");
         safeMode = mod->getSettingValue<bool>("safe-mode");
@@ -172,10 +176,10 @@ $on_mod(Loaded) {
         ap::Settings::get().reload();
         ap::Overlay::applySettings();
     };
-    for (auto key : {"overlay", "safe-mode", "auto-reset", "save-on-death", "fast-search", "center-clicks", "human-clicks", "anti-secret-way", "tps-bypass", "show-status"}) {
+    for (auto key : {"overlay", "safe-mode", "auto-reset", "save-on-death", "fast-search", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks", "tps-bypass", "show-status"}) {
         listenForSettingChanges<bool>(key, [onChange](bool) { onChange(); });
     }
-    for (auto key : {"max-cps", "search-beam", "search-time-limit"}) {
+    for (auto key : {"max-cps", "max-presses-per-tick", "search-beam", "search-time-limit"}) {
         listenForSettingChanges<int64_t>(key, [onChange](int64_t) { onChange(); });
     }
     listenForSettingChanges<double>("tps-value", [onChange](double) { onChange(); });

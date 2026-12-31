@@ -61,6 +61,8 @@ namespace ap {
         std::vector<int> m_hist;
         int m_histLast = -1;
         uint8_t m_inputBits = 0;
+        // presses and releases (h, r) of each player in this tick
+        std::string m_tickInputs[2];
         bool m_twoPlayer = false;
         bool m_histValid = false;
         // empties the input history

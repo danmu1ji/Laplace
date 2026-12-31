@@ -2,6 +2,7 @@
 
 #pragma once
 #include "search.hpp"
+#include "swift.hpp"
 #include "triggers.hpp"
 
 #include <algorithm>
@@ -1310,6 +1311,7 @@ namespace ap::sim::search_impl {
         int lastRelease2 = -1000000;
         bool ringSincePress = false;
         bool ringSincePress2 = false;
+        PressMeters meters;
         Key key{};
         uint64_t keyHash = 0;
         uint64_t mergeHash = 0;
@@ -2032,6 +2034,8 @@ namespace ap::sim::search_impl {
 
     constexpr int kNLadder = static_cast<int>(sizeof(kLadder) / sizeof(kLadder[0]));
     constexpr size_t kMaxItemTargets = 16;
+    // 4 plain inputs, and for each player 2 * kMaxPressesPerTick swifts with both plain inputs of the other
+    constexpr int kMaxActs = 4 + 2 * 2 * 2 * kMaxPressesPerTick;
 
     struct Tracker {
         bool on = false;
@@ -2049,9 +2053,10 @@ namespace ap::sim::search_impl {
             if (!file) return;
             std::vector<uint8_t> macro;
             int ch;
-            while ((ch = std::fgetc(file)) != EOF)
-                if (ch >= '0' && ch <= '3') macro.push_back(static_cast<uint8_t>(ch - '0'));
+            std::string text;
+            while ((ch = std::fgetc(file)) != EOF) text += static_cast<char>(ch);
             std::fclose(file);
+            macro = parseRoute(text);
             int const from = debugOptions().trackFrom >= 0 ? debugOptions().trackFrom : start.tick;
             int const to = debugOptions().trackTo >= 0 ? debugOptions().trackTo : start.tick + 3000;
             Game g = start;
@@ -2075,6 +2080,7 @@ namespace ap::sim::search_impl {
     enum class Flow { Next, Continue, Break, Return };
 
     double searchTps(Game const& start, SearchOptions const& opt);
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
     int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
     int countPresses(Game const& start, std::vector<uint8_t> const& inputs);
     void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
@@ -2197,6 +2203,21 @@ namespace ap::sim::search_impl {
         int gapNow;
         Rung const* ladder;
         int gapForRung(int rung);
+        // Swifts: only on widened rungs, once the search would have given up without them or made no progress for
+        // kSwiftStallTicks. Until then it is the same search as without them.
+        SwiftRules swiftRules;
+        SwiftTable swiftTable;
+        bool swiftStage = false;
+        bool swiftNow = false;
+        static constexpr long kSwiftStallTicks = 60'000'000;
+        int swiftRecordTick = -1;
+        long swiftRecordSim = 0;
+        void noteSwiftStall();
+        bool swiftsAtRung(int rung) const;
+        // at the end of the search: tries again with swifts, false if they are off or already in use
+        bool retryWithSwifts();
+        // adds the useful swifts of a state to its inputs
+        void addSwifts(Node const& parent, bool twoButtons, uint8_t (&acts)[kMaxActs], int& nActs);
         int ladderRoot;
         int capLiftedAt;
         int lastReducedTick;
@@ -2640,7 +2661,7 @@ namespace ap::sim::search_impl {
             RingList& prevRings2;
             bool const& nRing;
             bool const& nRing2;
-            uint8_t (&acts)[4];
+            uint8_t (&acts)[kMaxActs];
             int& nActs;
             bool const& segMode;
             int const& minSeg;

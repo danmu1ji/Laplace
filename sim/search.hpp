@@ -99,11 +99,12 @@ namespace ap::sim {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = false;
+        SwiftLimits swift;
+        int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
         bool twoPhaseDeath = true;
         // Offline only: the archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
         // spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
         bool archive = true;
-        SwiftLimits archiveSwift;
         size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
