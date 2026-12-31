@@ -150,6 +150,20 @@ namespace ap::sim {
             return n;
         }
 
+        // Is a player on an orb that fires again on every tick with a new press? One swift a tick is then worth as much as
+        // the first, so the token bucket does not count them.
+        bool onMultiOrb(Game const& g, int player) {
+            auto touches = [&](Player const& p) {
+                return std::any_of(p.touchingRings.begin(), p.touchingRings.end(),
+                                   [&](int uid) {
+                                       int const i = g.world->indexOfUid(uid);
+                                       return i >= 0 && g.world->objs[static_cast<size_t>(i)].multiActivate;
+                                   });
+            };
+            if (g.isDualMode && !g.twoPlayerMode) return touches(g.p1) || touches(g.p2);
+            return touches(player ? g.p2 : g.p1);
+        }
+
         // Swifts worth trying, per player: they alternate and start opposite to the held state.
         class SwiftTable {
         public:
@@ -170,7 +184,7 @@ namespace ap::sim {
 
             // calls add(buttons) for each swift of a player; bit is the player's button, other the button of the other one
             template <class F>
-            void offer(Game const& g, int player, bool held, bool both, bool clicksCount, uint8_t other, F&& add) const {
+            void offer(Game const& g, int player, bool held, bool both, bool clicksCount, bool multiOrb, uint8_t other, F&& add) const {
                 int targets = 0;
                 bool dash = false;
                 bool flap = false;
@@ -182,6 +196,7 @@ namespace ap::sim {
                 };
                 if (both || player == 0) look(g.p1);
                 if (both || player == 1) look(g.p2);
+                if (multiOrb) targets = std::max(targets, 2);
                 int const most = std::clamp(targets, 1, m_max);
                 uint8_t const bit = static_cast<uint8_t>(1u << player);
                 auto put = [&](int k) {
@@ -324,10 +339,11 @@ namespace ap::sim {
 
         bool stopping() const { return stop.load(std::memory_order_relaxed); }
 
-        void refill(State& n, uint8_t act) const {
+        // token bucket after a tick; `free`: the players whose swifts did not count
+        void refill(State& n, uint8_t act, std::array<bool, 2> free) const {
             SwiftSeq const* const s = swiftOf(act);
             for (size_t p = 0; p < 2; ++p) {
-                bool const used = s && !(p ? s->p2 : s->p1).empty();
+                bool const used = s && !free[p] && !(p ? s->p2 : s->p1).empty();
                 n.tokens[p] = std::max(0.f, std::min(static_cast<float>(opt.swift.burst), n.tokens[p] + tokensPerTick) - (used ? 1.f : 0.f));
             }
         }
@@ -447,6 +463,7 @@ namespace ap::sim {
             Flood& f = w.flood;
             Game const& g = p.g;
             bool const two = g.twoPlayerMode && g.isDualMode;
+            std::array<bool, 2> free{};
             uint8_t acts[64];
             int n = 0;
             for (int b = 0; b < (two ? 4 : 2); ++b) acts[n++] = static_cast<uint8_t>(b);
@@ -455,11 +472,14 @@ namespace ap::sim {
                 if (g.trig.on)
                     for (TouchAction const& a : g.trig.r().touches) clicksCount = clicksCount || (!a.stopped && !a.paused);
                 bool const modInputs = g.world && (g.world->modPlays || g.world->frameCadence > 1);
+                free = {onMultiOrb(g, 0), two && onMultiOrb(g, 1)};
                 auto add = [&](uint8_t b) { acts[n++] = b; };
                 bool const held1 = modInputs ? g.p1Btn : g.p1.holdingJump;
                 for (int other = 0; other < (two ? 2 : 1); ++other) {
-                    if (p.tokens[0] >= 1.f) swifts.offer(g, 0, held1, g.isDualMode && !two, clicksCount, static_cast<uint8_t>(other << 1), add);
-                    if (two && p.tokens[1] >= 1.f) swifts.offer(g, 1, g.p2Btn, false, clicksCount, static_cast<uint8_t>(other), add);
+                    if (free[0] || p.tokens[0] >= 1.f)
+                        swifts.offer(g, 0, held1, g.isDualMode && !two, clicksCount, free[0], static_cast<uint8_t>(other << 1), add);
+                    if (two && (free[1] || p.tokens[1] >= 1.f))
+                        swifts.offer(g, 1, g.p2Btn, false, clicksCount, free[1], static_cast<uint8_t>(other), add);
                 }
             }
             bool const look = (f.tick + 1) % kAwayStride == 0;
@@ -481,7 +501,7 @@ namespace ap::sim {
                 Cell const cell = cellOf(c.g);
                 int& known = f.seen[exactKey(c.g, cell)];
                 if (known++) continue;
-                refill(c, acts[a]);
+                refill(c, acts[a], free);
                 if (look) c.away = awayAfter(c.g, c.away);
                 if (c.away > awayMaxTicks) continue;
                 f.anyInside = f.anyInside || c.away < awayTicks;
@@ -656,9 +676,10 @@ namespace ap::sim {
         std::vector<uint8_t> acts;
         int tick = 0;
         for (uint8_t b : inputs) {
+            std::array<bool, 2> const free{onMultiOrb(n.g, 0), n.g.isDualMode && onMultiOrb(n.g, 1)};
             stepTick(n.g, b);
             if (n.g.died) break;
-            m.refill(n, b);
+            m.refill(n, b, free);
             if ((tick + 1) % kAwayStride == 0) n.away = m.awayAfter(n.g, n.away);
             acts.push_back(b);
             ++tick;

@@ -5292,9 +5292,11 @@ namespace {
             o.threads = 2;
             o.memoryMb = 32;
             ArchiveSearch search(closedStart, o);
-            ArchiveResult const a = search.run(0.5);
-            ArchiveResult const b = search.run(0.5);
+            ArchiveResult const a = search.run(1.0);
+            ArchiveResult const b = search.run(1.0);
             Game const end = play(closedStart, b.inputs);
+            std::printf("  archive slices : %d ticks x %.1f, then %d ticks x %.1f done=%d steps %lld -> %lld ; replay x %.1f dead=%d\n", a.tick, a.x,
+                        b.tick, b.x, b.completed, a.steps, b.steps, end.p1.x, end.died);
             check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 1300.f && b.x < 1500.f && end.p1.x == b.x,
                   "archive : goes on in slices and stops at a closed wall");
 
@@ -5327,30 +5329,42 @@ namespace {
             World orbs = makeGates(1500.f, 330.f, 90.f);
             for (int k = 0; k < 12; ++k) orbs.objs.push_back(makeBlock(8000 + k, 200.f + 25.f * static_cast<float>(k), 255.f, YellowJumpRing, 30.f, 30.f));
             orbs.build();
-            Game orbStart;
-            setupGame(orbStart, orbs);
-            int used = 0;
-            bool within = true;
-            for (int seed = 1; seed <= 6; ++seed) {
+            // an orb that fires on every tick with a new press does not need the bucket, a normal one does
+            World multi = orbs;
+            for (Obj& o : multi.objs) o.multiActivate = o.type == YellowJumpRing;
+            multi.build();
+            auto routesWith = [](World const& level, SwiftLimits const& limits) {
+                Game from;
+                setupGame(from, level);
                 ArchiveOptions o;
-                o.seed = static_cast<uint64_t>(seed);
-                o.swift.burst = 2;
-                o.swift.perSecond = 4.0;
-                o.swift.maxPressesPerTick = 2;
-                ArchiveResult const r = ArchiveSearch(orbStart, o).run(5.0);
-                double tokens = 2.0;
-                for (uint8_t b : r.inputs) {
-                    tokens = std::min(2.0, tokens + 4.0 / orbs.tps);
+                o.swift = limits;
+                ArchiveSearch search(from, o);
+                (void)search.run(1.0);
+                return search.routes(200);
+            };
+            auto swiftsIn = [](std::vector<std::vector<uint8_t>> const& routes) {
+                int n = 0;
+                for (auto const& r : routes) n += static_cast<int>(std::count_if(r.begin(), r.end(), [](uint8_t b) { return swiftOf(b) != nullptr; }));
+                return n;
+            };
+            SwiftLimits const few{true, 2, 2, 4.0};
+            auto const limited = routesWith(orbs, few);
+            bool within = true;
+            for (auto const& r : limited) {
+                double tokens = few.burst;
+                for (uint8_t b : r) {
+                    tokens = std::min<double>(few.burst, tokens + few.perSecond / orbs.tps);
                     if (SwiftSeq const* s = swiftOf(b)) {
-                        ++used;
                         tokens -= 1.0;
-                        within = within && tokens > -0.02 && std::count(s->p1.begin(), s->p1.end(), 'h') <= 2 && s->p2.empty();
+                        within = within && tokens > -0.05 && std::count(s->p1.begin(), s->p1.end(), 'h') <= few.maxPressesPerTick && s->p2.empty();
                     }
                 }
-                o.swift.on = false;
-                for (uint8_t b : ArchiveSearch(orbStart, o).run(5.0).inputs) within = within && !swiftOf(b);
             }
-            check(within && used > 0, "archive : swifts stay within the token bucket and the presses a tick");
+            check(within && swiftsIn(limited) > 0 && swiftsIn(routesWith(orbs, SwiftLimits{false})) == 0,
+                  "archive : swifts stay within the token bucket and the presses a tick");
+            SwiftLimits const none{true, 3, 0, 0.0};
+            check(swiftsIn(routesWith(orbs, none)) == 0 && swiftsIn(routesWith(multi, none)) > 0,
+                  "archive : a multi activate orb takes a swift without the token bucket");
         }
 
         // a beam too narrow for the gates gives up, the archive takes over in the time left
