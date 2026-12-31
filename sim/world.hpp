@@ -360,6 +360,7 @@ namespace ap::sim {
         uint8_t tpSnapGround : 1 = 0;
         uint8_t tpEase : 1 = 0;
         uint8_t tpInstantCam : 1 = 0;
+        uint8_t endWaits : 1 = 0;  // End trigger without the instant option: the level goes on for a second
         uint8_t allowCollide : 1 = 0;
         uint8_t stopSlide : 1 = 0;
         uint8_t forceRelative : 1 = 0;

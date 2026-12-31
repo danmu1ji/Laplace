@@ -1479,6 +1479,12 @@ namespace ap::sim {
                             if (!ok) return LineKind::Invalid;
                         } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
                         break;
+                    case kh("ew"):
+                        if (key == "ew") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.endWaits = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
                     case kh("tpic"):
                         if (key == "tpic") {
                             if (readBoolOrFallback(p, end, b, ok)) o.tpInstantCam = b;

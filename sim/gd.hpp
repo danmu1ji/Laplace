@@ -411,6 +411,7 @@ namespace ap::sim {
         int deadPlayer = 0;
         int attempts = 0;
         bool completed = false;
+        bool ending = false;  // the second after an End trigger, the player no longer moves
 
         // object by index
         GObj obj(int index) { return GObj{&world->objs[static_cast<size_t>(index)], this, index}; }
@@ -575,6 +576,7 @@ namespace ap::sim {
             deadPlayer = src.deadPlayer;
             attempts = src.attempts;
             completed = src.completed;
+            ending = src.ending;
         }
     };
 

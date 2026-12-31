@@ -1033,10 +1033,30 @@ namespace ap::sim {
     void stepTickImpl(Game& g, uint8_t buttonDown);
 
     // one tick; with APSIM_MEMOCHECK, also runs it without shared trigger results and reports any difference
+    // true if something still hits the player, who stands still, while the level ends (one second)
+    static bool diesWhileEnding(Game g, uint8_t buttons) {
+        g.completed = false;
+        g.p1.isLocked = true;
+        g.p2.isLocked = true;
+        double const tps = g.world->tps > 0.0 ? g.world->tps : 240.0;
+        int const ticks = static_cast<int>(tps * std::min(1.0, static_cast<double>(g.timeWarp))) + 1;
+        for (int t = 0; t < ticks && !g.died; ++t) stepTickImpl(g, buttons);
+        return g.died;
+    }
+
+    static void stepAndEnd(Game& g, uint8_t buttons) {
+        stepTickImpl(g, buttons);
+        if (!g.ending || !g.completed || g.died) return;
+        if (diesWhileEnding(g, static_cast<uint8_t>(buttons & 3))) {
+            g.completed = false;
+            g.died = true;
+        }
+    }
+
     void stepTick(Game& g, uint8_t buttonDown) {
         int const check = debugOptions().memoCheck;
         if (!check || !g.trig.on) {
-            stepTickImpl(g, buttonDown);
+            stepAndEnd(g, buttonDown);
             return;
         }
         Game ref = g;
@@ -1395,7 +1415,7 @@ namespace ap::sim {
             }
         }
         if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1)) cameraUpdate(g, betweenSteps ? dt * 2.f : dt);
-        if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? g.cameraZoom : 1.f))
+        if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? std::max(g.cameraZoom, 0.4f) : 1.f))
             g.completed = true;
         if (g.spikeOn && g.spikeVerified && std::fabs(g.p1.x - g.spikeX) > 200.f &&
             (!g.isDualMode || std::fabs(g.p2.x - g.spikeX) > 200.f))

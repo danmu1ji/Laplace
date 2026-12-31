@@ -267,6 +267,9 @@ namespace ap::sim {
     // triggers were missed or the flying exit tries already failed here
     auto SearchRun::skipDebtRungs() -> void {
         while (*debtRungOf < kNLadder && skipRung(*debtRungOf)) ++*debtRungOf;
+        // the portal of a lane is worth one wider try
+        laneDebt = std::any_of(liveNext.begin(), liveNext.end(), [&](Node* p) { return p->laneJust && p->debt == minDebt; });
+        if (laneDebt && *debtRungOf > 0) *debtRungOf = kNLadder;
         touchOnlyDebt = false;
         {
             auto isExtraAt = [&](float x) {
@@ -391,7 +394,7 @@ namespace ap::sim {
 
     // climbs one rung and restarts from its restart point with its beam
     auto SearchRun::restartAtDebtRung() -> void {
-        if (!restarted && *debtRungOf < kNLadder && learnSpeedAttract()) {
+        if (!restarted && *debtRungOf < kNLadder && !laneDebt && learnSpeedAttract()) {
             if (debugOptions().check)
                 std::fprintf(stderr, "[debt] tick %d (x~%.0f) : debt %d -> %d ; back %d ticks with the learned height, normal beam\n", tick, lastLiveX, prevMinDebt, minDebt, learnedBack);
             if (debtTickMark < 0) debtTickMark = simulated.load();

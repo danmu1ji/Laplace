@@ -2966,6 +2966,7 @@ namespace ap::sim::search_impl {
         bool skipRung(int k);
         bool liveTryAllowed(int from);
         static constexpr int kLiveRungLead = 480;
+        bool laneDebt = false;
         bool touchOnlyDebt;
         bool flyDebt;
         // the rung reached at this spot, counted apart for misses of plain portals
