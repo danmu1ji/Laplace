@@ -1381,6 +1381,22 @@ namespace ap::sim {
                     RecTail& rt = recTails[static_cast<size_t>(shift - lo)];
                     rt = findRecovery(cur, firstTouched, lockEnd, effTarget, plan, variant, seg.bit, initLp,
                                       opt.minPressGap, opt.recoveryBeam, refStates, refFrames, cancel);
+                    // finding back to the plan with more clicks than before is no gain: a click added is a click to hit
+                    if (rt.ok && rt.spliced) {
+                        std::vector<uint8_t> whole = variant;
+                        for (size_t k = 0; k < rt.inputs.size(); ++k) {
+                            int const t = rt.startTick + static_cast<int>(k);
+                            if (t >= 0 && t < planSize) whole[static_cast<size_t>(t)] = rt.inputs[k];
+                        }
+                        auto changes = [&](std::vector<uint8_t> const& p) {
+                            int n = 0;
+                            int const end = std::min(planSize, std::max(rt.endTick, rt.startTick + static_cast<int>(rt.inputs.size())) + 1);
+                            for (int t = std::max(1, firstTouched); t < end; ++t)
+                                n += ((p[static_cast<size_t>(t)] ^ p[static_cast<size_t>(t - 1)]) >> seg.bit) & 1;
+                            return n;
+                        };
+                        if (changes(whole) > changes(plan)) rt.ok = false;
+                    }
                     return rt.ok;
                 });
                 int const rWidth = rHi - rLo + 1;
