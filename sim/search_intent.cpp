@@ -10,6 +10,8 @@ namespace ap::sim {
         namespace {
             constexpr float kNone = 1e30f;
             constexpr float kAround = 45.f;   // widest way around a gate that counts as squeezing past it
+            constexpr float kWider = 1.75f;   // a way around this much wider than the gate may be the way itself
+            constexpr float kSlack = 4.f;     // a gate the player only just fits through is left alone
             constexpr float kOpen = 22.f;     // free space on both sides of a wall of spikes
             constexpr float kPullAhead = 450.f;
             constexpr float kPullStep = 10.f;
@@ -17,9 +19,10 @@ namespace ap::sim {
 
             struct Box {
                 float x0, y0, x1, y1;
+                bool round = false;  // saw
             };
 
-            Box boxOf(Obj const& o) { return {o.rect.x, o.rect.y, o.rect.x + o.rect.w, o.rect.y + o.rect.h}; }
+            Box boxOf(Obj const& o) { return {o.rect.x, o.rect.y, o.rect.x + o.rect.w, o.rect.y + o.rect.h, o.radius > 0.f}; }
 
             bool touch(Box const& a, Box const& b, float gap) {
                 return a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap;
@@ -45,7 +48,7 @@ namespace ap::sim {
             auto isThere = [&](float x, float y, float dy) {
                 auto it = std::lower_bound(hazards.begin(), hazards.end(), x - 52.f, [](Box const& b, float at) { return b.x0 < at; });
                 for (; it != hazards.end() && it->x0 <= x + 12.f; ++it)
-                    if (it->x1 - it->x0 <= 40.f && it->y1 - it->y0 <= 40.f && std::fabs((it->x0 + it->x1) * 0.5f - x) < 12.f &&
+                    if (!it->round && it->x1 - it->x0 <= 40.f && it->y1 - it->y0 <= 40.f && std::fabs((it->x0 + it->x1) * 0.5f - x) < 12.f &&
                         std::fabs((it->y0 + it->y1) * 0.5f - y) < dy)
                         return true;
                 return false;
@@ -74,10 +77,10 @@ namespace ap::sim {
             };
             for (size_t i = 0; i < hazards.size(); ++i) {
                 Box const& a = hazards[i];
-                if (a.x1 - a.x0 > 40.f || a.y1 - a.y0 > 40.f) continue;  // saws are no wall
+                if (a.round || a.x1 - a.x0 > 40.f || a.y1 - a.y0 > 40.f) continue;  // saws are no wall
                 for (size_t j = i + 1; j < hazards.size() && hazards[j].x0 <= a.x0 + 60.f; ++j) {
                     Box const& b = hazards[j];
-                    if (b.x1 - b.x0 > 40.f || b.y1 - b.y0 > 40.f) continue;
+                    if (b.round || b.x1 - b.x0 > 40.f || b.y1 - b.y0 > 40.f) continue;
                     float const dx = std::fabs((a.x0 + a.x1) - (b.x0 + b.x1)) * 0.5f;
                     float const dy = std::fabs((a.y0 + a.y1) - (b.y0 + b.y1)) * 0.5f;
                     if (dx > 31.f || dy > 31.f || dx + dy < 1.f) continue;
@@ -131,7 +134,7 @@ namespace ap::sim {
 
             // hazards that touch are one obstacle, and so is a wall of the same spikes one grid cell apart
             auto stacked = [](Box const& a, Box const& b) {
-                return std::fabs((a.x1 - a.x0) - (b.x1 - b.x0)) < 1.f && std::fabs((a.y1 - a.y0) - (b.y1 - b.y0)) < 1.f &&
+                return !a.round && !b.round && std::fabs((a.x1 - a.x0) - (b.x1 - b.x0)) < 1.f && std::fabs((a.y1 - a.y0) - (b.y1 - b.y0)) < 1.f &&
                        std::fabs(a.x0 - b.x0) < 31.f && std::fabs(a.y0 - b.y0) < 31.f;
             };
             std::vector<int> up(hazards.size());
@@ -145,7 +148,7 @@ namespace ap::sim {
                 auto const [it, fresh] = merged.try_emplace(rootOf(up, static_cast<int>(i)), hazards[i]);
                 if (fresh) continue;
                 Box& b = it->second;
-                b = {std::min(b.x0, hazards[i].x0), std::min(b.y0, hazards[i].y0), std::max(b.x1, hazards[i].x1), std::max(b.y1, hazards[i].y1)};
+                b = {std::min(b.x0, hazards[i].x0), std::min(b.y0, hazards[i].y0), std::max(b.x1, hazards[i].x1), std::max(b.y1, hazards[i].y1), b.round};
             }
 
             // free standing: not on a wall, not one of a long row of the same thing (the edge of the play area)
@@ -207,8 +210,9 @@ namespace ap::sim {
                         if (o.y0 >= b.y1) gate.roomHi = std::min(gate.roomHi, o.y0);
                     });
                     // a wide way around may well be the way
-                    if (a.y0 - gate.roomLo > kAround) gate.roomLo = a.y0;
-                    if (gate.roomHi - b.y1 > kAround) gate.roomHi = b.y1;
+                    float const around = std::min(kAround, kWider * (gate.hi - gate.lo));
+                    if (a.y0 - gate.roomLo > around) gate.roomLo = a.y0;
+                    if (gate.roomHi - b.y1 > around) gate.roomHi = b.y1;
                     if (!blocked) gates.push_back(gate);
                 }
             }
@@ -291,7 +295,7 @@ namespace ap::sim {
                     float const half = playerRect(q).h * 0.5f;
                     bool missed = false;
                     // another gate next to this one will do as well
-                    for (auto k = it; k != last; ++k) missed = missed || (k->hi - k->lo > 2.f * half && q.y > k->roomLo && q.y < k->roomHi && !(q.y > k->lo && q.y < k->hi));
+                    for (auto k = it; k != last; ++k) missed = missed || (k->hi - k->lo > 2.f * half + kSlack && q.y > k->roomLo && q.y < k->roomHi && !(q.y > k->lo && q.y < k->hi));
                     for (auto k = it; missed && k != gates.begin() && (k - 1)->x > prevX - 20.f; --k)
                         if (q.y > (k - 1)->lo && q.y < (k - 1)->hi) missed = false;
                     for (auto k = it; missed && k != gates.end() && k->x < p.x + 20.f; ++k)

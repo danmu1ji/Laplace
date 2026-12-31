@@ -133,7 +133,7 @@ namespace ap::ui {
                 nullptr, "Anti-secret-way",
                 "Makes the bot follow the level as the creator meant it:\n"
                 "- <cy>takes every speed and game mode portal</c>\n"
-                "- <cy>flies between two saws</c>, not between a saw and the ceiling\n"
+                "- <cy>flies between two saws</c>, not around them, unless there is clearly more room around\n"
                 "- <cy>never squeezes through a row of spikes</c>\n"
                 "- in two player parts, <cy>one player in each path</c> when there are two\n\n"
                 "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
