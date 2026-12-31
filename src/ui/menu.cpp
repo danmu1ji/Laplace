@@ -4,6 +4,7 @@
 
 #include "../actions.hpp"
 #include "../input_recorder.hpp"
+#include "../long_search.hpp"
 #include "../simplanner.hpp"
 #include "../overlay.hpp"
 #include "../settings.hpp"
@@ -126,6 +127,54 @@ namespace ap::ui {
         // macros folder in the save dir
         std::filesystem::path macrosDir() { return ap::saveDir() / "macros"; }
 
+        // what the Anti-secret-way checkbox does, shown by its (i) button
+        void showAntiSecretInfo() {
+            FLAlertLayer::create(
+                nullptr, "Anti-secret-way",
+                "Makes the bot follow the level as the creator meant it:\n"
+                "- <cy>takes every speed and game mode portal</c>\n"
+                "- <cy>flies between two saws</c>, not around them, unless there is clearly more room around\n"
+                "- <cy>never squeezes through a row of spikes</c>\n"
+                "- in two player parts, <cy>one player in each path</c> when there are two\n\n"
+                "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
+                "OK", nullptr, 360.f)->show();
+        }
+
+        // what the Swift clicks checkbox does, shown by its (i) button
+        void showSwiftInfo() {
+            FLAlertLayer::create(
+                nullptr, "Swift clicks",
+                "Lets the bot press and release <cy>several times inside one tick</c>.\n\n"
+                "Some levels can't be beaten without it. The bot only does it where it finds "
+                "<cy>no other way through</c>.\n\n"
+                "Off: at most one press or release per tick. Some levels then have no path.",
+                "OK", nullptr, 360.f)->show();
+        }
+
+        // what the Max presses per tick row does, shown by its (i) button
+        void showMaxPressesInfo() {
+            FLAlertLayer::create(
+                nullptr, "Max presses per tick",
+                "The most times the bot may press <cy>inside one tick</c> (1 to 5). "
+                "Only used when <cy>Swift clicks</c> is on.\n\n"
+                "Two or more only help where orbs overlap. "
+                "<co>Max clicks per second</c> still applies.",
+                "OK", nullptr, 360.f)->show();
+        }
+
+        // what the long search does, shown by its (i) button
+        void showLongSearchInfo() {
+            FLAlertLayer::create(
+                nullptr, "Long search",
+                "For levels the normal search can't finish.\n\n"
+                "The bot keeps looking for a way through, <cy>for hours if needed</c>, while you keep playing. "
+                "When it is stuck it goes further back and tries other ways.\n\n"
+                "Progress is <cg>saved</c>: stop it or close the game, then start it again on the same level to go on. "
+                "The finished route becomes the current macro.\n\n"
+                "It uses most of the processor, and <co>some levels may never be solved</c>.",
+                "OK", nullptr, 380.f)->show();
+        }
+
         class SettingsPopup : public Window {
             struct NumberRow {
                 char const* key;
@@ -139,9 +188,9 @@ namespace ap::ui {
             CCLabelBMFont* m_corner = nullptr;
             CCLabelBMFont* m_tpsNote = nullptr;
             static constexpr char const* kToggleKeys[] = {
-                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way",
+                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks",
             };
-            static constexpr int kToggleCount = 6;
+            static constexpr int kToggleCount = 7;
             std::vector<CCMenuItemToggler*> m_toggles;
 
             static std::string formatRowValue(NumberRow const& row) {
@@ -173,18 +222,19 @@ namespace ap::ui {
             }
 
         protected:
-            // compact layout within GD's 320pt logical height: 4 number rows, corner row, 2x3 toggle grid, note, reset
+            // compact layout within GD's 320pt logical height: 5 number rows, corner row, 2x4 toggle grid, note, reset
             bool initSettings() {
                 if (!initWindow(420.f, 300.f, "Settings")) return false;
                 m_rows = {
                         {"max-cps", 2.0, 60.0, 1.0, false},
+                        {"max-presses-per-tick", 1.0, 5.0, 1.0, false},
                         {"search-beam", 100.0, 2400.0, 50.0, false},
                         {"search-time-limit", 0.0, 3600.0, 10.0, false},
                         {"tps-value", 10.0, 10000.0, 60.0, true},
                 };
-                char const* names[] = {"Max clicks per second", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
+                char const* names[] = {"Max clicks per second", "Max presses per tick", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
                 for (size_t i = 0; i < m_rows.size(); ++i) {
-                    float const y = 98.f - 26.f * static_cast<float>(i);
+                    float const y = 102.f - 22.f * static_cast<float>(i);
                     auto* name = label(names[i], .34f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, y));
@@ -196,18 +246,20 @@ namespace ap::ui {
                     auto* input = TextInput::create(m_rows[i].isFloat ? 68.f : 60.f, "0", "bigFont.fnt");
                     input->setCommonFilter(m_rows[i].isFloat ? CommonFilter::UFloat : CommonFilter::Uint);
                     input->setMaxCharCount(m_rows[i].isFloat ? 8 : 4);
-                    input->setScale(.74f);
+                    input->setScale(.68f);
                     input->setString(formatRowValue(m_rows[i]));
                     input->setCallback([this, i](std::string const& text) { this->onTyped(i, text); });
                     m_mainLayer->addChildAtPosition(input, Anchor::Center, ccp(116.f, y));
                     m_rows[i].input = input;
+                    if (std::string_view(m_rows[i].key) == "max-presses-per-tick")
+                        addInfo(name, ccp(-192.f, y), menu_selector(SettingsPopup::onMaxPressesInfo));
 
                     auto* plus = CCMenuItemSpriteExtra::create(buttonSprite("+", "GJ_button_04.png", .56f), this, menu_selector(SettingsPopup::onStep));
                     plus->setTag(static_cast<int>(i) * 2 + 1);
                     m_buttonMenu->addChildAtPosition(plus, Anchor::Center, ccp(168.f, y));
                 }
 
-                float const cornerY = -8.f;
+                float const cornerY = -9.f;
                 auto* name = label("Bot info position", .34f);
                 name->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, cornerY));
@@ -224,15 +276,16 @@ namespace ap::ui {
                     "Auto reset (live)",
                     "Fastest search",
                     "TPS Bypass (Hz)",
-                    "Center clicks (off.)",
+                    "Center clicks",
                     "Human clicks",
                     "Anti-secret-way",
+                    "Swift clicks",
                 };
                 for (int i = 0; i < kToggleCount; ++i) {
                     int const col = i % 2;
                     int const row = i / 2;
                     float const baseX = col == 0 ? -192.f : 10.f;
-                    float const y = -38.f - 24.f * static_cast<float>(row);
+                    float const y = -32.f - 21.f * static_cast<float>(row);
                     auto* tName = label(toggleNames[i], .32f);
                     tName->setAnchorPoint({0.f, .5f});
                     tName->setScale(std::min(.32f, 152.f / std::max(1.f, tName->getContentSize().width)));
@@ -243,11 +296,16 @@ namespace ap::ui {
                     toggler->setTag(i);
                     m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, ccp(baseX + 170.f, y));
                     m_toggles.push_back(toggler);
+
+                    if (std::string_view(kToggleKeys[i]) == "anti-secret-way")
+                        addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onAntiSecretInfo));
+                    if (std::string_view(kToggleKeys[i]) == "swift-clicks")
+                        addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onSwiftInfo));
                 }
 
                 m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
                 m_tpsNote->setScale(.50f);
-                m_mainLayer->addChildAtPosition(m_tpsNote, Anchor::Center, ccp(0.f, -106.f));
+                m_mainLayer->addChildAtPosition(m_tpsNote, Anchor::Center, ccp(0.f, -109.f));
                 refreshTpsNote();
 
                 auto* reset = CCMenuItemSpriteExtra::create(buttonSprite("Reset to defaults", "GJ_button_06.png", .62f), this, menu_selector(SettingsPopup::onReset));
@@ -270,6 +328,18 @@ namespace ap::ui {
                 }
                 refreshTpsNote();
             }
+
+            // (i) button just right of a name placed at pos
+            void addInfo(CCLabelBMFont* name, CCPoint pos, SEL_MenuHandler onClick) {
+                auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+                icon->setScale(.45f);
+                auto* info = CCMenuItemSpriteExtra::create(icon, this, onClick);
+                m_buttonMenu->addChildAtPosition(info, Anchor::Center, pos + ccp(name->getScaledContentSize().width + 9.f, 0.f));
+            }
+
+            void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+            void onSwiftInfo(CCObject*) { showSwiftInfo(); }
+            void onMaxPressesInfo(CCObject*) { showMaxPressesInfo(); }
 
             // - or + button
             void onStep(CCObject* sender) {
@@ -645,6 +715,59 @@ namespace ap::ui {
             }
         };
 
+        // progress of the long search, with one button to start, resume or stop it
+        class LongSearchPopup : public Window {
+            SimpleTextArea* m_status = nullptr;
+            ButtonSprite* m_buttonText = nullptr;
+            bool m_shownRunning = false;
+
+        public:
+            // usual cocos create
+            static LongSearchPopup* create() {
+                auto* popup = new LongSearchPopup();
+                if (popup->initLongSearch()) {
+                    popup->autorelease();
+                    return popup;
+                }
+                delete popup;
+                return nullptr;
+            }
+
+        protected:
+            bool initLongSearch() {
+                if (!initWindow(340.f, 180.f, "Long search")) return false;
+                m_status = textArea("", .6f, 300.f);
+                m_mainLayer->addChildAtPosition(m_status, Anchor::Center, ccp(0.f, 10.f));
+                m_buttonText = ButtonSprite::create("Resume", 90, true, "goldFont.fnt", "GJ_button_01.png", 28.f, .7f);
+                auto* button = CCMenuItemSpriteExtra::create(m_buttonText, this, menu_selector(LongSearchPopup::onToggle));
+                m_buttonMenu->addChildAtPosition(button, Anchor::Bottom, ccp(0.f, 28.f));
+                showButton();
+                refresh(0.f);
+                this->schedule(schedule_selector(LongSearchPopup::refresh), .5f);
+                return true;
+            }
+
+            void showButton() {
+                m_shownRunning = LongSearch::get().running();
+                m_buttonText->setString(m_shownRunning ? "Stop" : LongSearch::hasSaved() ? "Resume" : "Start");
+            }
+
+            void refresh(float) {
+                m_status->setText(LongSearch::get().statusText());
+                if (m_shownRunning != LongSearch::get().running()) showButton();
+            }
+
+            void onToggle(CCObject*) {
+                auto& search = LongSearch::get();
+                std::string why;
+                bool const started = !search.running() && search.start(PlayLayer::get(), why);
+                if (!started && why.empty()) search.stop();
+                showButton();
+                refresh(0.f);
+                if (!why.empty()) m_status->setText(why);
+            }
+        };
+
         // opens a web page from the menu
         void openLink(char const* url) { geode::utils::web::openLinkInBrowser(url); }
 
@@ -713,6 +836,17 @@ namespace ap::ui {
                 return 15.f + name->getScaledContentSize().width;
             }
 
+            // (i) button just right of a checkbox's text or a button
+            void addInfo(CCPoint pos, cocos2d::SEL_MenuHandler action) {
+                auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+                icon->setScale(.45f);
+                auto* button = CCMenuItemSpriteExtra::create(icon, this, action);
+                m_buttonMenu->addChildAtPosition(button, Anchor::Center, pos);
+            }
+
+            void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+            void onLongSearchInfo(CCObject*) { showLongSearchInfo(); }
+
             // section title
             void addHeader(char const* text, CCPoint pos) {
                 auto* title = CCLabelBMFont::create(text, "goldFont.fnt");
@@ -751,13 +885,17 @@ namespace ap::ui {
                     line->setColor({255, 233, 194});
                     m_mainLayer->addChildAtPosition(line, Anchor::Center, left + ccp(-58.f, y));
                 }
-                addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 20.f));
-                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 0.f));
-                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -20.f));
-                addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay, left + ccp(-80.f, -40.f),
-                         &m_antiSecretToggle);
-                addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -60.f),
+                addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 22.f));
+                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 5.5f));
+                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -11.f));
+                float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay,
+                                                     left + ccp(-80.f, -27.5f), &m_antiSecretToggle);
+                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -27.5f), menu_selector(MenuPopup::onAntiSecretInfo));
+                addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -44.f),
                          &m_humanClicksToggle);
+                auto* longSearch = CCMenuItemSpriteExtra::create(buttonSprite("Long search", "GJ_button_01.png", .5f), this, menu_selector(MenuPopup::onLongSearch));
+                m_buttonMenu->addChildAtPosition(longSearch, Anchor::Center, left + ccp(0.f, -63.f));
+                addInfo(left + ccp(longSearch->getContentSize().width / 2.f + 11.f, -63.f), menu_selector(MenuPopup::onLongSearchInfo));
                 auto* keys = CCMenuItemSpriteExtra::create(wideButton("Keys", "GJ_button_04.png"), this, menu_selector(MenuPopup::onKeys));
                 m_buttonMenu->addChildAtPosition(keys, Anchor::Center, left + ccp(-47.f, -89.f));
                 auto* settings = CCMenuItemSpriteExtra::create(wideButton("Settings", "GJ_button_04.png"), this, menu_selector(MenuPopup::onSettings));
@@ -897,6 +1035,10 @@ namespace ap::ui {
                     return;
                 }
                 actions::exportMacro();
+            }
+
+            void onLongSearch(CCObject*) {
+                if (auto* popup = LongSearchPopup::create()) popup->show();
             }
 
             void onSettings(CCObject*) {

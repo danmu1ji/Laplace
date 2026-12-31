@@ -1,6 +1,8 @@
 // Core of the simulator: the Game state, object handles (GObj) and the declarations of the physics collision, trigger and step functions.
 
 #pragma once
+#include <string_view>
+#include <string>
 
 #include "containers.hpp"
 #include "debug.hpp"
@@ -247,6 +249,8 @@ namespace ap::sim {
         bool mirrorBack = false;
         float mirrorT = 0.f;
         float mirrorDir = 1.f;
+        float mirrorShare = 0.f;  // while the screen flips: how far the objects are drawn towards their mirrored place
+        float mirrorCamX = 0.f;   // and the camera they are mirrored in, both of the last tick
 
         // true in the second half of a mirror transition, when the game flips objects
         bool mirrorFlipPhase() const {
@@ -409,6 +413,7 @@ namespace ap::sim {
         int deadPlayer = 0;
         int attempts = 0;
         bool completed = false;
+        bool ending = false;  // the second after an End trigger, the player no longer moves
 
         // object by index
         GObj obj(int index) { return GObj{&world->objs[static_cast<size_t>(index)], this, index}; }
@@ -483,6 +488,8 @@ namespace ap::sim {
             mirrorBack = src.mirrorBack;
             mirrorT = src.mirrorT;
             mirrorDir = src.mirrorDir;
+            mirrorShare = src.mirrorShare;
+            mirrorCamX = src.mirrorCamX;
             camKey = src.camKey;
             tickGap = src.tickGap;
             obbGap = src.obbGap;
@@ -573,6 +580,7 @@ namespace ap::sim {
             deadPlayer = src.deadPlayer;
             attempts = src.attempts;
             completed = src.completed;
+            ending = src.ending;
         }
     };
 
@@ -927,6 +935,21 @@ namespace ap::sim {
     void destroyPlayer(Game& g, Player& p, GObj object);
     void handleButton(Game& g, bool down, int button, bool isPlayer1);
     void resetPlayer(Game& g);
+    // Buttons of one tick: bits 0 and 1 are player 1 and 2 held at its end, the other 6 name a swift: several inputs
+    // inside the tick, like "hrh" (h hold, r release, repeats count). Sequences live in a table shared by the process.
+    inline constexpr size_t kMaxSwiftEvents = 16;
+    struct SwiftSeq {
+        std::string p1;
+        std::string p2;
+    };
+    // button bits of a swift, 0 when there is none or the table (63 sequences) is full
+    uint8_t swiftCode(std::string_view p1, std::string_view p2);
+    // the swift named by the buttons of a tick, nullptr when there is none
+    SwiftSeq const* swiftOf(uint8_t buttons);
+    // Route text: one digit (0-3, held at the end) a tick, a swift written before it as {hrh} or {hrh,hr}.
+    std::vector<uint8_t> parseRoute(std::string_view text);
+    std::string routeText(std::vector<uint8_t> const& inputs);
+
     void stepTick(Game& g, uint8_t buttons);
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps);
     void stepPre(Game& g, float dt, bool betweenSteps);

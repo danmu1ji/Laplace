@@ -1,6 +1,7 @@
 // Beam search for a full input path through the level, offline and live (several threads). This file has the
 // entry point, the setup of a run and its main loop; the other search_*.cpp files have the level maps, the costs and the stages of one tick.
 
+#include "live_polish.hpp"
 #include "search_internal.hpp"
 #include "robust.hpp"
 #if defined(__linux__)
@@ -90,14 +91,15 @@ namespace ap::sim {
     auto SearchRun::beginRun() -> void {
         startTime = std::chrono::steady_clock::now();
         res.startTick = start.tick;
-        tps = (opt.tps == 240.0 && start.world && start.world->tps != 240.0) ? start.world->tps : opt.tps;
-        if (!(tps > 0.0) || !std::isfinite(tps)) tps = 240.0;
+        tps = searchTps(start, opt);
         tpsScale = (tps == 240.0) ? 1.0 : (tps / 240.0);
         tpsFineScale = (tps > 240.0) ? static_cast<float>(std::clamp(1.0 / tpsScale, 0.05, 1.0)) : 1.f;
         highTpsStride = (tps > 240.0) ? std::clamp(static_cast<int>(std::llround(tps / 240.0)), 1, 8) : 1;
-        basePressGap = std::max(1, opt.minPressGap);
-        if (opt.scalePressGap && tpsScale != 1.0)
-            basePressGap = std::clamp(scaleTicks(opt.minPressGap), 1, 32);
+        basePressGap = pressGapAt(opt, tps);
+        if (opt.swift.on && start.world && !start.world->platformer) {
+            swiftRules = swiftRulesOf(opt, tps);
+            swiftTable.fill(swiftRules.maxPresses);
+        }
         for (int i = 0; i < kNLadder; ++i) {
             scaledLadder[static_cast<size_t>(i)] = kLadder[i];
             scaledLadder[static_cast<size_t>(i)].back = scaleTicks(kLadder[i].back);
@@ -159,7 +161,7 @@ namespace ap::sim {
     // level maps that the costs read: portal clusters, objects to touch, structure, void and end zone
     auto SearchRun::buildCues() -> void {
         track.init(start);
-        tieSalt = 0;
+        tieSalt = opt.tieSalt;
         if (start.world) {
             cues.clusters = &start.world->portalClusters;
             cues.passX = start.world->clusterPassX;
@@ -243,7 +245,10 @@ namespace ap::sim {
             if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.humanClicks) &&
                 !start.world->platformer) {
                 cues.structure.build(*start.world);
-                if (opt.antiSecretWay) cues.structure.buildIntent(*start.world);
+                if (opt.antiSecretWay) {
+                    cues.structure.buildIntent(*start.world);
+                    cues.intent.build(*start.world);
+                }
             }
             if (!start.world->platformer) {
                 constexpr float kEndSlack = 900.f;
@@ -900,55 +905,86 @@ namespace ap::sim {
         recordTime = startTime;
     }
 
+    double search_impl::searchTps(Game const& start, SearchOptions const& opt) {
+        double const tps = (opt.tps == 240.0 && start.world && start.world->tps != 240.0) ? start.world->tps : opt.tps;
+        return tps > 0.0 && std::isfinite(tps) ? tps : 240.0;
+    }
+
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps) {
+        int cps = opt.maxCps;
+        if (cps <= 0)
+            cps = std::max(1, static_cast<int>(std::lround((opt.scalePressGap ? 240.0 : tps) / std::max(1, opt.minPressGap))));
+        return SwiftRules(opt.swift, tps, cps);
+    }
+
+    int search_impl::pressGapAt(SearchOptions const& opt, double tps) {
+        if (!opt.scalePressGap || tps == 240.0) return std::max(1, opt.minPressGap);
+        return std::clamp(static_cast<int>(std::llround(opt.minPressGap * (tps / 240.0))), 1, 32);
+    }
+
+    // removes the inputs a finished plan can do without and centers its clicks
+    void search_impl::polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
+                                   std::atomic<bool> const* cancel) {
+        if (opt.playedTicks || !result.success || result.inputs.empty()) return;
+        double const tps = searchTps(start, opt);
+        auto changed = [&] {
+            result.endTick = result.startTick + static_cast<int>(result.inputs.size());
+            result.presses = countPresses(result.inputs, heldButtons(start));
+        };
+        if (opt.preferFewInputs && !(start.world && start.world->platformer)) {
+            int removed = 0;
+            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel);
+            if (removed > 0) changed();
+            if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
+        }
+        if ((opt.centerClicks || opt.humanClicks) && !(cancel && cancel->load())) {
+            RobustOptions rOpt;
+            rOpt.apply = true;
+            rOpt.minPressGap = pressGapAt(opt, tps);
+            rOpt.recoverySafe = true;
+            rOpt.recoveryHorizon = 84;
+            rOpt.recoveryBeam = 20;
+            rOpt.tps = tps;
+            rOpt.threads = threads;
+            rOpt.threadInit = opt.threadInit;
+            RobustReport rep;
+            std::vector<uint8_t> centered = robustifyPlan(start, result.inputs, rOpt, &rep, cancel);
+            result.robustSegments = rep.segments;
+            result.robustMoved = rep.moved;
+            result.robustNarrow = rep.narrow;
+            result.robustMinWindow = rep.minWindow;
+            result.robustAvgWindow = rep.avgWindow;
+            result.robustRecoveryUsed = rep.recoveryUsed;
+            result.robustRecoveryCentered = rep.recoveryCentered;
+            result.robustValidated = rep.validated;
+            uint8_t const held = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
+            SwiftRules const rules = swiftRulesOf(opt, tps);
+            if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) &&
+                (!withinSwiftRules(result.inputs, rules, held, true) || withinSwiftRules(centered, rules, held, true))) {
+                result.inputs = std::move(centered);
+                changed();
+            }
+        }
+    }
+
+    // finds a path without polishing it; called again after a pause, it goes on
     auto SearchRun::run() -> SearchResult {
-        beginRun();
-        buildCues();
-        findItemGoals();
-        findBackPortals();
-        findDecisionZones();
-        initState();
-        startFromLevel();
+        if (paused) {
+            paused = false;
+            recordTime = std::chrono::steady_clock::now();
+        } else {
+            beginRun();
+            buildCues();
+            findItemGoals();
+            findBackPortals();
+            findDecisionZones();
+            initState();
+            startFromLevel();
+        }
         while (true) {
             if (checkCancelled() == Flow::Return) return std::move(finalResult);
             if (checkBudget() == Flow::Return) return std::move(finalResult);
-            if (checkCompleted() == Flow::Return) {
-                if ((opt.centerClicks || opt.humanClicks) && !opt.playedTicks && finalResult.success &&
-                    !finalResult.inputs.empty() && !(cancel && cancel->load())) {
-                    RobustOptions rOpt;
-                    rOpt.apply = true;
-                    rOpt.minPressGap = std::max(1, basePressGap);
-                    rOpt.recoverySafe = true;
-                    rOpt.recoveryHorizon = 84;
-                    rOpt.recoveryBeam = 20;
-                    rOpt.tps = tps;
-                    rOpt.threads = nThreads;
-                    rOpt.threadInit = opt.threadInit;
-                    pool.reset();
-                    RobustReport rep;
-                    std::vector<uint8_t> centered = robustifyPlan(start, finalResult.inputs, rOpt, &rep, cancel);
-                    finalResult.robustSegments = rep.segments;
-                    finalResult.robustMoved = rep.moved;
-                    finalResult.robustNarrow = rep.narrow;
-                    finalResult.robustMinWindow = rep.minWindow;
-                    finalResult.robustAvgWindow = rep.avgWindow;
-                    finalResult.robustRecoveryUsed = rep.recoveryUsed;
-                    finalResult.robustRecoveryCentered = rep.recoveryCentered;
-                    finalResult.robustValidated = rep.validated;
-                    if (rep.validated && rep.moved > 0 && !(cancel && cancel->load())) {
-                        finalResult.inputs = std::move(centered);
-                        finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
-                        int presses = 0;
-                        uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-                        for (uint8_t buttons : finalResult.inputs) {
-                            if ((buttons & 1) && !(prevButtons & 1)) ++presses;
-                            if ((buttons & 2) && !(prevButtons & 2)) ++presses;
-                            prevButtons = buttons;
-                        }
-                        finalResult.presses = presses;
-                    }
-                }
-                return std::move(finalResult);
-            }
+            if (checkCompleted() == Flow::Return) return std::move(finalResult);
             if (tryCorridorRollout() == Flow::Continue) continue;
             prepareLayer();
             expandLayer();
@@ -980,11 +1016,31 @@ namespace ap::sim {
             resetGameWithCarryOver(carryStart, opt.carryOver);
             SearchOptions cleanOpt = opt;
             cleanOpt.carryOver = CarryOverState{};
-            SearchRun run(carryStart, cleanOpt, cancel, progress);
-            return run.run();
+            return searchPath(carryStart, cleanOpt, cancel, progress);
         }
-        SearchRun run(start, opt, cancel, progress);
-        return run.run();
+        if (archiveAllowed(start, opt, cancel)) return searchWithArchive(start, opt, cancel, progress);
+        SearchResult result;
+        int threads = 1;
+        if (opt.playedTicks && opt.onPrefix && !(start.world && start.world->platformer)) {
+            double const tps = searchTps(start, opt);
+            LivePolish polish(start, opt, tps, pressGapAt(opt, tps), cancel);
+            SearchOptions live = opt;
+            live.onPrefix = [&](std::vector<uint8_t> const& route) { polish.publish(route); };
+            {
+                SearchRun run(start, live, cancel, progress);
+                result = run.run();
+            }
+            if (result.success) result.inputs = polish.finish(result.inputs);
+            result.presses = countPresses(result.inputs, heldButtons(start));
+            return result;
+        }
+        {
+            SearchRun run(start, opt, cancel, progress);
+            result = run.run();
+            threads = run.nThreads;
+        }
+        polishResult(start, opt, threads, result, cancel);
+        return result;
     }
 
     namespace {
@@ -1549,8 +1605,18 @@ namespace ap::sim {
 
         SearchOptions a1Opt = opt;
         if (opt.timeLimit > 0.0) a1Opt.timeLimit = std::max(1.0, opt.timeLimit * 0.65);
+        a1Opt.archive = false;
         SearchResult direct = searchPath(start, a1Opt, cancel, progress);
         if (direct.success || (cancel && cancel->load())) return direct;
+        // no setup death helps: the archive search goes on from the direct attempt in the time left
+        auto lastResort = [&]() -> SearchResult {
+            direct.stats.seconds = elapsedSec();
+            SearchOptions rest = opt;
+            if (opt.timeLimit > 0.0) rest.timeLimit = opt.timeLimit - elapsedSec();
+            if ((cancel && cancel->load()) || (opt.timeLimit > 0.0 && rest.timeLimit < 1.0) || !archiveAllowed(start, rest, cancel))
+                return direct;
+            return searchWithArchive(start, rest, cancel, progress, &direct);
+        };
 
         CarryOverState const initialCarry = captureCarryOver(start, false);
         std::vector<DeathSetupCandidate> candidates;
@@ -1629,8 +1695,7 @@ namespace ap::sim {
         if (candidates.size() > 4) candidates.resize(4);
         if (candidates.empty()) {
             direct.why += " (death-gimmick: no changed carry-over death found)";
-            direct.stats.seconds = elapsedSec();
-            return direct;
+            return lastResort();
         }
         long totalTicks = direct.stats.ticksSimulated;
         size_t bestP2Ticks = 0;
@@ -1654,6 +1719,7 @@ namespace ap::sim {
             SearchOptions p2Opt = opt;
             p2Opt.carryOver = verified;
             p2Opt.twoPhaseDeath = false;
+            p2Opt.archive = false;
             if (opt.timeLimit > 0.0) p2Opt.timeLimit = std::max(1.0, remNow / static_cast<double>(left));
             SearchResult p2 = searchPath(start, p2Opt, cancel, progress);
             totalTicks += p2.stats.ticksSimulated;
@@ -1669,10 +1735,9 @@ namespace ap::sim {
             }
         }
         direct.stats.ticksSimulated = totalTicks;
-        direct.stats.seconds = elapsedSec();
         direct.why += " (death-gimmick: tried " + std::to_string(tried) + " setup state(s), best Phase 2 tick " +
                       std::to_string(bestP2Ticks) + ")";
-        return direct;
+        return lastResort();
     }
 
 }

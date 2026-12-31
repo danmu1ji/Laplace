@@ -4,6 +4,7 @@
 #include "log.hpp"
 #include "offsets.hpp"
 #include "engine.hpp"
+#include "long_search.hpp"
 #include "macro.hpp"
 #include "overlay.hpp"
 #include "recorder.hpp"
@@ -159,7 +160,9 @@ namespace {
         } else if (planner.phase() == SimPlanner::Phase::OfflineDone || planner.phase() == SimPlanner::Phase::OfflineFailed) {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
         } else {
-            ap::Overlay::setStatus(ap::Recorder::get().statusText());
+            std::string text = ap::Recorder::get().statusText();
+            if (text.empty() && ap::LongSearch::get().running()) text = ap::LongSearch::get().shortStatus();
+            ap::Overlay::setStatus(text);
             ap::Overlay::clearPath();
         }
     }
@@ -182,6 +185,10 @@ namespace {
         if (!planner.hasWorld()) {
             Notification::create("Laplace: this level could not be loaded into the simulator", NotificationIcon::Error)->show();
             return;
+        }
+        if (ap::LongSearch::get().running()) {
+            ap::LongSearch::get().stop();
+            Notification::create("Laplace: long search stopped and saved", NotificationIcon::Info)->show();
         }
         bool started = live ? planner.startLive(pl) : planner.startOffline(pl);
         if (!started) Notification::create("Laplace: cannot start here", NotificationIcon::Error)->show();

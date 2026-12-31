@@ -12,6 +12,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -97,14 +98,19 @@ def ensure_steam(timeout=45.0):
 
 
 def seq_bits(g):
-    """Return (p1_bits, p2_bits) strings, one char per tick, matching verify_routes.seq semantics."""
+    """Return (p1_bits, p2_bits, swifts): one char per tick, and [tick, inputs] for the ticks with several inputs of a
+    player, in order ("1h1r": player 1 holds then releases)."""
     ev = defaultdict(list)
     for t in g.get("inputs", []):
         ev[int(t["frame"])].append(t)
     b = 0
     p1 = []
     p2 = []
+    sw = []
     for i in range(int(g["ticks"])):
+        here = [bool(t.get("2p")) for t in ev.get(i, [])]
+        if max(here.count(True), here.count(False)) > 1:
+            sw.append([i, "".join(("2" if t.get("2p") else "1") + ("h" if t.get("down") else "r") for t in ev[i])])
         for t in ev.get(i, []):
             bit = 2 if t.get("2p") else 1
             if t.get("down"):
@@ -113,7 +119,7 @@ def seq_bits(g):
                 b &= ~bit
         p1.append("1" if (b & 1) else "0")
         p2.append("1" if (b & 2) else "0")
-    return "".join(p1), "".join(p2)
+    return "".join(p1), "".join(p2), sw
 
 
 def load_route(path: Path):
@@ -126,24 +132,26 @@ def load_route(path: Path):
             lid = int(stem)
         tps = float(g.get("framerate", 240.0))
         ticks = int(g.get("ticks", 0))
-        p1, p2 = seq_bits(g)
+        p1, p2, sw = seq_bits(g)
         name = g.get("level", {}).get("name") or "level"
         has_setup = "setup" in g or Path(f"{path}.setup").exists()
         return dict(file=str(path), level_id=lid, name=name, tps=tps, ticks=ticks,
-                    p1=p1, p2=p2, has_setup=has_setup, two_player=False)
+                    p1=p1, p2=p2, sw=sw, has_setup=has_setup, two_player=False)
     # plain text route: one char per tick, TPS from <id>@<tps>.txt
-    stem = path.name.split(".")[0]
-    if "@" in stem:
-        lid_s, tps_s = stem.split("@", 1)
-        tps = float(tps_s)
-    else:
-        lid_s = stem
-        tps = 240.0
+    m = re.match(r"(\d+)(?:@(\d+(?:\.\d+)?))?(?=\.|$)", path.name)
+    lid_s, tps = m[1], float(m[2] or 240)
     lid = int(lid_s)
-    p1 = "".join("1" if (ord(c) - 48) & 1 else "0" for c in raw.strip())
-    p2 = "".join("1" if (ord(c) - 48) & 2 else "0" for c in raw.strip())
+    # one digit (0-3) a tick; a swift before it, {hrh} or {hrh,hr}, lists the inputs inside that tick
+    digits, sw = [], []
+    for body, d in re.findall(r"(?:\{([hr,]*)\})?([0-3])", raw):
+        if body:
+            a, _, c = body.partition(",")
+            sw.append([len(digits), "".join("1" + x for x in a) + "".join("2" + x for x in c)])
+        digits.append(int(d))
+    p1 = "".join("01"[d & 1] for d in digits)
+    p2 = "".join("01"[d >> 1] for d in digits)
     return dict(file=str(path), level_id=lid, name="level", tps=tps, ticks=len(p1),
-                p1=p1, p2=p2, has_setup=Path(f"{path}.setup").exists(), two_player=False)
+                p1=p1, p2=p2, sw=sw, has_setup=Path(f"{path}.setup").exists(), two_player=False)
 
 
 def collect_routes(args):
@@ -193,6 +201,7 @@ def main():
     ap.add_argument("--extra-ticks", type=int, default=0, help="allow this many extra idle ticks after the macro to reach the end wall")
     ap.add_argument("--log-from", type=int, default=-2)
     ap.add_argument("--log-to", type=int, default=-2)
+    ap.add_argument("--log-last", type=int, default=0, help="log the last N ticks of each route")
     args = ap.parse_args()
 
     if "steamapps" in GD_DIR.resolve().parts:
@@ -280,8 +289,9 @@ def main():
                     "tps": r["tps"],
                     "p1": r["p1"],
                     "p2": r["p2"],
-                    "log_from": args.log_from,
-                    "log_to": args.log_to,
+                    "sw": r.get("sw", []),
+                    "log_from": max(0, r["ticks"] - args.log_last) if args.log_last else args.log_from,
+                    "log_to": r["ticks"] if args.log_last else args.log_to,
                 })
             f.write(json.dumps({
                 "level_id": lid,

@@ -24,6 +24,7 @@ namespace ap {
         m_enabled = on;
         m_inputs.clear();
         m_held = 0;
+        m_eventTick = -1;
         m_fromStart = false;
         if (on) {
             Notification::create("Laplace: recording your inputs from the next attempt", NotificationIcon::Info)->show();
@@ -35,6 +36,7 @@ namespace ap {
         m_layer = pl;
         m_inputs.clear();
         m_held = 0;
+        m_eventTick = -1;
         m_fromStart = true;
     }
 
@@ -50,6 +52,7 @@ namespace ap {
         m_layer = pl;
         m_inputs.clear();
         m_held = 0;
+        m_eventTick = -1;
         m_fromStart = true;
     }
 
@@ -61,21 +64,27 @@ namespace ap {
         return !Engine::get().active() && !Editor::get().active();
     }
 
-    // the queue holds the presses and releases of this tick, the held state after them is the tick's input
+    // the queue holds the presses and releases of this tick, in order: together they are the tick's input
     void InputRecorder::onQueuedButtons(GJBaseGameLayer* layer, int step) {
         auto* pl = PlayLayer::get();
         if (!pl || layer != static_cast<GJBaseGameLayer*>(pl) || !recording(pl) || step < 0) return;
         bool const flip = pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode && GameManager::sharedState()->getGameVariable("0010");
+        if (step != m_eventTick) {
+            m_eventTick = step;
+            m_heldBefore = m_held;
+            m_tickEvents.clear();
+        }
         for (auto const& command : layer->m_queuedButtons) {
             if (command.m_button != PlayerButton::Jump) continue;
-            uint8_t const bit = (command.m_isPlayer2 != flip) ? 2 : 1;
-            m_held = command.m_isPush ? (m_held | bit) : (m_held & ~bit);
+            m_tickEvents.push_back({step, command.m_isPush, command.m_isPlayer2 != flip});
         }
-        if (m_inputs.size() < static_cast<size_t>(step)) m_inputs.resize(static_cast<size_t>(step), m_held);
+        uint8_t const buttons = sim::tickButtons(m_tickEvents.data(), m_tickEvents.size(), m_heldBefore);
+        if (m_inputs.size() < static_cast<size_t>(step)) m_inputs.resize(static_cast<size_t>(step), m_heldBefore);
         if (m_inputs.size() == static_cast<size_t>(step))
-            m_inputs.push_back(m_held);
+            m_inputs.push_back(buttons);
         else
-            m_inputs[static_cast<size_t>(step)] = m_held;
+            m_inputs[static_cast<size_t>(step)] = buttons;
+        m_held = buttons & 3;
     }
 
     // with "Save on death", the attempt is saved in macros/ and becomes the current macro (to edit it)

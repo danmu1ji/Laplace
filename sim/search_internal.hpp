@@ -2,6 +2,7 @@
 
 #pragma once
 #include "search.hpp"
+#include "swift.hpp"
 #include "triggers.hpp"
 
 #include <algorithm>
@@ -805,7 +806,50 @@ namespace ap::sim::search_impl {
         int idx;
     };
 
+    // where a player last went through a wall of spikes, while it may still come back
+    struct FencePass {
+        float x = -1e30f;
+        float y = 0;
+    };
+
+    // where the level means the player to go, see search_intent.cpp
+    struct IntentMap {
+        // gap between two free standing obstacles, one above the other, and the walls around them
+        struct Gate {
+            float x;
+            float lo;
+            float hi;
+            float roomLo;
+            float roomHi;
+        };
+        // portal of a two player level, `x` is its right end
+        struct LanePortal {
+            float x;
+            float yLo;
+            float yHi;
+            int id;
+            std::vector<int> members;
+        };
+        // line between two neighbours of a wall of spikes
+        struct Fence {
+            float x0;
+            float y0;
+            float x1;
+            float y1;
+        };
+        std::vector<Fence> fences;
+        using Pass = FencePass;
+        std::vector<Gate> gates;
+        std::vector<LanePortal> lanePortals;
+
+        void build(World const& w);
+        bool lanesAhead(float x) const;
+        bool crossesFence(float x0, float y0, float x1, float y1) const;
+        int cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2], float* missedLane = nullptr) const;
+    };
+
     struct Cues {
+        IntentMap intent;
         std::vector<Trap> traps;
         std::vector<World::PortalCluster> const* clusters = nullptr;
         std::vector<World::PortalCluster> extra;
@@ -1295,9 +1339,11 @@ namespace ap::sim::search_impl {
         float debtX1 = 0;
         int outTicks = 0;
         int boundTicks = 0;
+        FencePass passes[2];
         int away = -1;
         Span span;
         bool outJust = false;
+        bool laneJust = false;  // both players just missed the portal of a lane
         uint8_t flyMiss = 0;
         float backX = -1e30f;
         uint64_t backSig = 0;
@@ -1310,6 +1356,7 @@ namespace ap::sim::search_impl {
         int lastRelease2 = -1000000;
         bool ringSincePress = false;
         bool ringSincePress2 = false;
+        PressMeters meters;
         Key key{};
         uint64_t keyHash = 0;
         uint64_t mergeHash = 0;
@@ -2032,6 +2079,8 @@ namespace ap::sim::search_impl {
 
     constexpr int kNLadder = static_cast<int>(sizeof(kLadder) / sizeof(kLadder[0]));
     constexpr size_t kMaxItemTargets = 16;
+    // 4 plain inputs, and for each player 2 * kMaxPressesPerTick swifts with both plain inputs of the other
+    constexpr int kMaxActs = 4 + 2 * 2 * 2 * kMaxPressesPerTick;
 
     struct Tracker {
         bool on = false;
@@ -2049,9 +2098,10 @@ namespace ap::sim::search_impl {
             if (!file) return;
             std::vector<uint8_t> macro;
             int ch;
-            while ((ch = std::fgetc(file)) != EOF)
-                if (ch >= '0' && ch <= '3') macro.push_back(static_cast<uint8_t>(ch - '0'));
+            std::string text;
+            while ((ch = std::fgetc(file)) != EOF) text += static_cast<char>(ch);
             std::fclose(file);
+            macro = parseRoute(text);
             int const from = debugOptions().trackFrom >= 0 ? debugOptions().trackFrom : start.tick;
             int const to = debugOptions().trackTo >= 0 ? debugOptions().trackTo : start.tick + 3000;
             Game g = start;
@@ -2074,6 +2124,18 @@ namespace ap::sim::search_impl {
 
     enum class Flow { Next, Continue, Break, Return };
 
+    double searchTps(Game const& start, SearchOptions const& opt);
+    int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
+    inline uint8_t heldButtons(Game const& g) { return static_cast<uint8_t>((g.p1Btn ? 1 : 0) | (g.p2Btn ? 2 : 0)); }
+    void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
+                      std::atomic<bool> const* cancel);
+
+    // the beam search with the archive search as its way out of dead ends (search_archive.cpp); `failed` is a beam search
+    // of the same start that found no path, when there was one
+    bool archiveAllowed(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel);
+    SearchResult searchWithArchive(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel,
+                                   std::function<void(int, int)> const& progress, SearchResult const* failed = nullptr);
+
     // One run of searchPath. The search keeps a lot of state across ticks (beam width, kill zones, restart points...), so its locals are members here and each stage of a tick is a member function.
     struct SearchRun {
         SearchRun(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel,
@@ -2084,6 +2146,8 @@ namespace ap::sim::search_impl {
         std::atomic<bool> const* cancel;
         std::function<void(int, int)> const& progress;
         SearchResult finalResult;
+        double stuckSeconds = 0;  // above 0, run() comes back with `paused` after this long without a tick record
+        bool paused = false;      // run() goes on where it stopped
 
         std::chrono::steady_clock::time_point startTime;
         SearchResult res;
@@ -2183,6 +2247,21 @@ namespace ap::sim::search_impl {
         int gapNow;
         Rung const* ladder;
         int gapForRung(int rung);
+        // Swifts: only on widened rungs, once the search would have given up without them or made no progress for
+        // kSwiftStallTicks. Until then it is the same search as without them.
+        SwiftRules swiftRules;
+        SwiftTable swiftTable;
+        bool swiftStage = false;
+        bool swiftNow = false;
+        static constexpr long kSwiftStallTicks = 60'000'000;
+        int swiftRecordTick = -1;
+        long swiftRecordSim = 0;
+        void noteSwiftStall();
+        bool swiftsAtRung(int rung) const;
+        // at the end of the search: tries again with swifts, false if they are off or already in use
+        bool retryWithSwifts();
+        // adds the useful swifts of a state to its inputs
+        void addSwifts(Node const& parent, bool twoButtons, uint8_t (&acts)[kMaxActs], int& nActs);
         int ladderRoot;
         int capLiftedAt;
         int lastReducedTick;
@@ -2606,6 +2685,8 @@ namespace ap::sim::search_impl {
             Span const& nSpan;
             uint8_t const& parentOwner;
             float const& prevX;
+            float const& prevY;
+            float const& prevY2;
             uint16_t const& prevTp1;
             uint16_t const& prevTp2;
             unsigned int const& prevItemChanges;
@@ -2626,7 +2707,7 @@ namespace ap::sim::search_impl {
             RingList& prevRings2;
             bool const& nRing;
             bool const& nRing2;
-            uint8_t (&acts)[4];
+            uint8_t (&acts)[kMaxActs];
             int& nActs;
             bool const& segMode;
             int const& minSeg;
@@ -2885,6 +2966,7 @@ namespace ap::sim::search_impl {
         bool skipRung(int k);
         bool liveTryAllowed(int from);
         static constexpr int kLiveRungLead = 480;
+        bool laneDebt = false;
         bool touchOnlyDebt;
         bool flyDebt;
         // the rung reached at this spot, counted apart for misses of plain portals

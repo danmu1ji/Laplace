@@ -95,6 +95,8 @@ namespace ap::sim {
         Span const nSpan = parent.span;
         uint8_t const parentOwner = parent.owner;
         float const prevX = parentGame->p1.x;
+        float const prevY = parentGame->p1.y;
+        float const prevY2 = parentGame->p2.y;
         uint16_t const prevTp1 = parentGame->p1.tpCount;
         uint16_t const prevTp2 = parentGame->p2.tpCount;
         unsigned const prevItemChanges = parentGame->itemChanges;
@@ -132,7 +134,7 @@ namespace ap::sim {
         int const ringGapHere = (gapNow <= 1 || currentRung >= 3) ? 1 : ringGap;
         bool const canPress = holdingBefore || tick - nLastPress >= gapHere || (nRing && tick - nLastPress >= std::min(gapHere, ringGapHere));
 
-        uint8_t acts[4];
+        uint8_t acts[kMaxActs];
         int nActs = 0;
         bool const canPress2 = holding2Before || tick - nLastPress2 >= gapHere || (nRing2 && tick - nLastPress2 >= std::min(gapHere, ringGapHere));
         bool const segMode = parentGame->p1.isDart && !twoButtons;
@@ -140,6 +142,9 @@ namespace ap::sim {
         for (int buttons = 0; buttons < (twoButtons ? 4 : 2); ++buttons) {
             if ((buttons & 1) && !canPress) continue;
             if ((buttons & 2) && !canPress2) continue;
+            if (swiftRules.on && (((buttons & 1) && !holdingBefore && !parent.meters[0].allows(tick, 1, false, swiftRules)) ||
+                                  ((buttons & 2) && !holding2Before && !parent.meters[1].allows(tick, 1, false, swiftRules))))
+                continue;
             acts[nActs++] = static_cast<uint8_t>(buttons);
         }
         // High-TPS rung-0 action-stride: when tps > 240 on rung 0 and state has safe clearance,
@@ -226,6 +231,7 @@ namespace ap::sim {
                     }
             if (!listening) nActs = 1;
         }
+        if (swiftNow) addSwifts(parent, twoButtons, acts, nActs);
         unsigned relItemDelta = ~0u;
         uint32_t deadTakenP = 0;
         if (!deadPortals.empty())
@@ -256,7 +262,7 @@ namespace ap::sim {
                     nLastRelease2, nDebt,          nPdebt,        nOut,            nBound,
                     nAway,         nFlyMiss,       parentMode,    nDebtX0,         nDebtX1,
                     nBackX,        nBackSig,       nBackSigP,     nBackN,          nBackTick0,
-                    nSpan,         parentOwner,    prevX,         prevTp1,         prevTp2,
+                    nSpan,         parentOwner,    prevX,         prevY,         prevY2,          prevTp1,         prevTp2,
                     prevItemChanges, persistWatch, prevPersist,   prevTraps,       itemV0,
                     paceV0,        monoV0,         countV0,        needMask,      prevObbFragile,  prevHaz,
                     prevSpeed,     openPortals,    prevRotAmb,    prevRings1,      prevRings2,
@@ -275,6 +281,27 @@ namespace ap::sim {
         for (int ai = 0; ai < nActs; ++ai) {
             expandAction(wk, pn, ai);
         }
+    }
+
+    auto SearchRun::addSwifts(Node const& parent, bool twoButtons, uint8_t (&acts)[kMaxActs], int& nActs) -> void {
+        Game& game = *parent.g;
+        if (game.p1Btn != game.p1.holdingJump) return;
+        bool clicksCount = hasClickCountGoal || !monoGoals.empty();
+        if (!clicksCount && game.trig.on)
+            for (TouchAction const& a : game.trig.r().touches)
+                if (!a.stopped && !a.paused) {
+                    clicksCount = true;
+                    break;
+                }
+        int const ringGapHere = (gapNow <= 1 || currentRung >= 3) ? 1 : ringGap;
+        auto const ready = [&](int player, bool multiOrb) {
+            int const since = tick - (player == 0 ? parent.lastPress : parent.lastPress2);
+            bool const ring = player == 0 ? parent.ringSincePress : parent.ringSincePress2;
+            return multiOrb || since >= gapNow || (ring && since >= std::min(gapNow, ringGapHere));
+        };
+        offerSwifts(game, twoButtons, clicksCount, swiftTable, swiftRules, parent.meters, tick, ready, [&](uint8_t buttons) {
+            if (nActs < kMaxActs) acts[nActs++] = buttons;
+        });
     }
 
     // steps the child of input acts[ai] and scores it; a child that dies or is dropped is not kept
@@ -299,7 +326,7 @@ namespace ap::sim {
     auto SearchRun::stepChild(ExpandWorker& wk, ParentInfo& pn, int ai, ChildStep& c) -> void {
         c.act = pn.acts[ai];
         c.hold = (c.act & 1) != 0;
-        c.isPress = (c.hold && !pn.holdingBefore) || ((c.act & 2) && !pn.holding2Before);
+        c.isPress = (c.hold && !pn.holdingBefore) || ((c.act & 2) && !pn.holding2Before) || c.act > 3;
         if (ai == pn.nActs - 1)
             c.game = pn.parentGame;
         else {
@@ -926,6 +953,18 @@ namespace ap::sim {
                 int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt);
                 if (bypassPen > 0) c.child->cost += bypassPen;
             }
+            if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone) {
+                std::copy(std::begin(pn.parent.passes), std::end(pn.parent.passes), std::begin(c.child->passes));
+                float missedLane = 0.f;
+                c.child->cost += cues.intent.cost(*c.game, pn.prevX, pn.prevY, pn.prevY2, opt, c.child->passes, &missedLane);
+                // when every state missed it, the search tries again from before the lanes part
+                if (missedLane != 0.f && opt.portalDebt) {
+                    ++c.child->debt;
+                    c.child->debtX1 = c.child->debtX0;
+                    c.child->debtX0 = missedLane;
+                    c.child->laneJust = true;
+                }
+            }
             if (!fineNow && c.game->hazGap < opt.tightGap && !(pn.prevHaz < opt.tightGap))
                 c.child->cost += opt.tightCost;
             if (!fineNow && c.game->hazGap < opt.tightGap2 && !(pn.prevHaz < opt.tightGap2))
@@ -1035,13 +1074,21 @@ namespace ap::sim {
     // press times, key, class and lineage of the child, then merges it with an equal child of this worker
     auto SearchRun::finishChild(ExpandWorker& wk, ParentInfo& pn, int ai, ChildStep& c) -> void {
         bool const twoButtons = c.game->twoPlayerMode && c.game->isDualMode;
-        bool const press1 = c.hold && !pn.holdingBefore;
+        SwiftSeq const* const swift = swiftOf(c.act);
+        bool const swift1 = swift && !swift->p1.empty();
+        bool const swift2 = swift && !swift->p2.empty();
+        bool const press1 = (c.hold && !pn.holdingBefore) || swift1;
         bool const hold2 = (c.act & 2) != 0;
-        bool const press2 = twoButtons && hold2 && !pn.holding2Before;
+        bool const press2 = twoButtons && ((hold2 && !pn.holding2Before) || swift2);
         c.child->lastPress = press1 ? tick : pn.nLastPress;
-        c.child->lastRelease = (pn.holdingBefore && !c.hold) ? tick : pn.nLastRelease;
+        c.child->lastRelease = ((pn.holdingBefore && !c.hold) || swift1) ? tick : pn.nLastRelease;
         c.child->lastPress2 = press2 ? tick : pn.nLastPress2;
-        c.child->lastRelease2 = (twoButtons && pn.holding2Before && !hold2) ? tick : pn.nLastRelease2;
+        c.child->lastRelease2 = (twoButtons && ((pn.holding2Before && !hold2) || swift2)) ? tick : pn.nLastRelease2;
+        uint8_t const heldBefore = static_cast<uint8_t>((pn.holdingBefore ? 1 : 0) | (pn.holding2Before ? 2 : 0));
+        c.child->meters = pn.parent.meters;
+        if (swiftRules.on) noteTick(c.child->meters, tick, heldBefore, c.act, swiftRules);
+        // dearer than any plain way through, longer ones more so
+        if (swift) c.child->cost += std::max(1, opt.pressCost) * (3 + static_cast<int>(swift->p1.size() + swift->p2.size()) / 2);
 
         int const segCost = std::max(1, opt.pressCost / 2);
         if (pn.segMode && opt.preferFewInputs) {
@@ -1050,16 +1097,18 @@ namespace ap::sim {
             else if (pn.holdingBefore && !c.hold && tick - pn.nLastPress < pn.minSeg)
                 c.child->cost += segCost;
         } else if (opt.preferFewInputs && currentRung == 0) {
-            int const microTicks = scaleTicks(1);
+            // a press or release undone within 0.15 s is a late correction: paths without one are preferred
+            int const microTicks = scaleTicks(36);
+            int const microCost = opt.pressCost * 2;
             if (press1 && tick - pn.nLastRelease <= microTicks)
-                c.child->cost += segCost;
+                c.child->cost += microCost;
             else if (pn.holdingBefore && !c.hold && tick - pn.nLastPress <= microTicks)
-                c.child->cost += segCost;
+                c.child->cost += microCost;
             if (twoButtons) {
                 if (press2 && tick - pn.nLastRelease2 <= microTicks)
-                    c.child->cost += segCost;
+                    c.child->cost += microCost;
                 else if (pn.holding2Before && !hold2 && tick - pn.nLastPress2 <= microTicks)
-                    c.child->cost += segCost;
+                    c.child->cost += microCost;
             }
         }
         if (opt.humanClicks && opt.preferFewInputs && !hasClickCountGoal && monoGoals.empty() &&
@@ -1141,6 +1190,7 @@ namespace ap::sim {
     // expands every live state by its inputs on the workers
     auto SearchRun::expandLayer() -> void {
         nNodes = live.size();
+        swiftNow = swiftsAtRung(currentRung);
         expandStart = std::chrono::steady_clock::now();
         perThread = 6;
         if (nodeCostUs > 0.0) perThread = std::clamp(static_cast<int>(32.0 / nodeCostUs), 1, 8);

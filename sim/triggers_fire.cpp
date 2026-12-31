@@ -774,11 +774,12 @@ namespace ap::sim {
             g.trig.queuedTimeWarp = trigOfObj(g, o).timeWarpMod;
             break;
         case 3600:
-            if (!g.died && !g.completed) {
+            if (!g.died && !g.completed && !g.ending) {
                 if (trigOfObj(g, o).targetGroup > 0) {
                     spawnGroupLayer(g, trigOfObj(g, o).targetGroup, false, 0.0, o.uid, trigOfObj(g, o).controlID, activationKeys(idx));
                 }
                 g.completed = true;
+                g.ending = o.endWaits;
             }
             break;
         case 200:

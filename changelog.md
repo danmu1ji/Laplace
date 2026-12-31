@@ -1,3 +1,36 @@
+# v1.1.0-Laplace-Beta
+
+First public beta of Laplace, a fork of [APT](https://github.com/aliakigreque/APT) v1.1.0 by aliaky. Everything below is
+new or changed compared with APT v1.1.0. The older entries are APT's own.
+
+### New ways to route
+- **Any TPS**: built-in TPS bypass below, above and between the usual values (143.98, 360.5...). It steps aside if another mod already changed the game's TPS. APT's own setup is 240 TPS.
+- **Long search**: for levels the normal search can't finish. It works for hours in the background while you play, and saves its progress so it can go on later.
+- **Swift clicks**: several presses inside one tick, only where nothing else gets through. Up to 3 presses per tick by default, 5 at most.
+- **Death gimmicks**: levels that need a death first are solved in two phases, setup and run.
+
+### How the route looks
+- **Anti-secret-way** (on by default): takes every speed and game mode portal, flies between two obstacles instead of around them, does not squeeze through rows of spikes, and in two player parts sends each player down their own path. These are preferences: the bot relaxes them where it finds no other way.
+- **Fewer micro-clicks**: wave parts are flown again with the fewest and longest clicks, in live play too.
+- **Center clicks**: moves every click toward the middle of its safe window, in live play too.
+- **Human clicks**: smoother flying and a calmer click rhythm.
+- (i) buttons in the menu explain these options.
+
+### Simulator closer to the game
+- While a mirror portal flips the screen, a landing cube snaps to where the blocks are drawn.
+- When a wave dual ends, player 1 takes over the angle of player 2, which decides when a tilted portal is touched.
+- Saws stretched taller than wide are deadly at their sides.
+- End triggers without the instant option: something can still hit the player in the second after them.
+- Triggers that fire on death, items and timers kept between attempts, and more 2.2091 cases.
+
+### Speed
+- Level loading, collisions, triggers, state copies and threading reworked, and the Windows build is optimized with a recorded profile (PGO).
+
+### Known issues
+- Some routes still die in the real game: before the fixes above, 28 of 708 test routes did every time. 11 of those causes are fixed.
+- Anti-secret-way does not catch every secret way.
+- Hard two player levels can take longer than with Anti-secret-way off.
+
 # v1.1.0
 - Updated for Geometry Dash 2.2091 and Geode 6.1.0 (2.2081 is no longer supported).
 - Levels fixed : Orbit (kinda), harvester, Sawdust and more.

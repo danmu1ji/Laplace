@@ -1,6 +1,7 @@
 // Declaration of the path search and its options.
 
 #pragma once
+#include "archive.hpp"
 #include "gd.hpp"
 
 #include <array>
@@ -60,6 +61,7 @@ namespace ap::sim {
         float awayRy = 300.f;
         bool revisitKill = true;
         std::vector<std::array<float, 3>> priorPath;
+        std::vector<uint8_t> priorInputs;  // played before the start state, their presses count for the swift limits
         std::vector<int> mustTouch;
         bool pruneVoid = true;
         bool learnTouch = true;
@@ -95,10 +97,18 @@ namespace ap::sim {
         int slowMoCost = 0;
         bool floorReserve = false;
         double tps = 240.0;
+        uint64_t tieSalt = 0;  // other order among equal states, for another try at the same place
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = false;
+        SwiftLimits swift;
+        int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
         bool twoPhaseDeath = true;
+        // Offline only, and off by default: within 60 s it completes no more levels than the beam alone (the long search
+        // runs its own archive). The archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
+        // spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
+        bool archive = false;
+        size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
         std::function<void()> threadInit;
@@ -124,6 +134,9 @@ namespace ap::sim {
         long adaptNarrow = 0;
         int debtAccepted = 0;
         long debtTicks = 0;
+        int archiveRuns = 0;       // times the archive search worked, and prefixes it gave to the beam
+        int archiveHandOffs = 0;
+        double archiveSeconds = 0;
     };
 
     struct SearchResult {
@@ -174,6 +187,10 @@ namespace ap::sim {
         bool writesGated = false;
         int extraPersistChanges = 0;
     };
+
+    struct SwiftRules;
+    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
 
     bool menuViolation(Game const& g);
     bool menuGoalReached(Game const& g);

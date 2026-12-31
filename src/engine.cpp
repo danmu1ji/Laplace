@@ -2,7 +2,7 @@
 
 #include "engine.hpp"
 #include "offsets.hpp"
-#include "../sim/gd.hpp"
+#include "../sim/swift.hpp"
 #include "log.hpp"
 #include "settings.hpp"
 #include "tps_bypass.hpp"
@@ -13,6 +13,13 @@
 using namespace geode::prelude;
 
 namespace ap {
+
+    uint8_t queueInputs(GJBaseGameLayer* layer, uint8_t buttons, uint8_t held, bool flip) {
+        std::vector<sim::InputEvent> events;
+        sim::appendTickEvents(events, 0, held, buttons);
+        for (auto const& e : events) layer->queueButton(1, e.down, e.p2 != flip, 0.0);
+        return buttons & 3;
+    }
 
     // the single engine
     Engine& Engine::get() {

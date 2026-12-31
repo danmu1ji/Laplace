@@ -21,6 +21,13 @@
 
 namespace ap {
 
+    // makes the calling search thread run below the game's priority
+    void lowerThreadPriority();
+    // search threads that leave the game a free core
+    int backgroundSearchThreads();
+    // macro from one byte per tick
+    Macro macroFromInputs(std::vector<uint8_t> const& inputs, double tps, bool hasSeed, uint32_t seed);
+
     class SimPlanner {
     public:
         enum class Phase { Idle, OfflineSearch, OfflineDone, OfflineFailed, Live };
@@ -35,6 +42,11 @@ namespace ap {
         std::vector<uint8_t> liveInputs() const;
         void resumeFromEdit(std::vector<uint8_t> const& prefix, int firstChange, int played = -1);
         void setMacroFromInputs(std::vector<uint8_t> const& inputs);
+        void setMacro(Macro const& macro, int ticks);
+        // copy of the simulated level and its start state at the current TPS, nullptr without a level
+        std::shared_ptr<sim::World> copyStart(sim::Game& start) const;
+        // start of the open level, on the planner's own world: only while hasWorld() and no level change
+        sim::Game startGame() const { return freshGame(); }
         void stop();
 
         // current phase (idle, offline search, live...)
@@ -77,6 +89,7 @@ namespace ap {
         void offlineThread();
         void liveThread();
         sim::Game freshGame() const;
+        sim::Game freshGame(sim::World const& world) const;
         bool startMenuAttempt(sim::SearchOptions const& options, std::function<void(int, int)> const& progress);
         void diagnose();
         void setStatus(std::string text);

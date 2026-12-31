@@ -488,6 +488,9 @@ namespace ap::sim {
                     float const reach = std::fabs(radius) + 1.f;
                     minY = std::min(minY, circleY - reach);
                     maxY = std::max(maxY, circleY + reach);
+                    // a saw stretched taller than wide: its circle sticks out of the sides of its rect
+                    float const circleX = static_cast<float>(o.posX);
+                    if (circleX - reach < ho.x0 || circleX + reach > ho.x1) ho.flags |= HF_WideBand;
                 }
                 if (minY != ho.y0 || maxY != ho.y1) ho.flags |= HF_WideBand;
                 bool const dyn = useTimeline && static_cast<size_t>(idx) < timeline->dynOf.size() &&
@@ -1476,6 +1479,12 @@ namespace ap::sim {
                     case kh("tpease"):
                         if (key == "tpease") {
                             if (readBoolOrFallback(p, end, b, ok)) o.tpEase = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
+                    case kh("ew"):
+                        if (key == "ew") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.endWaits = b;
                             if (!ok) return LineKind::Invalid;
                         } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
                         break;

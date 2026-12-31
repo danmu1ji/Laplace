@@ -259,6 +259,13 @@ namespace ap::sim {
     }
 
     // nudges the cube on x when it jumps between blocks at a usual jump distance
+    // where an object is drawn: the game slides the objects over while a mirror portal flips the screen, and a cube snaps
+    // to that place
+    static float drawnX(Game const& g, float x) {
+        if (g.mirrorShare == 0.f || !g.world) return x;
+        return x + g.mirrorShare * (g.world->winW - 2.f * (x - g.mirrorCamX));
+    }
+
     void checkSnapJumpToObject(Game& g, Player& p, GObj object) {
         if (!object) return;
         GObj prev = p.objectSnappedTo ? g.objByUid(p.objectSnappedTo) : GObj{};
@@ -320,7 +327,7 @@ namespace ap::sim {
                     snap = true;
             }
             if (snap) {
-                double target = static_cast<double>(object.getPosition().x) + p.snapDistance;
+                double target = static_cast<double>(drawnX(g, object.getPosition().x)) + p.snapDistance;
                 double const playerX = static_cast<double>(p.x);
                 double const tolerance = static_cast<double>(matchTolerance);
                 if (tolerance < std::fabs(target - playerX)) {
@@ -330,7 +337,7 @@ namespace ap::sim {
             }
         }
         p.objectSnappedTo = object.uid();
-        p.snapDistance = static_cast<double>(p.x - object.getPosition().x);
+        p.snapDistance = static_cast<double>(p.x - drawnX(g, object.getPosition().x));
     }
 
     // box of an object turned by rotateGameplayObject

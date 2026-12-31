@@ -167,8 +167,8 @@
 			"default": false
 		},
 		"center-clicks": {
-			"name": "Center clicks (offline)",
-			"description": "Runs recovery-safe robustifyPlan after offline solves to center clicks away from tight frame edges.",
+			"name": "Center clicks",
+			"description": "Moves each press and release toward the middle of its safe timing window, so the timing is more forgiving.",
 			"type": "bool",
 			"default": false
 		},
@@ -180,9 +180,29 @@
 		},
 		"anti-secret-way": {
 			"name": "Anti-secret-way",
-			"description": "Keeps the bot inside the intended playable corridor and through aligned portals/orbs/pads (relaxes automatically on deep backoff if the intended route is blocked).",
+			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. Relaxed where the bot finds no other way through.",
 			"type": "bool",
 			"default": true
+		},
+		"swift-clicks": {
+			"name": "Swift clicks",
+			"description": "Lets the bot click several times inside one tick, but only where it finds no other way through. Off: at most one press or release per tick.",
+			"type": "bool",
+			"default": true
+		},
+		"max-presses-per-tick": {
+			"name": "Max presses per tick",
+			"description": "With Swift clicks on: the most presses the bot may make inside one tick. Max clicks per second still applies.",
+			"type": "int",
+			"default": 3,
+			"min": 1,
+			"max": 5,
+			"enable-if": "swift-clicks",
+			"enable-if-description": "Enable Swift clicks to change this.",
+			"control": {
+				"slider": true,
+				"slider-step": 1
+			}
 		},
 		"display-title": {
 			"type": "title",

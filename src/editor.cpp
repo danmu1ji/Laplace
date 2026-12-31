@@ -25,37 +25,11 @@ namespace ap {
         int editStateGap() { return scaledTicks(Settings::get().effectiveTps(), 1.0 / 8.0); }
         int maxTicksPerFrame() { return scaledTicks(Settings::get().effectiveTps(), 1.0, 60); }
 
-        // per tick inputs of a macro, as long as its last toggle
-        std::vector<uint8_t> inputsOf(Macro const& macro) {
-            std::vector<uint8_t> inputs;
-            uint8_t buttons = 0;
-            for (auto const& toggle : macro.toggles) {
-                if (toggle.step < 0) continue;
-                if (inputs.size() < static_cast<size_t>(toggle.step))
-                    inputs.resize(static_cast<size_t>(toggle.step), buttons);
-                uint8_t const bit = toggle.p2 ? 2 : 1;
-                buttons = toggle.down ? (buttons | bit) : (buttons & ~bit);
-                if (inputs.size() == static_cast<size_t>(toggle.step))
-                    inputs.push_back(buttons);
-                else
-                    inputs[static_cast<size_t>(toggle.step)] = buttons;
-            }
-            return inputs;
-        }
-
-        // macro toggles of per tick inputs
+        // macro of per tick inputs
         Macro macroOf(std::vector<uint8_t> const& inputs) {
             Macro macro;
             macro.tps = Settings::get().effectiveTps();
-            uint8_t previous = 0;
-            for (size_t i = 0; i < inputs.size(); ++i) {
-                uint8_t const buttons = inputs[i] & 3;
-                if ((buttons ^ previous) & 1)
-                    macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 1) != 0, false});
-                if ((buttons ^ previous) & 2)
-                    macro.toggles.push_back(Toggle{static_cast<int>(i), (buttons & 2) != 0, true});
-                previous = buttons;
-            }
+            macro.toggles = togglesOf(inputs);
             return macro;
         }
 
@@ -154,7 +128,7 @@ namespace ap {
     // input of a tick, past the end the buttons stay as they were
     uint8_t Editor::inputAt(int tick) const {
         if (tick >= 0 && static_cast<size_t>(tick) < m_inputs.size()) return m_inputs[static_cast<size_t>(tick)];
-        return m_inputs.empty() ? 0 : m_inputs.back();
+        return m_inputs.empty() ? 0 : m_inputs.back() & 3;
     }
 
     // stops the level where the bot is and takes its inputs
@@ -167,7 +141,7 @@ namespace ap {
             m_inputs = planner.liveInputs();
         } else if (engine.playing()) {
             m_source = Source::Playback;
-            m_inputs = inputsOf(engine.playbackMacro());
+            m_inputs = engine.playbackMacro().inputs();
         } else {
             notify(fmt::format("start the bot ({}) or play a macro first, then press {} to edit its path", keyName(Action::Live), keyName(Action::Edit)), NotificationIcon::Warning);
             return;
@@ -206,7 +180,7 @@ namespace ap {
             return;
         }
         std::vector<uint8_t> prefix(m_inputs.begin(), m_inputs.begin() + std::min<long>(m_cursor, static_cast<long>(m_inputs.size())));
-        prefix.resize(static_cast<size_t>(m_cursor), inputAt(m_cursor - 1));
+        prefix.resize(static_cast<size_t>(m_cursor), inputAt(m_cursor - 1) & 3);
 
         auto& engine = Engine::get();
         engine.endEdit();
@@ -247,8 +221,10 @@ namespace ap {
         if (engine.stepCounter() != m_cursor) m_cursor = engine.stepCounter();
         uint8_t const before = inputAt(m_cursor);
         bool const twoPlayer = m_layer && m_layer->m_levelSettings && m_layer->m_levelSettings->m_twoPlayerMode;
-        uint8_t const now =
+        uint8_t now =
                 twoPlayer ? static_cast<uint8_t>(held() & 3) : static_cast<uint8_t>((before & 2) | (held() & 1));
+        // several clicks inside this tick stay unless the button held here changes
+        if (now == (before & 3)) now = before;
         if (m_inputs.size() <= static_cast<size_t>(m_cursor))
             m_inputs.resize(static_cast<size_t>(m_cursor) + 1, inputAt(m_cursor));
         m_inputs[static_cast<size_t>(m_cursor)] = now;
@@ -336,11 +312,7 @@ namespace ap {
     void Editor::injectInput(GJBaseGameLayer* layer, int step) {
         if (!m_active || !m_layer || layer != static_cast<GJBaseGameLayer*>(m_layer)) return;
         layer->m_queuedButtons.clear();
-        uint8_t const desired = inputAt(step) & 3;
-        bool const flip = playersSwapped(m_layer);
-        if ((desired ^ m_lastSent) & 1) layer->queueButton(1, (desired & 1) != 0, flip, 0.0);
-        if ((desired ^ m_lastSent) & 2) layer->queueButton(1, (desired & 2) != 0, !flip, 0.0);
-        m_lastSent = desired;
+        m_lastSent = queueInputs(layer, inputAt(step), m_lastSent, playersSwapped(m_layer));
     }
 
     // jump presses the game queued (whatever the jump is bound to), read and emptied every frame
@@ -475,7 +447,7 @@ namespace ap {
                    (right - left) * static_cast<float>(tick - (m_cursor - span)) / static_cast<float>(2 * span);
         };
         for (int tick = std::max(0, m_cursor - span); tick < m_cursor + span; ++tick) {
-            if (!(inputAt(tick) & 1)) continue;
+            if (!(inputAt(tick) & 1) && inputAt(tick) <= 3) continue;
             bool const edited = m_firstEdit >= 0 && tick >= m_firstEdit && tick < m_cursor;
             float const px = xOf(tick);
             m_timeline->drawSegment({px, y - 5.f}, {px, y + 5.f}, .6f, edited ? ccc4f(1.f, .68f, .2f, 1.f) : ccc4f(1.f, .85f, .3f, .8f));

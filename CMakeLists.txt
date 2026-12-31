@@ -10,6 +10,7 @@ add_library(${PROJECT_NAME} SHARED
     src/settings.cpp
     src/tps_bypass.cpp
     src/log.cpp
+    src/long_search.cpp
     src/player_state.cpp
     src/macro.cpp
     src/engine.cpp
@@ -17,21 +18,27 @@ add_library(${PROJECT_NAME} SHARED
     src/input_recorder.cpp
     src/simplanner.cpp
     src/world_export.cpp
+    sim/archive.cpp
+    sim/campaign.cpp
     sim/collision.cpp
     sim/collision2.cpp
     sim/physics.cpp
     sim/step.cpp
+    sim/swift.cpp
     sim/rotation.cpp
     sim/slopes.cpp
     sim/world.cpp
     sim/recording.cpp
+    sim/live_polish.cpp
     sim/robust.cpp
     sim/search.cpp
+    sim/search_archive.cpp
     sim/search_backoff.cpp
     sim/search_causes.cpp
     sim/search_costs.cpp
     sim/search_debt.cpp
     sim/search_expand.cpp
+    sim/search_intent.cpp
     sim/search_layer.cpp
     sim/search_maps.cpp
     sim/search_restart.cpp

@@ -8,7 +8,8 @@ namespace ap::sim {
     // stops when the caller cancels; in live mode, also takes back the unplayed path when the player loses an attempt
     auto SearchRun::checkCancelled() -> Flow {
         if (cancel && cancel->load()) {
-            finalResult = finish(bestOf(false), false, "cancelled");
+            if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
+            finalResult = finish(-1, false, "cancelled");
             return Flow::Return;
         }
         if (opt.waitFor) {
@@ -32,12 +33,17 @@ namespace ap::sim {
 
     // stops when no tick record was beaten for stallSeconds, or when the tick or time budget is used up
     auto SearchRun::checkBudget() -> Flow {
-        if (opt.stallSeconds > 0 && (tick & 63) == 0) {
+        if ((opt.stallSeconds > 0 || stuckSeconds > 0) && (tick & 63) == 0) {
             auto const now = std::chrono::steady_clock::now();
             if (tick > recordTick) {
                 recordTick = tick;
                 recordTime = now;
-            } else if (std::chrono::duration<double>(now - recordTime).count() > opt.stallSeconds) {
+            } else if (stuckSeconds > 0 && std::chrono::duration<double>(now - recordTime).count() > stuckSeconds) {
+                if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
+                finalResult = finish(-1, false, "stuck (record tick " + std::to_string(recordTick) + ")");
+                paused = true;
+                return Flow::Return;
+            } else if (opt.stallSeconds > 0 && std::chrono::duration<double>(now - recordTime).count() > opt.stallSeconds) {
                 if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
                 {
                     finalResult = finish(-1, false, "no progress for " + std::to_string(static_cast<int>(opt.stallSeconds)) + " s (record tick " + std::to_string(recordTick) + ")");
@@ -49,7 +55,7 @@ namespace ap::sim {
             if (tick > exhaustedRecord) {
                 exhaustedRecord = tick;
                 exhaustedFrom = simulated.load();
-            } else if (simulated.load() - exhaustedFrom > kExhaustedStallTicks) {
+            } else if (simulated.load() - exhaustedFrom > kExhaustedStallTicks && !retryWithSwifts()) {
                 if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
                 finalResult = finish(-1, false, "no path found (tick " + std::to_string(exhaustedRecord) + ", exhausted)");
                 return Flow::Return;
@@ -833,6 +839,34 @@ namespace ap::sim {
                     }
                 }
 
+                // two players with lanes ahead: the best state of each way they can share them, or the one where they
+                // part is gone long before the portal that asks for it
+                if (opt.antiSecretWay && maxKeep >= 16 && liveNext[0]->g->twoPlayerMode && liveNext[0]->g->isDualMode &&
+                    cues.intent.lanesAhead(liveNext[0]->g->p1.x)) {
+                    auto pairOf = [](Node const* node) -> uint64_t {
+                        Player const& a = node->g->p1;
+                        Player const& b = node->g->p2;
+                        auto band = [](Player const& p) {
+                            return (static_cast<uint64_t>(std::clamp(static_cast<int>(std::floor(p.y / 40.f)) + 512, 0, 0xffff)) << 1) |
+                                   (p.isUpsideDown ? 1u : 0u);
+                        };
+                        return (band(a) << 20) | band(b);
+                    };
+                    size_t const most = std::min(static_cast<size_t>(maxKeep), pickedList.size() + static_cast<size_t>(maxKeep / 4));
+                    coarseCount.clear();
+                    for (size_t i = 0; i < nNodes; ++i)
+                        if (pickMark[i]) ++coarseCount[pairOf(liveNext[i])];
+                    for (int const each : {1, 3}) {
+                        for (size_t i = 0; i < nNodes && pickedList.size() < most; ++i) {
+                            if (pickMark[i]) continue;
+                            int& uses = coarseCount[pairOf(liveNext[i])];
+                            if (uses >= each) continue;
+                            ++uses;
+                            pick(i);
+                        }
+                    }
+                }
+
                 if (opt.floorReserve && maxKeep >= 32 && static_cast<int>(pickedList.size()) < maxKeep) {
                     auto coarseOf = [](Node const* node) -> uint64_t {
                         Player const& p = node->g->p1;
@@ -1411,9 +1445,10 @@ namespace ap::sim {
                 break;
             }
             if (!inEnd && opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 &&
-                cues.structure.intentPenalty(probe.p1) > 0 &&
-                !(probe.trig.on && trigMovedGameplayIn(probe, probe.p1.x - 150.f, probe.p1.x + 150.f,
-                                                       probe.p1.y - 120.f, probe.p1.y + 120.f))) {
+                (antiSecretBypassCost(probe, prevX, cues, opt) > 0 ||
+                 (cues.structure.intentPenalty(probe.p1) > 0 &&
+                  !(probe.trig.on && trigMovedGameplayIn(probe, probe.p1.x - 150.f, probe.p1.x + 150.f,
+                                                         probe.p1.y - 120.f, probe.p1.y + 120.f))))) {
                 earlyStop = true;
                 break;
             }
@@ -1531,6 +1566,14 @@ namespace ap::sim {
         node.lastRelease2 = lead->lastRelease2;
         node.ringSincePress = finalSnap.ringSincePress;
         node.ringSincePress2 = false;
+        node.meters = lead->meters;
+        if (swiftRules.on) {
+            uint8_t held = g0.p1.holdingJump ? 1 : 0;
+            for (int k = 0; k < accepted; ++k) {
+                noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
+                held = acts[static_cast<size_t>(k)] & 3;
+            }
+        }
         node.backX = lead->backX;
         node.backSig = lead->backSig;
         node.backSigP = lead->backSigP;

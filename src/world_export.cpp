@@ -586,6 +586,7 @@ namespace ap {
                 data.startScaleY = o->m_startScaleY;
                 data.hasStartRS = data.startRotX != data.rotX || data.startRotY != data.rotY || data.startScaleX != data.scaleX || data.startScaleY != data.scaleY;
             }
+            if (data.id == 3600 && effectClass) data.endWaits = !static_cast<EndTriggerGameObject*>(o)->m_instant;
             if (o->m_groups && o->m_groupCount > 0)
                 for (int i = 0; i < o->m_groupCount && i < 10; ++i) w.addGroup(data, (*o->m_groups)[i]);
             if (!localRemaps.empty()) w.exportRemaps[w.objs.size()] = std::move(localRemaps);
@@ -852,6 +853,7 @@ namespace ap {
             if (o.animOnTrigger) extra += R"(,"aot":true)";
             if (ot.linkedGroup) extra += fmt::format(R"(,"lnk":{})", ot.linkedGroup);
             if (o.moveOpt) extra += R"(,"mopt":true)";
+            if (o.endWaits) extra += R"(,"ew":true)";
             if (o.posOffX != 0.f || o.posOffY != 0.f) {
                 extra += fmt::format(R"(,"po":[{},{}])", f32(o.posOffX), f32(o.posOffY));
             }

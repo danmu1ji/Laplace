@@ -20,6 +20,8 @@ namespace ap {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = true;
+        bool swiftClicks = true;
+        int maxPressesPerTick = 3;
 
         bool safeMode = true;
         bool autoReset = false;

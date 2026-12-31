@@ -2,6 +2,9 @@
 
 #include "macro.hpp"
 
+#include "../sim/swift.hpp"
+#include "log.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -11,6 +14,21 @@
 using namespace geode::prelude;
 
 namespace ap {
+
+    std::vector<Toggle> togglesOf(std::vector<uint8_t> const& inputs) {
+        std::vector<Toggle> toggles;
+        for (sim::InputEvent const& e : sim::routeEvents(inputs)) toggles.push_back(Toggle{e.tick, e.down, e.p2});
+        return toggles;
+    }
+
+    std::vector<uint8_t> Macro::inputs() const {
+        std::vector<sim::InputEvent> events;
+        for (Toggle const& toggle : toggles) events.push_back({toggle.step, toggle.down, toggle.p2});
+        int lost = 0;
+        auto out = sim::routeOf(events, 0, &lost);
+        if (lost > 0) Log::printf("macro: {} tick(s) with several clicks reduced to one (too many different sequences)", lost);
+        return out;
+    }
 
     size_t Macro::inputCount() const {
         size_t count = 0;
