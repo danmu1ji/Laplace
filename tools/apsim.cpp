@@ -12,6 +12,7 @@
 #include "../sim/search.hpp"
 #include "../sim/search_internal.hpp"
 #include "../sim/robust.hpp"
+#include "../sim/campaign.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -23,7 +24,9 @@
 #include <chrono>
 #include <fstream>
 #include <functional>
+#include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <cstring>
 #include <climits>
 #include <random>
@@ -5226,7 +5229,237 @@ namespace {
         return check.failures;
     }
 
-    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman); exits
+    std::atomic<bool> g_campaignStop{false};
+
+    std::string clockText(double seconds) {
+        long const s = static_cast<long>(seconds);
+        char text[32];
+        std::snprintf(text, sizeof text, "%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60);
+        return text;
+    }
+
+    // "apsim campaign": long search on one level with checkpoints, Ctrl-C stops it cleanly
+    int cmdCampaign(int argc, char** argv) {
+        char const* const usage =
+                "usage: apsim campaign <level.objects.jsonl> --dir D [--tps T] [--hours H] [--threads N] [--memory MB] "
+                "[--seed N] [--no-swift] [--resume]\n";
+        if (argc < 3) {
+            std::fputs(usage, stderr);
+            return 2;
+        }
+        CampaignOptions opt;
+        std::string dir;
+        double tps = 240.0;
+        for (int i = 3; i < argc; ++i) {
+            auto is = [&](char const* flag) { return !std::strcmp(argv[i], flag); };
+            if (is("--resume")) opt.resume = true;
+            else if (is("--no-swift")) opt.swift.on = false;
+            else if (i + 1 >= argc) {
+                std::fputs(usage, stderr);
+                return 2;
+            } else if (is("--tps")) tps = std::atof(argv[++i]);
+            else if (is("--hours")) opt.maxSeconds = std::atof(argv[++i]) * 3600.0;
+            else if (is("--threads")) opt.threads = std::max(1, std::atoi(argv[++i]));
+            else if (is("--memory")) opt.memoryMb = static_cast<size_t>(std::max(128, std::atoi(argv[++i])));
+            else if (is("--seed")) opt.seed = std::strtoull(argv[++i], nullptr, 10);
+            else if (is("--dir")) dir = argv[++i];
+            else {
+                std::fputs(usage, stderr);
+                return 2;
+            }
+        }
+        if (dir.empty() || !(tps > 0.0)) {
+            std::fputs(usage, stderr);
+            return 2;
+        }
+        World w;
+        std::string err;
+        if (!loadLevel(argv[2], w, &err)) {
+            std::fprintf(stderr, "level : %s\n", err.c_str());
+            return 1;
+        }
+        applyModFrames(w, 0);
+        w.setTps(tps);
+        Game start;
+        setupGame(start, w);
+        opt.file = campaignFile(dir, start);
+        opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
+        auto print = [](CampaignStatus const& s) {
+            std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
+                        clockText(s.elapsed).c_str(), s.percent, s.tick, static_cast<double>(s.x), clockText(s.sinceProgress).c_str(),
+                        s.walls, s.routes, s.archive ? "archive" : "beam", s.stepsPerSecond / 1000.0,
+                        s.saveError.empty() ? "" : "  NOT SAVED: ", s.saveError.c_str());
+            std::fflush(stdout);
+        };
+        int seconds = 0;
+        opt.progress = [&](CampaignStatus const& s) { if (++seconds % 30 == 0) print(s); };
+        std::printf("campaign : %s (%d) at %g TPS, checkpoint %s\n", w.levelName.c_str(), w.levelId, w.tps, opt.file.string().c_str());
+        std::fflush(stdout);
+        std::signal(SIGINT, [](int) { g_campaignStop = true; });
+        std::signal(SIGTERM, [](int) { g_campaignStop = true; });
+        CampaignResult const r = runCampaign(start, opt, &g_campaignStop);
+        if (!r.started) {
+            std::fprintf(stderr, "campaign : not started, %s (%s left as it is)\n", r.error.c_str(), opt.file.string().c_str());
+            return 1;
+        }
+        print(r.status);
+        std::filesystem::path route = opt.file;
+        route.replace_extension(".route.txt");
+        std::ofstream(route) << routeText(r.inputs) << "\n";
+        std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
+        return r.completed ? 0 : 3;
+    }
+
+    // checkpoint files and resuming of the long search
+    int cmdSynthCampaign() {
+        Checks checks;
+        auto check = [&](char const* what, bool ok, std::string const& detail = {}) {
+            checks(ok, (ok || detail.empty() ? std::string(what) : what + (" (" + detail + ")")).c_str());
+        };
+        namespace fs = std::filesystem;
+        fs::path const dir = fs::temp_directory_path() / ("apsim-campaign-" + std::to_string(std::random_device{}()));
+        fs::create_directories(dir);
+        // cube run with a spike every 400 units, or a wall nothing passes at `wallX`
+        auto build = [](World& w, float wallX) {
+            w.levelName = "campaign";
+            w.levelId = 77;
+            w.length = 3000.f;
+            w.maxGameplayY = 2400.f;
+            int uid = 1;
+            for (float x = 500.f; x < 2600.f; x += 400.f) w.objs.push_back(makeBlock(uid++, x, 105.f, Hazard, 20.f, 30.f));
+            if (wallX > 0.f)
+                for (float y = 0.f; y < 2400.f; y += 30.f) w.objs.push_back(makeBlock(uid++, wallX, y, Hazard, 30.f, 30.f));
+            w.build();
+        };
+        auto read = [](fs::path const& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto write = [](fs::path const& p, std::string const& text) { std::ofstream(p, std::ios::binary) << text; };
+
+        World open, walled;
+        build(open, 0.f);
+        build(walled, 1600.f);
+        Game startOpen, startWalled;
+        setupGame(startOpen, open);
+        setupGame(startWalled, walled);
+
+        fs::path const file = campaignFile(dir, startWalled);
+        CampaignCheckpoint c;
+        c.levelId = 77;
+        c.levelName = "two\nlines";
+        c.levelHash = campaignLevelHash(startWalled);
+        c.elapsed = 3725.25;
+        c.sinceProgress = 60.5;
+        c.steps = 123456789012LL;
+        c.walls = 4;
+        c.wallDepth = 5.125;
+        c.byTick = true;
+        c.fails = {3, 9};
+        c.spent = {12.5, 40.0};
+        c.passes = {1.8, 0.64};
+        c.routes = {parseRoute("0011{hr}01{rh}1"), parseRoute("0101{hrh,rh}3")};
+        CampaignCheckpoint d;
+        std::string err;
+        check("round trip : saved", saveCheckpoint(file, c, &err), err);
+        check("round trip : loaded", loadCheckpoint(file, startWalled, d, &err) == CheckpointLoad::Ok, err);
+        check("round trip : same content",
+              d.levelName == "two lines" && d.elapsed == c.elapsed && d.sinceProgress == c.sinceProgress && d.steps == c.steps &&
+                      d.walls == c.walls && d.wallDepth == c.wallDepth && d.byTick && d.fails == c.fails && d.spent == c.spent &&
+                      d.passes == c.passes && d.routes == c.routes);
+        check("round trip : no temp file left", !fs::exists(fs::path(file) += ".tmp"));
+
+        std::string const good = read(file);
+        CampaignCheckpoint untouched;
+        check("other level : refused", loadCheckpoint(file, startOpen, untouched) == CheckpointLoad::OtherLevel);
+        World fast = walled;
+        fast.setTps(480.0);
+        Game startFast;
+        setupGame(startFast, fast);
+        check("other TPS : refused", loadCheckpoint(file, startFast, untouched) == CheckpointLoad::OtherLevel);
+
+        int accepted = 0;
+        for (size_t cut = 0; cut < good.size(); cut += 7) {
+            write(file, good.substr(0, cut));
+            accepted += loadCheckpoint(file, startWalled, untouched) != CheckpointLoad::Corrupt;
+        }
+        for (size_t i = 0; i < good.size(); i += 5) {
+            std::string bad = good;
+            bad[i] = static_cast<char>(bad[i] ^ 1);
+            write(file, bad);
+            accepted += loadCheckpoint(file, startWalled, untouched) != CheckpointLoad::Corrupt;
+        }
+        check("corrupt : every cut or changed file refused", accepted == 0, std::to_string(accepted) + " accepted");
+        check("corrupt : output not touched", untouched.routes.empty() && untouched.steps == 0);
+
+        CampaignOptions opt;
+        opt.file = file;
+        opt.resume = true;
+        opt.memoryMb = 256;
+        opt.threads = 2;
+        opt.maxSeconds = 1.0;
+        std::string const broken = good.substr(0, good.size() / 2);
+        write(file, broken);
+        CampaignResult r = runCampaign(startWalled, opt);
+        check("corrupt : campaign refuses and leaves the file", !r.started && !r.error.empty() && read(file) == broken);
+        opt.resume = false;
+        r = runCampaign(startWalled, opt);
+        check("new search : old file set aside", r.started && read(fs::path(file) += ".old1") == broken);
+
+        // stopped at the wall, then resumed
+        size_t const best = r.inputs.size();
+        check("wall : stopped before it", !r.completed && r.status.x > 1400.f && r.status.x < 1600.f, "x " + std::to_string(r.status.x));
+        double const elapsed = r.status.elapsed;
+        opt.resume = true;
+        std::atomic<bool> stop{true};
+        r = runCampaign(startWalled, opt, &stop);
+        check("resume : stopped while loading keeps the file", loadCheckpoint(file, startWalled, d) == CheckpointLoad::Ok && !d.routes.empty() && d.routes[0].size() == best);
+        opt.maxSeconds = 0.5;
+        r = runCampaign(startWalled, opt);
+        check("resume : keeps the best route", r.resumed && r.inputs.size() >= best);
+        check("resume : time adds up", r.status.elapsed > elapsed);
+        check("resume : saved again", loadCheckpoint(file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs);
+
+        // stopped in the middle of its first run: what that run found is kept
+        opt.file = dir / "stopped.campaign";
+        opt.maxSeconds = 30.0;
+        stop = false;
+        {
+            std::jthread const stopper([&] {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                stop = true;
+            });
+            r = runCampaign(startWalled, opt, &stop);
+        }
+        check("stop : the interrupted run's route is kept", r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
+        opt.file = file;
+        opt.maxSeconds = 0.5;
+        loadCheckpoint(file, startWalled, d);
+
+        // a saved route that dies earlier than it says: go on, but keep the old file
+        c.routes = {d.routes.front()};
+        c.routes.front().insert(c.routes.front().end(), 2000, 0);
+        saveCheckpoint(file, c);
+        std::string const stale = read(file);
+        r = runCampaign(startWalled, opt);
+        check("stale route : old file kept", r.resumed && r.inputs.size() >= best && read(fs::path(file) += ".old2") == stale);
+
+        opt.file = campaignFile(dir, startOpen) += ".open";
+        opt.maxSeconds = 20.0;
+        r = runCampaign(startOpen, opt);
+        Game g = startOpen;
+        for (uint8_t b : r.inputs) stepTick(g, b);
+        check("open level : completes and replays", r.completed && g.completed && !g.died);
+        r = runCampaign(startOpen, opt);
+        check("open level : resume returns the finished route", r.completed && r.alreadyComplete && r.resumed && r.status.steps > 0);
+
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        std::printf("%s (%d failed check(s))\n", checks.failures ? "synthcampaign : FAILED" : "synthcampaign : OK", checks.failures);
+        return checks.failures;
+    }
+
+    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman, synthcampaign); exits
     // with 1 when a check fails
     int cmdTest() {
         struct Suite {
@@ -5239,7 +5472,8 @@ namespace {
                                 {"synthslope", [] { return cmdSynthSlope(false); }},
                                 {"synthw2", [] { return cmdSynthW2(); }},
                                 {"synthdeath", [] { return cmdSynthDeath(); }},
-                                {"synthhuman", [] { return cmdSynthHuman(); }}};
+                                {"synthhuman", [] { return cmdSynthHuman(); }},
+                                {"synthcampaign", [] { return cmdSynthCampaign(); }}};
         int failures = 0;
         for (auto const& suite : suites) {
             std::printf("== %s\n", suite.name);
@@ -5252,7 +5486,7 @@ namespace {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: apsim test|verify|solve|replay|bench|synth ...\n");
+        std::fprintf(stderr, "usage: apsim test|verify|solve|campaign|replay|bench|synth ...\n");
         return 2;
     }
     ap::sim::g_rngLogFrom = ap::sim::debugOptions().rngLogFrom;
@@ -5272,6 +5506,8 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "pathmap")) return cmdPathMap(argc, argv);
     if (!std::strcmp(argv[1], "statediff")) return cmdStateDiff(argc, argv);
     if (!std::strcmp(argv[1], "robust")) return cmdRobust(argc, argv);
+    if (!std::strcmp(argv[1], "synthcampaign")) return cmdSynthCampaign() ? 1 : 0;
+    if (!std::strcmp(argv[1], "campaign")) return cmdCampaign(argc, argv);
     if (!std::strcmp(argv[1], "xworld")) return cmdXWorld(argc, argv);
     std::fprintf(stderr, "unknown command\n");
     return 2;

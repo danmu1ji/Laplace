@@ -8,7 +8,8 @@ namespace ap::sim {
     // stops when the caller cancels; in live mode, also takes back the unplayed path when the player loses an attempt
     auto SearchRun::checkCancelled() -> Flow {
         if (cancel && cancel->load()) {
-            finalResult = finish(bestOf(false), false, "cancelled");
+            if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
+            finalResult = finish(-1, false, "cancelled");
             return Flow::Return;
         }
         if (opt.waitFor) {

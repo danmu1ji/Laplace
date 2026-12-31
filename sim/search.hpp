@@ -95,6 +95,7 @@ namespace ap::sim {
         int slowMoCost = 0;
         bool floorReserve = false;
         double tps = 240.0;
+        uint64_t tieSalt = 0;  // other order among equal states, for another try at the same place
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = false;

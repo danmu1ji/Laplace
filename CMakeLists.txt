@@ -10,6 +10,7 @@ add_library(${PROJECT_NAME} SHARED
     src/settings.cpp
     src/tps_bypass.cpp
     src/log.cpp
+    src/long_search.cpp
     src/player_state.cpp
     src/macro.cpp
     src/engine.cpp
@@ -17,6 +18,8 @@ add_library(${PROJECT_NAME} SHARED
     src/input_recorder.cpp
     src/simplanner.cpp
     src/world_export.cpp
+    sim/archive.cpp
+    sim/campaign.cpp
     sim/collision.cpp
     sim/collision2.cpp
     sim/physics.cpp

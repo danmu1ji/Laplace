@@ -4,6 +4,7 @@
 
 #include "../actions.hpp"
 #include "../input_recorder.hpp"
+#include "../long_search.hpp"
 #include "../simplanner.hpp"
 #include "../overlay.hpp"
 #include "../settings.hpp"
@@ -135,6 +136,19 @@ namespace ap::ui {
                 "It also stays inside the intended corridor, and tries not to go around other portals.\n\n"
                 "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
                 "OK", nullptr, 360.f)->show();
+        }
+
+        // what the long search does, shown by its (i) button
+        void showLongSearchInfo() {
+            FLAlertLayer::create(
+                nullptr, "Long search",
+                "For levels the normal search can't finish.\n\n"
+                "The bot keeps looking for a way through, <cy>for hours if needed</c>, while you keep playing. "
+                "When it is stuck it goes further back and tries other ways.\n\n"
+                "Progress is <cg>saved</c>: stop it or close the game, then start it again on the same level to go on. "
+                "The finished route becomes the current macro.\n\n"
+                "It uses most of the processor, and <co>some levels may never be solved</c>.",
+                "OK", nullptr, 380.f)->show();
         }
 
         class SettingsPopup : public Window {
@@ -666,6 +680,59 @@ namespace ap::ui {
             }
         };
 
+        // progress of the long search, with one button to start, resume or stop it
+        class LongSearchPopup : public Window {
+            SimpleTextArea* m_status = nullptr;
+            ButtonSprite* m_buttonText = nullptr;
+            bool m_shownRunning = false;
+
+        public:
+            // usual cocos create
+            static LongSearchPopup* create() {
+                auto* popup = new LongSearchPopup();
+                if (popup->initLongSearch()) {
+                    popup->autorelease();
+                    return popup;
+                }
+                delete popup;
+                return nullptr;
+            }
+
+        protected:
+            bool initLongSearch() {
+                if (!initWindow(340.f, 180.f, "Long search")) return false;
+                m_status = textArea("", .6f, 300.f);
+                m_mainLayer->addChildAtPosition(m_status, Anchor::Center, ccp(0.f, 10.f));
+                m_buttonText = ButtonSprite::create("Resume", 90, true, "goldFont.fnt", "GJ_button_01.png", 28.f, .7f);
+                auto* button = CCMenuItemSpriteExtra::create(m_buttonText, this, menu_selector(LongSearchPopup::onToggle));
+                m_buttonMenu->addChildAtPosition(button, Anchor::Bottom, ccp(0.f, 28.f));
+                showButton();
+                refresh(0.f);
+                this->schedule(schedule_selector(LongSearchPopup::refresh), .5f);
+                return true;
+            }
+
+            void showButton() {
+                m_shownRunning = LongSearch::get().running();
+                m_buttonText->setString(m_shownRunning ? "Stop" : LongSearch::hasSaved() ? "Resume" : "Start");
+            }
+
+            void refresh(float) {
+                m_status->setText(LongSearch::get().statusText());
+                if (m_shownRunning != LongSearch::get().running()) showButton();
+            }
+
+            void onToggle(CCObject*) {
+                auto& search = LongSearch::get();
+                std::string why;
+                bool const started = !search.running() && search.start(PlayLayer::get(), why);
+                if (!started && why.empty()) search.stop();
+                showButton();
+                refresh(0.f);
+                if (!why.empty()) m_status->setText(why);
+            }
+        };
+
         // opens a web page from the menu
         void openLink(char const* url) { geode::utils::web::openLinkInBrowser(url); }
 
@@ -734,15 +801,16 @@ namespace ap::ui {
                 return 15.f + name->getScaledContentSize().width;
             }
 
-            // (i) button just right of a checkbox's text
-            void addInfo(CCPoint pos) {
+            // (i) button just right of a checkbox's text or a button
+            void addInfo(CCPoint pos, cocos2d::SEL_MenuHandler action) {
                 auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
                 icon->setScale(.45f);
-                auto* button = CCMenuItemSpriteExtra::create(icon, this, menu_selector(MenuPopup::onAntiSecretInfo));
+                auto* button = CCMenuItemSpriteExtra::create(icon, this, action);
                 m_buttonMenu->addChildAtPosition(button, Anchor::Center, pos);
             }
 
             void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+            void onLongSearchInfo(CCObject*) { showLongSearchInfo(); }
 
             // section title
             void addHeader(char const* text, CCPoint pos) {
@@ -782,14 +850,17 @@ namespace ap::ui {
                     line->setColor({255, 233, 194});
                     m_mainLayer->addChildAtPosition(line, Anchor::Center, left + ccp(-58.f, y));
                 }
-                addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 20.f));
-                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 0.f));
-                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -20.f));
+                addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 22.f));
+                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 5.5f));
+                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -11.f));
                 float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay,
-                                                     left + ccp(-80.f, -40.f), &m_antiSecretToggle);
-                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -40.f));
-                addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -60.f),
+                                                     left + ccp(-80.f, -27.5f), &m_antiSecretToggle);
+                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -27.5f), menu_selector(MenuPopup::onAntiSecretInfo));
+                addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -44.f),
                          &m_humanClicksToggle);
+                auto* longSearch = CCMenuItemSpriteExtra::create(buttonSprite("Long search", "GJ_button_01.png", .5f), this, menu_selector(MenuPopup::onLongSearch));
+                m_buttonMenu->addChildAtPosition(longSearch, Anchor::Center, left + ccp(0.f, -63.f));
+                addInfo(left + ccp(longSearch->getContentSize().width / 2.f + 11.f, -63.f), menu_selector(MenuPopup::onLongSearchInfo));
                 auto* keys = CCMenuItemSpriteExtra::create(wideButton("Keys", "GJ_button_04.png"), this, menu_selector(MenuPopup::onKeys));
                 m_buttonMenu->addChildAtPosition(keys, Anchor::Center, left + ccp(-47.f, -89.f));
                 auto* settings = CCMenuItemSpriteExtra::create(wideButton("Settings", "GJ_button_04.png"), this, menu_selector(MenuPopup::onSettings));
@@ -929,6 +1000,10 @@ namespace ap::ui {
                     return;
                 }
                 actions::exportMacro();
+            }
+
+            void onLongSearch(CCObject*) {
+                if (auto* popup = LongSearchPopup::create()) popup->show();
             }
 
             void onSettings(CCObject*) {
