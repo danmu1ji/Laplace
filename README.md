@@ -10,11 +10,45 @@ A free Geode mod for Geometry Dash 2.2091 (Windows) that finds by itself how to 
 physics, searches the simulation for the clicks that beat the level, and plays them in the real game. A tick by tick
 path editor (F3) lets you correct the bot and let it go on from there.
 
-This fork adds conflict-safe built-in TPS bypass (`<240`, `>240`, and decimal TPS), two-phase death-gimmick solving,
-RNG seed logging, toggleable human-like clicking and anti-secret-way modes, broader GD 2.2091 level coverage, and
-major cold-load/search performance optimizations.
+How to use it: [about.md](about.md). What changed: [changelog.md](changelog.md).
 
-How to use it: [about.md](about.md). Original APT changes: [changelog.md](changelog.md).
+> **v1.1.0-Laplace-Beta** is a beta. Some routes still fail in the real game; please
+> [report them](https://github.com/danmu1ji/Laplace/issues).
+
+## What Laplace adds to APT
+
+| | APT v1.1.0 | Laplace |
+|---|---|---|
+| TPS | 240 | Any, with a built-in TPS bypass (`<240`, `>240` and decimals) |
+| Levels the search can't finish | Stops when out of options | **Long search**: goes on for hours in the background, progress is saved |
+| Several presses in one tick | No | **Swift clicks**, only where nothing else works |
+| Levels that need a death first | No | Solved in two phases |
+| Secret ways | No setting for it | **Anti-secret-way** prefers the path the creator meant |
+| Clicks | As the search finds them | Fewer micro-clicks, with optional **Center clicks** and **Human clicks** |
+
+The simulator also follows the game more closely (mirror portals, ends of wave duals, stretched saws, End triggers), and
+loading and searching are much faster.
+
+### Benchmark
+
+Levels routed within 60 seconds on the top 500 of each list:
+
+| List | APT v1.1.0 | Laplace |
+|---|---:|---:|
+| AREDL | 427 | **450** |
+| ILL | 146 | **259** |
+
+On the AREDL levels both can route, the median time went from 6.5 s to 2.2 s.
+
+Measured on 2026-12-29 with an earlier Laplace build (1661dc2), 4 threads of a Ryzen 5 7500F. "Routed" means the route
+completes in the simulator; in the real game about 95% of Laplace's routes did. 235 of the ILL levels need a TPS other than
+240, which APT does not support, so they count as not routed for it.
+
+### Long search
+
+1. Open the level, then the menu (F1).
+2. Click **Long search**, then **Start**. You can keep playing meanwhile.
+3. When it finds a route, it saves the macro and tells you. To go on another day, open the level and click **Resume**.
 
 ## Credits
 
@@ -33,7 +67,7 @@ Read-only > OK, then let Steam update the game (or use Verify integrity of game 
 Use the installer from https://geode-sdk.org/, then launch the game once.
 
 ### Install the mod
-Put `danmu1ji.laplace.geode` (from [Releases](https://github.com/danmu1ji/Laplace/releases) or CI build artifacts) in
+Put `danmu1ji.laplace.geode` (from [Releases](https://github.com/danmu1ji/Laplace/releases)) in
 C:\Program Files (x86)\Steam\steamapps\common\Geometry Dash\geode\mods
 and restart the game. Open a level and press F1 to open the menu.
 
