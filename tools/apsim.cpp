@@ -1968,7 +1968,7 @@ namespace {
                 file << "}\n";
             } else {
                 std::ofstream file(outPath);
-                for (size_t i = 0; i < r.inputs.size(); ++i) file << static_cast<char>('0' + (r.inputs[i] & 3));
+                file << routeText(r.inputs);
                 file << "\n";
                 if (r.hasSetup) {
                     std::ofstream sfile(pathStr + ".setup");
@@ -2599,13 +2599,14 @@ namespace {
         int halfTick = -1;
         for (int a = 4; a < argc; ++a)
             if (!std::strcmp(argv[a], "--half") && a + 1 < argc) halfTick = std::atoi(argv[++a]);
+        std::vector<uint8_t> const plan = parseRoute(line);
         size_t i = 0;
-        for (; i < line.size() && !g.died && !g.completed; ++i) {
-            uint8_t const b = static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0);
+        for (; i < plan.size() && !g.died && !g.completed; ++i) {
+            uint8_t const b = plan[i];
             g_trace = (static_cast<int>(i) == traceTick);
             if (static_cast<int>(i) == halfTick) {
                 uint8_t const prev =
-                        static_cast<uint8_t>(i > 0 && line[i - 1] >= '0' && line[i - 1] <= '3' ? line[i - 1] - '0' : 0);
+                        static_cast<uint8_t>(i > 0 ? plan[i - 1] & 3 : 0);
                 float const halfDt = w.stepScaleF() * 0.5f;
                 stepTickDt(g, prev, halfDt, true);
                 stepTickDt(g, b, halfDt, true);

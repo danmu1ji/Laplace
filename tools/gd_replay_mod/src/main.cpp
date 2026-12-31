@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -203,8 +204,10 @@ namespace {
         bool downAt(std::string const& bits, int t) const {
             if (bits.empty() || t < 0) return false;
             if (t >= static_cast<int>(bits.size())) return false;
-            return bits[static_cast<size_t>(t)] == '1';
+            return ((bits[static_cast<size_t>(t)] - '0') & 1) != 0;
         }
+        // tick -> inputs queued inside it, in order: player ('1' or '2') then h or r
+        std::map<int, std::string> swifts;
     };
 
     struct QueueItem {
@@ -286,6 +289,10 @@ namespace {
                         tr.tps = tv["tps"].asDouble().unwrapOr(itemTps);
                         if (!(tr.tps > 0.0) || !std::isfinite(tr.tps)) tr.tps = 240.0;
                         tr.p1Bits = tv["p1"].asString().unwrapOr("");
+                        if (auto const* sws = tv.contains("sw") && tv["sw"].isArray() ? &tv["sw"] : nullptr)
+                            for (size_t k = 0; k < sws->size(); ++k)
+                                tr.swifts[static_cast<int>((*sws)[k][0].asInt().unwrapOr(-1))] =
+                                        (*sws)[k][1].asString().unwrapOr("");
                         tr.p2Bits = tv["p2"].asString().unwrapOr("");
                         tr.logFrom = static_cast<int>(tv["log_from"].asInt().unwrapOr(0));
                         tr.logTo = static_cast<int>(tv["log_to"].asInt().unwrapOr(-1));
@@ -437,6 +444,13 @@ namespace {
                     // this step's portals. handleButton() here would apply it before them.
                     bool const pressed = p1 && !prevP1;
                     double const yvBefore = pl->m_player1 ? pl->m_player1->m_yVelocity : 0.0;
+                    if (auto it = tr.swifts.find(t); it != tr.swifts.end())
+                        for (size_t k = 0; k + 1 < it->second.size(); k += 2) {
+                            bool const second = it->second[k] == '2';
+                            bool const down = it->second[k + 1] == 'h';
+                            pl->queueButton(1, down, second, 0.0);
+                            (second ? prevP2 : prevP1) = down;
+                        }
                     if (p1 != prevP1) {
                         pl->queueButton(1, p1, false, 0.0);
                         prevP1 = p1;

@@ -1,6 +1,8 @@
 // Core of the simulator: the Game state, object handles (GObj) and the declarations of the physics collision, trigger and step functions.
 
 #pragma once
+#include <string_view>
+#include <string>
 
 #include "containers.hpp"
 #include "debug.hpp"
@@ -927,6 +929,21 @@ namespace ap::sim {
     void destroyPlayer(Game& g, Player& p, GObj object);
     void handleButton(Game& g, bool down, int button, bool isPlayer1);
     void resetPlayer(Game& g);
+    // Buttons of one tick: bits 0 and 1 are player 1 and 2 held at its end, the other 6 name a swift: several inputs
+    // inside the tick, like "hrh" (h hold, r release, repeats count). Sequences live in a table shared by the process.
+    inline constexpr size_t kMaxSwiftEvents = 16;
+    struct SwiftSeq {
+        std::string p1;
+        std::string p2;
+    };
+    // button bits of a swift, 0 when there is none or the table (63 sequences) is full
+    uint8_t swiftCode(std::string_view p1, std::string_view p2);
+    // the swift named by the buttons of a tick, nullptr when there is none
+    SwiftSeq const* swiftOf(uint8_t buttons);
+    // Route text: one digit (0-3, held at the end) a tick, a swift written before it as {hrh} or {hrh,hr}.
+    std::vector<uint8_t> parseRoute(std::string_view text);
+    std::string routeText(std::vector<uint8_t> const& inputs);
+
     void stepTick(Game& g, uint8_t buttons);
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps);
     void stepPre(Game& g, float dt, bool betweenSteps);

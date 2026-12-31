@@ -912,6 +912,26 @@ namespace ap::sim {
             if (checkCancelled() == Flow::Return) return std::move(finalResult);
             if (checkBudget() == Flow::Return) return std::move(finalResult);
             if (checkCompleted() == Flow::Return) {
+                auto countPresses = [&] {
+                    int presses = 0;
+                    uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
+                    for (uint8_t buttons : finalResult.inputs) {
+                        if ((buttons & 1) && !(prevButtons & 1)) ++presses;
+                        if ((buttons & 2) && !(prevButtons & 2)) ++presses;
+                        prevButtons = buttons;
+                    }
+                    finalResult.presses = presses;
+                };
+                if (opt.preferFewInputs && !opt.playedTicks && finalResult.success && !finalResult.inputs.empty() &&
+                    !(start.world && start.world->platformer)) {
+                    int removed = 0;
+                    finalResult.inputs = tidyPlan(start, finalResult.inputs, tps, &removed, cancel);
+                    if (removed > 0) {
+                        finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
+                        countPresses();
+                    }
+                    if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
+                }
                 if ((opt.centerClicks || opt.humanClicks) && !opt.playedTicks && finalResult.success &&
                     !finalResult.inputs.empty() && !(cancel && cancel->load())) {
                     RobustOptions rOpt;
@@ -937,14 +957,7 @@ namespace ap::sim {
                     if (rep.validated && rep.moved > 0 && !(cancel && cancel->load())) {
                         finalResult.inputs = std::move(centered);
                         finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
-                        int presses = 0;
-                        uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-                        for (uint8_t buttons : finalResult.inputs) {
-                            if ((buttons & 1) && !(prevButtons & 1)) ++presses;
-                            if ((buttons & 2) && !(prevButtons & 2)) ++presses;
-                            prevButtons = buttons;
-                        }
-                        finalResult.presses = presses;
+                        countPresses();
                     }
                 }
                 return std::move(finalResult);

@@ -3,6 +3,7 @@
 #include "robust.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -671,6 +672,138 @@ namespace ap::sim {
     }
 
     // tries every shift of each edge, keeps the ones that end in the same state (or recover safely when opt.recoverySafe), then centers the edge
+    namespace {
+        // portals a state has taken so far, counted while each is still fresh in the state
+        struct PortalTally {
+            size_t next = 0;
+            int taken = 0;
+
+            void note(Game const& g) {
+                if (!g.world) return;
+                auto const& order = g.world->clusterPassX;
+                for (; next < order.size() && order[next].first <= g.p1.x; ++next)
+                    for (int m : g.world->portalClusters[static_cast<size_t>(order[next].second)].members)
+                        if (objActivated(g, m)) {
+                            ++taken;
+                            break;
+                        }
+            }
+        };
+
+        // plays the plan from `from` to its end; true if it completes, or ends exactly in the `rejoin` state
+        bool finishes(Game g, PortalTally tally, std::vector<uint8_t> const& plan, int from, int& portals,
+                      std::atomic<bool> const* cancel, Game const* rejoin) {
+            for (int t = from; t < static_cast<int>(plan.size()) && !g.died && !g.completed; ++t) {
+                if (isSet(cancel)) return false;
+                stepTick(g, plan[static_cast<size_t>(t)]);
+                tally.note(g);
+            }
+            portals = tally.taken;
+            if (!rejoin) return g.completed && !g.died;
+            trigFillHashes(g);
+            return !g.died && samePhys(g, *rejoin);
+        }
+    }
+
+    std::vector<uint8_t> tidyPlan(Game const& start, std::vector<uint8_t> const& inputs, double tps, int* removed,
+                                  std::atomic<bool> const* cancel, double budgetSeconds, Game const* rejoin) {
+        if (removed) *removed = 0;
+        std::vector<uint8_t> plan = inputs;
+        int const size = static_cast<int>(plan.size());
+        int const shortTicks = std::max(1, static_cast<int>(std::lround(0.15 * (tps > 0.0 ? tps : 240.0))));
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(budgetSeconds);
+        int wanted = 0;
+        if (!finishes(start, {}, plan, 0, wanted, cancel, rejoin)) return inputs;
+
+        for (int bit = 0; bit < 2; ++bit) {
+            uint8_t const mask = static_cast<uint8_t>(1u << bit);
+            auto held = [&](std::vector<uint8_t> const& p, int t) { return (p[static_cast<size_t>(t)] & mask) != 0; };
+            auto fill = [&](std::vector<uint8_t>& p, int a, int b, bool on) {
+                for (int t = std::max(0, a); t < std::min(size, b); ++t)
+                    p[static_cast<size_t>(t)] = static_cast<uint8_t>(on ? (p[static_cast<size_t>(t)] | mask)
+                                                                        : (p[static_cast<size_t>(t)] & ~mask));
+            };
+            auto nextEdge = [&](int t) {
+                for (int u = std::max(1, t); u < size; ++u)
+                    if (held(plan, u) != held(plan, u - 1)) return u;
+                return size;
+            };
+            Game cur = start;
+            PortalTally tally;
+            int curTick = 0;
+            for (int a = nextEdge(1); a < size && !isSet(cancel);) {
+                if (std::chrono::steady_clock::now() > deadline) break;
+                int const b = nextEdge(a + 1);
+                int const len = b - a;
+                if (b >= size || len > shortTicks) {
+                    a = b;
+                    continue;
+                }
+                // [a, b) is a short run: flip it, and move the edge after or before it to keep about the same hold time
+                bool const on = held(plan, a);
+                int const c = nextEdge(b + 1);
+                int const first = std::max(curTick, a - len);
+                for (; curTick < first && !cur.died && !cur.completed; ++curTick) {
+                    stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                    tally.note(cur);
+                }
+                bool kept = false;
+                for (int shift : {len, len / 2, 0, -len}) {
+                    std::vector<uint8_t> variant = plan;
+                    fill(variant, a, b, !on);
+                    // the run after [a, b) has the value `on` flipped back: give it `shift` ticks less or more
+                    if (shift > 0 && c < size) {
+                        if (c - shift <= b) continue;
+                        fill(variant, c - shift, c, held(plan, std::min(size - 1, c)));
+                    } else if (shift < 0) {
+                        if (a + shift <= curTick) continue;
+                        fill(variant, a + shift, a, !on);
+                    }
+                    int portals = 0;
+                    // the button held after the chunk must not change under what follows
+                    if (rejoin && variant.back() != inputs.back()) continue;
+                    if (finishes(cur, tally, variant, curTick, portals, cancel, rejoin) && portals >= wanted) {
+                        plan = std::move(variant);
+                        if (removed) ++*removed;
+                        kept = true;
+                        break;
+                    }
+                }
+                a = kept ? nextEdge(first + 1) : b;
+            }
+        }
+        return plan;
+    }
+
+    void polishChunk(Game const& start, std::vector<uint8_t>& inputs, int first, bool tidy, bool center, int minPressGap,
+                     double tps, std::atomic<bool> const* cancel) {
+        int const size = static_cast<int>(inputs.size());
+        if ((!tidy && !center) || first < 0 || size - first < 4) return;
+        Game from = start;
+        run(from, inputs, 0, first, cancel);
+        if (from.died || from.completed) return;
+        std::vector<uint8_t> const tail(inputs.begin() + first, inputs.end());
+        Game end = from;
+        run(end, tail, 0, size - first, cancel);
+        if (end.died) return;
+        trigFillHashes(end);
+        std::vector<uint8_t> out = tail;
+        // the player is waiting: give up on the rest after 50 ms
+        if (tidy) out = tidyPlan(from, out, tps, nullptr, cancel, 0.05, &end);
+        if (center) {
+            RobustOptions opt;
+            opt.minPressGap = std::max(1, minPressGap);
+            opt.tps = tps;
+            std::vector<uint8_t> centered = robustifyPlan(from, out, opt, nullptr, cancel);
+            Game g = from;
+            run(g, centered, 0, static_cast<int>(centered.size()), cancel);
+            trigFillHashes(g);
+            if (centered.size() == out.size() && centered.back() == tail.back() && !g.died && samePhys(g, end))
+                out = std::move(centered);
+        }
+        if (!isSet(cancel)) std::copy(out.begin(), out.end(), inputs.begin() + first);
+    }
+
     std::vector<uint8_t> robustifyPlan(Game const& start, std::vector<uint8_t> const& inputs, RobustOptions const& opt, RobustReport* report, std::atomic<bool> const* cancel) {
         int const planSize = static_cast<int>(inputs.size());
         int const startTick = start.tick;

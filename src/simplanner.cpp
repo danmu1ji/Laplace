@@ -1173,6 +1173,7 @@ namespace ap {
                 options.maxBeamWidth = std::max(options.beamWidth * 16, 6000);
                 options.tps = tps;
                 options.humanClicks = settings.humanClicks;
+                options.centerClicks = settings.centerClicks;
                 options.antiSecretWay = settings.antiSecretWay;
                 options.minPressGap = minGapForTps(settings, tps);
                 options.scalePressGap = false;

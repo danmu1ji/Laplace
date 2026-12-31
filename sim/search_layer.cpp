@@ -1411,9 +1411,10 @@ namespace ap::sim {
                 break;
             }
             if (!inEnd && opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 &&
-                cues.structure.intentPenalty(probe.p1) > 0 &&
-                !(probe.trig.on && trigMovedGameplayIn(probe, probe.p1.x - 150.f, probe.p1.x + 150.f,
-                                                       probe.p1.y - 120.f, probe.p1.y + 120.f))) {
+                (antiSecretBypassCost(probe, prevX, cues, opt) > 0 ||
+                 (cues.structure.intentPenalty(probe.p1) > 0 &&
+                  !(probe.trig.on && trigMovedGameplayIn(probe, probe.p1.x - 150.f, probe.p1.x + 150.f,
+                                                         probe.p1.y - 120.f, probe.p1.y + 120.f))))) {
                 earlyStop = true;
                 break;
             }

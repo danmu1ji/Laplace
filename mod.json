@@ -167,8 +167,8 @@
 			"default": false
 		},
 		"center-clicks": {
-			"name": "Center clicks (offline)",
-			"description": "Runs recovery-safe robustifyPlan after offline solves to center clicks away from tight frame edges.",
+			"name": "Center clicks",
+			"description": "Moves each press and release toward the middle of its safe timing window, so the timing is more forgiving.",
 			"type": "bool",
 			"default": false
 		},
@@ -180,7 +180,7 @@
 		},
 		"anti-secret-way": {
 			"name": "Anti-secret-way",
-			"description": "Keeps the bot inside the intended playable corridor and through aligned portals/orbs/pads (relaxes automatically on deep backoff if the intended route is blocked).",
+			"description": "Tries to go through every speed and game mode portal, and keeps the bot inside the intended playable corridor (relaxes automatically on deep backoff if that route is blocked).",
 			"type": "bool",
 			"default": true
 		},

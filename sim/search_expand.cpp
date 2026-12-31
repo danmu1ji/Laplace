@@ -1050,16 +1050,18 @@ namespace ap::sim {
             else if (pn.holdingBefore && !c.hold && tick - pn.nLastPress < pn.minSeg)
                 c.child->cost += segCost;
         } else if (opt.preferFewInputs && currentRung == 0) {
-            int const microTicks = scaleTicks(1);
+            // a press or release undone within 0.15 s is a late correction: paths without one are preferred
+            int const microTicks = scaleTicks(36);
+            int const microCost = opt.pressCost * 2;
             if (press1 && tick - pn.nLastRelease <= microTicks)
-                c.child->cost += segCost;
+                c.child->cost += microCost;
             else if (pn.holdingBefore && !c.hold && tick - pn.nLastPress <= microTicks)
-                c.child->cost += segCost;
+                c.child->cost += microCost;
             if (twoButtons) {
                 if (press2 && tick - pn.nLastRelease2 <= microTicks)
-                    c.child->cost += segCost;
+                    c.child->cost += microCost;
                 else if (pn.holding2Before && !hold2 && tick - pn.nLastPress2 <= microTicks)
-                    c.child->cost += segCost;
+                    c.child->cost += microCost;
             }
         }
         if (opt.humanClicks && opt.preferFewInputs && !hasClickCountGoal && monoGoals.empty() &&

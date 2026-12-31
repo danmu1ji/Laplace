@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include "gd.hpp"
+#include <mutex>
+#include <array>
 #include "timeline.hpp"
 
 #include <algorithm>
@@ -1220,6 +1222,65 @@ namespace ap::sim {
         g.preDone = true;
     }
 
+    namespace {
+        std::array<SwiftSeq, 64> g_swifts;
+        std::atomic<unsigned> g_swiftCount{1};
+        std::mutex g_swiftMx;
+    }
+
+    uint8_t swiftCode(std::string_view p1, std::string_view p2) {
+        if (p1.empty() && p2.empty()) return 0;
+        p1 = p1.substr(0, kMaxSwiftEvents);
+        p2 = p2.substr(0, kMaxSwiftEvents);
+        std::lock_guard<std::mutex> lock(g_swiftMx);
+        unsigned const n = g_swiftCount.load(std::memory_order_relaxed);
+        for (unsigned i = 1; i < n; ++i)
+            if (g_swifts[i].p1 == p1 && g_swifts[i].p2 == p2) return static_cast<uint8_t>(i << 2);
+        if (n >= g_swifts.size()) return 0;
+        g_swifts[n] = SwiftSeq{std::string(p1), std::string(p2)};
+        g_swiftCount.store(n + 1, std::memory_order_release);
+        return static_cast<uint8_t>(n << 2);
+    }
+
+    SwiftSeq const* swiftOf(uint8_t buttons) {
+        unsigned const i = buttons >> 2;
+        return i != 0 && i < g_swiftCount.load(std::memory_order_acquire) ? &g_swifts[i] : nullptr;
+    }
+
+    std::vector<uint8_t> parseRoute(std::string_view text) {
+        std::vector<uint8_t> out;
+        uint8_t code = 0;
+        for (size_t i = 0; i < text.size(); ++i) {
+            char const c = text[i];
+            if (c == '{') {
+                size_t const end = text.find('}', i);
+                if (end == std::string_view::npos) break;
+                std::string_view const body = text.substr(i + 1, end - i - 1);
+                size_t const comma = body.find(',');
+                code = swiftCode(body.substr(0, comma), comma == std::string_view::npos ? "" : body.substr(comma + 1));
+                i = end;
+            } else if (c >= '0' && c <= '3') {
+                out.push_back(static_cast<uint8_t>((c - '0') | code));
+                code = 0;
+            }
+        }
+        return out;
+    }
+
+    std::string routeText(std::vector<uint8_t> const& inputs) {
+        std::string out;
+        out.reserve(inputs.size());
+        for (uint8_t b : inputs) {
+            if (SwiftSeq const* s = swiftOf(b)) {
+                out += '{' + s->p1;
+                if (!s->p2.empty()) out += ',' + s->p2;
+                out += '}';
+            }
+            out += static_cast<char>('0' + (b & 3));
+        }
+        return out;
+    }
+
     // one physics step: inputs, triggers, players, collisions, rotation, camera
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps) {
         EventGameScope const evScope(&g);
@@ -1251,11 +1312,17 @@ namespace ap::sim {
         trigAfCommands(g, betweenSteps);
         if (!g.playerDied) {
             bool const modInputs = g.world && (g.world->modPlays || g.world->frameCadence > 1);
-            if (modInputs ? (buttonDown != g.p1Btn) : (buttonDown != g.p1.holdingJump))
-                handleButton(g, buttonDown, 1, true);
+            bool const heldBefore = modInputs ? g.p1Btn : g.p1.holdingJump;
+            SwiftSeq const* const swift = swiftOf(buttons);
+            bool held1 = heldBefore;
+            if (swift)
+                for (char c : swift->p1) handleButton(g, held1 = c == 'h', 1, true);
+            if (buttonDown != held1) handleButton(g, buttonDown, 1, true);
             g.p1Btn = buttonDown;
             if (g.twoPlayerMode) {
                 bool const button2 = (buttons & 2) != 0;
+                if (swift)
+                    for (char c : swift->p2) handleButton(g, g.p2Btn = c == 'h', 1, false);
                 if (button2 != g.p2Btn) {
                     g.p2Btn = button2;
                     handleButton(g, button2, 1, false);

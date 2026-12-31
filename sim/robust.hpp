@@ -38,6 +38,18 @@ namespace ap::sim {
         int recoveryCentered = 0;
     };
 
+    // Removes short releases and taps the path can do without (a late correction of a press made too early), keeping a
+    // change only if the replayed path still completes and takes at least as many portals. `removed` counts the press or
+    // release pairs taken out.
+    std::vector<uint8_t> tidyPlan(Game const& start, std::vector<uint8_t> const& inputs, double tps, int* removed = nullptr,
+                                  std::atomic<bool> const* cancel = nullptr, double budgetSeconds = 15.0,
+                                  Game const* rejoin = nullptr);
+
+    // Live play: tidies and centers `inputs` (played from `start`) from index `first` on, keeping every change only if
+    // the state after the last input stays exactly the same, so whatever was searched from there still holds.
+    void polishChunk(Game const& start, std::vector<uint8_t>& inputs, int first, bool tidy, bool center, int minPressGap,
+                     double tps, std::atomic<bool> const* cancel = nullptr);
+
     std::vector<uint8_t> robustifyPlan(Game const& start, std::vector<uint8_t> const& inputs, RobustOptions const& opt, RobustReport* report = nullptr, std::atomic<bool> const* cancel = nullptr);
 
 }

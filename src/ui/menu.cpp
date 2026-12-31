@@ -126,6 +126,17 @@ namespace ap::ui {
         // macros folder in the save dir
         std::filesystem::path macrosDir() { return ap::saveDir() / "macros"; }
 
+        // what the Anti-secret-way checkbox does, shown by its (i) button
+        void showAntiSecretInfo() {
+            FLAlertLayer::create(
+                nullptr, "Anti-secret-way",
+                "Makes the bot follow the level as the creator meant it.\n\n"
+                "It tries to go through <cy>every speed and game mode portal</c>, even one that changes nothing.\n"
+                "It also stays inside the intended corridor, and tries not to go around other portals.\n\n"
+                "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
+                "OK", nullptr, 360.f)->show();
+        }
+
         class SettingsPopup : public Window {
             struct NumberRow {
                 char const* key;
@@ -224,7 +235,7 @@ namespace ap::ui {
                     "Auto reset (live)",
                     "Fastest search",
                     "TPS Bypass (Hz)",
-                    "Center clicks (off.)",
+                    "Center clicks",
                     "Human clicks",
                     "Anti-secret-way",
                 };
@@ -243,6 +254,14 @@ namespace ap::ui {
                     toggler->setTag(i);
                     m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, ccp(baseX + 170.f, y));
                     m_toggles.push_back(toggler);
+
+                    if (std::string_view(kToggleKeys[i]) == "anti-secret-way") {
+                        auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+                        icon->setScale(.45f);
+                        auto* info = CCMenuItemSpriteExtra::create(icon, this, menu_selector(SettingsPopup::onAntiSecretInfo));
+                        float const end = tName->getScaledContentSize().width + 9.f;
+                        m_buttonMenu->addChildAtPosition(info, Anchor::Center, ccp(baseX + end, y));
+                    }
                 }
 
                 m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
@@ -270,6 +289,8 @@ namespace ap::ui {
                 }
                 refreshTpsNote();
             }
+
+            void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
 
             // - or + button
             void onStep(CCObject* sender) {
@@ -713,6 +734,16 @@ namespace ap::ui {
                 return 15.f + name->getScaledContentSize().width;
             }
 
+            // (i) button just right of a checkbox's text
+            void addInfo(CCPoint pos) {
+                auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+                icon->setScale(.45f);
+                auto* button = CCMenuItemSpriteExtra::create(icon, this, menu_selector(MenuPopup::onAntiSecretInfo));
+                m_buttonMenu->addChildAtPosition(button, Anchor::Center, pos);
+            }
+
+            void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+
             // section title
             void addHeader(char const* text, CCPoint pos) {
                 auto* title = CCLabelBMFont::create(text, "goldFont.fnt");
@@ -754,8 +785,9 @@ namespace ap::ui {
                 addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 20.f));
                 addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 0.f));
                 addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -20.f));
-                addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay, left + ccp(-80.f, -40.f),
-                         &m_antiSecretToggle);
+                float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay,
+                                                     left + ccp(-80.f, -40.f), &m_antiSecretToggle);
+                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -40.f));
                 addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -60.f),
                          &m_humanClicksToggle);
                 auto* keys = CCMenuItemSpriteExtra::create(wideButton("Keys", "GJ_button_04.png"), this, menu_selector(MenuPopup::onKeys));
