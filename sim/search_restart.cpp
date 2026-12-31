@@ -420,17 +420,7 @@ namespace ap::sim {
             spanReplay(span, g);
         }
         if (g.died) return false;
-        if (opt.playedTicks) {
-            // pruning below still compares with `prefix` as searched; only the published inputs are polished, and only
-            // well ahead of the player
-            std::vector<uint8_t> polished = prefix;
-            int const first = opt.playedTicks->load() + scaleTicks(60) - hard.back().g.tick;
-            polishChunk(hard.back().g, polished, std::max(0, first), opt.preferFewInputs,
-                        opt.centerClicks || opt.humanClicks, basePressGap, tps, cancel);
-            inputs.insert(inputs.end(), polished.begin(), polished.end());
-        } else {
-            inputs.insert(inputs.end(), prefix.begin(), prefix.end());
-        }
+        inputs.insert(inputs.end(), prefix.begin(), prefix.end());
         hard.push_back(Checkpoint{g, g.tick, inputs.size(), span});
         if (chkLevel() >= 2) {
             Game replay = start;

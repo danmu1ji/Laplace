@@ -712,6 +712,301 @@ namespace ap::sim {
             trigFillHashes(g);
             return !g.died && samePhys(g, *rejoin);
         }
+
+        // true if both games become exactly the same within `ticks` ticks of the plan from `from` on: the drawn angle of a
+        // wave, for one, takes some ticks to forget another way in
+        bool meets(Game x, Game y, std::vector<uint8_t> const& plan, int from, int ticks) {
+            int const end = std::min(static_cast<int>(plan.size()), from + ticks);
+            for (int t = from;; ++t) {
+                if (x.died || y.died || x.completed != y.completed) return false;
+                if (x.p1.y != y.p1.y || x.p2.y != y.p2.y) return false;
+                if (x.p1.rotation == y.p1.rotation && x.p2.rotation == y.p2.rotation) {
+                    trigFillHashes(x);
+                    trigFillHashes(y);
+                    if (samePhys(x, y)) return true;
+                }
+                if (t >= end || x.completed) return false;
+                stepTick(x, plan[static_cast<size_t>(t)]);
+                stepTick(y, plan[static_cast<size_t>(t)]);
+            }
+        }
+
+        // Takes short runs of a button out by moving the turns around them: the blip [e1, e2) goes away and its length is
+        // shared between the edge before (e0) and the edge after (e3). Only the ticks around it are played, and a change
+        // stays only if the state after them is exactly the old one, so the rest of the plan plays as before. A wave ends
+        // up at the same height for every share, up to rounding, and one of the shares usually lands on it exactly.
+        int absorbBlips(Game const& start, std::vector<uint8_t>& plan, int first, int shortTicks, int maxWindow,
+                        std::atomic<bool> const* cancel, std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) {
+            int const size = static_cast<int>(plan.size());
+            int removed = 0;
+            auto late = [&] { return isSet(cancel) || std::chrono::steady_clock::now() > deadline; };
+            for (int bit = 0; bit < 2; ++bit) {
+                uint8_t const mask = static_cast<uint8_t>(1u << bit);
+                std::vector<int> edges;
+                for (int t = std::max(1, first); t < size; ++t)
+                    if ((plan[static_cast<size_t>(t)] ^ plan[static_cast<size_t>(t - 1)]) & mask) edges.push_back(t);
+                Game cur = start;
+                int curTick = 0;
+                std::vector<uint8_t> window;
+                for (size_t k = 1; k + 2 < edges.size() && !late();) {
+                    int const e0 = edges[k - 1];
+                    int const e1 = edges[k];
+                    int const e2 = edges[k + 1];
+                    int const e3 = edges[k + 2];
+                    int const len = e2 - e1;
+                    int const before = k >= 2 ? edges[k - 2] : first;
+                    int const after = k + 3 < edges.size() ? edges[k + 3] : size;
+                    int const from = std::max({curTick, first, e0 - len});
+                    int const end = e3 + len + 1;
+                    if (from > e0 || len > shortTicks || end > size || end - from > maxWindow) {
+                        ++k;
+                        continue;
+                    }
+                    for (; curTick < from && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                    if (cur.died || cur.completed) break;
+                    Game ref = cur;
+                    for (int t = from; t < end && !ref.died && !ref.completed; ++t) stepTick(ref, plan[static_cast<size_t>(t)]);
+                    if (ref.died || ref.completed) break;
+                    bool const on = (plan[static_cast<size_t>(e1)] & mask) != 0;
+                    bool done = false;
+                    int const step = std::max(1, len / 12);
+                    // signs of the two moves: later / earlier in plain flight, the others across a gravity change
+                    for (auto const [s0, s3] : {std::pair{1, -1}, {-1, 1}, {1, 1}, {-1, -1}}) {
+                        for (int share = 0; share <= len && !done && !late(); share += step) {
+                            int const n0 = e0 + s0 * share;
+                            int const n3 = e3 + s3 * (len - share);
+                            if (n0 < from || n3 <= n0 || n3 >= end) continue;
+                            if ((s0 < 0 && share > 0 && n0 - before <= len) || (s3 > 0 && share < len && after - n3 <= len)) continue;
+                            window.assign(plan.begin() + from, plan.begin() + end);
+                            for (int t = std::min(e0, n0); t < std::max(e3, n3); ++t) {
+                                uint8_t& b = window[static_cast<size_t>(t - from)];
+                                bool const held = (t >= n0 && t < n3) ? !on : on;
+                                b = static_cast<uint8_t>(held ? (b | mask) : (b & ~mask));
+                            }
+                            bool swifts = false;
+                            for (int t = from; t < end && !swifts; ++t)
+                                swifts = swiftOf(plan[static_cast<size_t>(t)]) &&
+                                         window[static_cast<size_t>(t - from)] != plan[static_cast<size_t>(t)];
+                            if (swifts) continue;
+                            Game g = cur;
+                            for (uint8_t b : window) {
+                                stepTick(g, b);
+                                if (g.died || g.completed) break;
+                            }
+                            if (g.died || g.completed || g.p1.y != ref.p1.y || g.p2.y != ref.p2.y) continue;
+                            if (!meets(g, ref, plan, end, shortTicks * 6)) continue;
+                            std::copy(window.begin(), window.end(), plan.begin() + from);
+                            edges[k - 1] = n0;
+                            edges[k + 2] = n3;
+                            edges.erase(edges.begin() + static_cast<long>(k), edges.begin() + static_cast<long>(k) + 2);
+                            ++removed;
+                            done = true;
+                        }
+                        if (done || late()) break;
+                    }
+                    // the run before the merged one may be the next to go
+                    if (!done) ++k;
+                    else if (k > 1) --k;
+                }
+            }
+            return removed;
+        }
+
+        // Smooths a stretch flown as a wave: finds, tick by tick, the inputs with the fewest and longest runs of one
+        // button that reach exactly the state of the plan at the end of the stretch. The other button stays as it is.
+        struct WaveSmoother {
+            struct Node {
+                Game g;
+                int parent;
+                int edge;     // tick of the last change of the button
+                float cost;   // edges and short runs so far
+                bool on;
+                bool flipped = false;  // gravity changed on the last tick: the button may change with it
+            };
+            struct Step {
+                int parent;
+                bool on;
+            };
+
+            uint8_t mask = 1;
+            double tps = 240.0;
+            int shortTicks = 36;
+            size_t maxNodes = 1200;
+
+            // what a run of `len` ticks costs: 1 for its edge, up to 7 more when it is short
+            float runCost(int len) const {
+                float const x = std::min(1.f, static_cast<float>(len) / static_cast<float>(shortTicks));
+                return 1.f + 7.f * (1.f - x) * (1.f - x);
+            }
+
+            Player const& flyer(Game const& g) const { return mask == 2 ? g.p2 : g.p1; }
+
+            bool flying(Game const& g) const {
+                if (g.isPlatformer || g.p1.isSideways) return false;
+                if (mask == 2) return g.isDualMode && g.p2.isDart;
+                return g.p1.isDart && (g.twoPlayerMode || !g.isDualMode || g.p2.isDart);
+            }
+
+            float planCost(std::vector<uint8_t> const& plan, int from, int end, int edge, int endEdge) const {
+                float cost = 0;
+                bool on = plan[static_cast<size_t>(from - 1)] & mask;
+                for (int t = from; t < end; ++t) {
+                    bool const now = plan[static_cast<size_t>(t)] & mask;
+                    if (now == on) continue;
+                    cost += runCost(t - edge);
+                    edge = t;
+                    on = now;
+                }
+                return cost + runCost(endEdge - edge);
+            }
+
+            // state before tick `from`, the plan between `from` and `end`; true if it found a smoother way
+            bool smooth(Game const& start, Game const& target, std::vector<uint8_t>& plan, int from, int end, int edge,
+                        int endEdge, float maxStep, int stride, std::atomic<bool> const* cancel,
+                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) const {
+                float const old = planCost(plan, from, end, edge, endEdge);
+                auto held = [&](int t) { return (plan[static_cast<size_t>(t)] & mask) != 0; };
+                std::vector<Node> cur, next;
+                std::vector<std::vector<Step>> steps;
+                cur.push_back({start, -1, edge, 0.f, (plan[static_cast<size_t>(from - 1)] & mask) != 0});
+                std::unordered_map<uint64_t, int> seen;
+                float const goalY = flyer(target).y;
+                for (int t = from; t < end; ++t) {
+                    if (isSet(cancel) || std::chrono::steady_clock::now() > deadline) return false;
+                    next.clear();
+                    seen.clear();
+                    bool const turn = (t - from) % stride == 0 || held(t) != held(t - 1);
+                    float const reach = maxStep * static_cast<float>(end - t - 1) + 0.5f;
+                    uint8_t const base = static_cast<uint8_t>(plan[static_cast<size_t>(t)] & ~mask);
+                    for (size_t i = 0; i < cur.size(); ++i) {
+                        Node& n = cur[i];
+                        bool const mayTurn = turn || n.flipped;
+                        bool const wasDown = flyer(n.g).isUpsideDown;
+                        for (int flip = 0; flip <= (mayTurn ? 1 : 0); ++flip) {
+                            bool const on = n.on != (flip != 0);
+                            float const cost = n.cost + (flip ? runCost(t - n.edge) : 0.f);
+                            // the run still open costs at least what it would if it went on to the end
+                            int const age = flip ? t : n.edge;
+                            if (cost + runCost(endEdge - age) >= old - 0.5f) continue;
+                            Node child{flip || !mayTurn ? std::move(n.g) : n.g, static_cast<int>(i), age, cost, on};
+                            stepTick(child.g, static_cast<uint8_t>(on ? (base | mask) : base));
+                            if (child.g.died || child.g.completed || !flying(child.g)) continue;
+                            float const y = flyer(child.g).y;
+                            if (std::fabs(y - goalY) > reach) continue;
+                            Player const& p = flyer(child.g);
+                            child.flipped = p.isUpsideDown != wasDown;
+                            uint64_t const key = (static_cast<uint64_t>(std::llround(static_cast<double>(y) * 256.0)) << 4) ^
+                                                 (on ? 1u : 0u) ^ (p.isUpsideDown ? 2u : 0u) ^ (p.vehicleSize < 1.f ? 4u : 0u);
+                            float const worth = cost + runCost(t + 1 - age);
+                            auto const [it, fresh] = seen.try_emplace(key, static_cast<int>(next.size()));
+                            if (fresh) {
+                                next.push_back(std::move(child));
+                                continue;
+                            }
+                            Node& other = next[static_cast<size_t>(it->second)];
+                            if (worth < other.cost + runCost(t + 1 - other.edge)) other = std::move(child);
+                        }
+                    }
+                    if (next.empty() || next.size() > maxNodes) return false;
+                    auto& layer = steps.emplace_back();
+                    layer.reserve(next.size());
+                    for (Node const& n : next) layer.push_back({n.parent, n.on});
+                    cur.swap(next);
+                }
+                int best = -1;
+                float bestCost = old - 0.5f;
+                bool const endOn = (plan[static_cast<size_t>(end - 1)] & mask) != 0;
+                for (size_t i = 0; i < cur.size(); ++i) {
+                    Node& n = cur[i];
+                    float const cost = n.cost + runCost(endEdge - n.edge);
+                    if (n.on != endOn || cost >= bestCost || n.g.p1.y != target.p1.y || n.g.p2.y != target.p2.y) continue;
+                    if (!meets(n.g, target, plan, end, shortTicks * 6)) continue;
+                    best = static_cast<int>(i);
+                    bestCost = cost;
+                }
+                if (best < 0) return false;
+                for (int t = end - 1; t >= from; --t) {
+                    Step const s = steps[static_cast<size_t>(t - from)][static_cast<size_t>(best)];
+                    uint8_t& b = plan[static_cast<size_t>(t)];
+                    b = static_cast<uint8_t>(s.on ? (b | mask) : (b & ~mask));
+                    best = s.parent;
+                }
+                return true;
+            }
+        };
+
+        // smooths the wave stretches of `plan` around their short runs, from index `first` on
+        int smoothWaves(Game const& start, std::vector<uint8_t>& plan, int first, double tps, int shortTicks,
+                        std::atomic<bool> const* cancel,
+                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) {
+            int const size = static_cast<int>(plan.size());
+            int const half = std::max(8, static_cast<int>(tps * 0.3));
+            int const stride = std::max(1, static_cast<int>(std::lround(tps / 240.0)));
+            int changed = 0;
+            for (int bit = 0; bit < (start.twoPlayerMode ? 2 : 1); ++bit) {
+                WaveSmoother w;
+                w.mask = static_cast<uint8_t>(1u << bit);
+                w.tps = tps;
+                w.shortTicks = shortTicks;
+                auto held = [&](int t) { return (plan[static_cast<size_t>(t)] & w.mask) != 0; };
+                Game cur = start;
+                int curTick = 0;
+                int done = std::max(1, first);  // everything before is settled
+                while (!isSet(cancel) && std::chrono::steady_clock::now() < deadline) {
+                    // next short run
+                    int a = done;
+                    int b = size;
+                    for (; a < size; a = b) {
+                        while (a < size && held(a) == held(a - 1)) ++a;
+                        for (b = a + 1; b < size && held(b) == held(b - 1);) ++b;
+                        if (b >= size || b - a <= shortTicks / 2) break;
+                    }
+                    if (a >= size || b >= size) break;
+                    done = b;
+                    int from = std::max({curTick, first, 1, a - half / 2});
+                    for (; curTick < from && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                    if (cur.died || cur.completed) break;
+                    // the part around the run where the plan flies as a wave, without swifts
+                    Game g = cur;
+                    int waveFrom = w.flying(g) ? from : -1;
+                    int end = -1;
+                    Game startOf = cur;
+                    Game target = cur;
+                    float maxStep = 0;
+                    for (int t = from; t < std::min(size, a + half * 2); ++t) {
+                        float const y = w.flyer(g).y;
+                        stepTick(g, plan[static_cast<size_t>(t)]);
+                        bool const ok = !g.died && !g.completed && w.flying(g) && !swiftOf(plan[static_cast<size_t>(t)]);
+                        if (!ok) {
+                            if (t >= a) break;
+                            waveFrom = -1;
+                            if (g.died || g.completed) break;
+                            continue;
+                        }
+                        if (waveFrom < 0) {
+                            waveFrom = t + 1;
+                            startOf = g;
+                            maxStep = 0;
+                            continue;
+                        }
+                        maxStep = std::max(maxStep, std::fabs(w.flyer(g).y - y));
+                        if (t + 1 > b) {
+                            end = t + 1;
+                            target = g;
+                        }
+                    }
+                    if (waveFrom < 0 || waveFrom >= a || end < 0) continue;
+                    int edge = waveFrom - 1;
+                    while (edge > 0 && held(edge) == held(edge - 1)) --edge;
+                    int endEdge = end;
+                    while (endEdge < size && held(endEdge) == held(end - 1)) ++endEdge;
+                    if (w.smooth(startOf, target, plan, waveFrom, end, edge, endEdge, maxStep * 1.01f, stride, cancel, deadline))
+                        ++changed;
+                    done = std::max(b, std::min(end, a + half * 5 / 4));
+                }
+            }
+            return changed;
+        }
     }
 
     std::vector<uint8_t> tidyPlan(Game const& start, std::vector<uint8_t> const& inputs, double tps, int* removed,
@@ -723,6 +1018,9 @@ namespace ap::sim {
         auto const deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(budgetSeconds);
         int wanted = 0;
         if (!finishes(start, {}, plan, 0, wanted, cancel, rejoin)) return inputs;
+        int const absorbed = absorbBlips(start, plan, 0, shortTicks, shortTicks * 8, cancel, deadline);
+        int const smoothed = smoothWaves(start, plan, 0, tps, shortTicks, cancel, deadline);
+        if (removed) *removed += absorbed + smoothed;
 
         // a swift stays only where the plan needs it
         {
@@ -806,7 +1104,7 @@ namespace ap::sim {
     }
 
     void polishChunk(Game const& start, std::vector<uint8_t>& inputs, int first, bool tidy, bool center, int minPressGap,
-                     double tps, std::atomic<bool> const* cancel) {
+                     double tps, double tidySeconds, std::atomic<bool> const* cancel) {
         int const size = static_cast<int>(inputs.size());
         if ((!tidy && !center) || first < 0 || size - first < 4) return;
         Game from = start;
@@ -818,8 +1116,7 @@ namespace ap::sim {
         if (end.died) return;
         trigFillHashes(end);
         std::vector<uint8_t> out = tail;
-        // the player is waiting: give up on the rest after 50 ms
-        if (tidy) out = tidyPlan(from, out, tps, nullptr, cancel, 0.05, &end);
+        if (tidy) out = tidyPlan(from, out, tps, nullptr, cancel, tidySeconds, &end);
         if (center) {
             RobustOptions opt;
             opt.minPressGap = std::max(1, minPressGap);

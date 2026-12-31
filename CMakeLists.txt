@@ -29,6 +29,7 @@ add_library(${PROJECT_NAME} SHARED
     sim/slopes.cpp
     sim/world.cpp
     sim/recording.cpp
+    sim/live_polish.cpp
     sim/robust.cpp
     sim/search.cpp
     sim/search_archive.cpp

@@ -1,6 +1,7 @@
 // Beam search for a full input path through the level, offline and live (several threads). This file has the
 // entry point, the setup of a run and its main loop; the other search_*.cpp files have the level maps, the costs and the stages of one tick.
 
+#include "live_polish.hpp"
 #include "search_internal.hpp"
 #include "robust.hpp"
 #if defined(__linux__)
@@ -1017,6 +1018,19 @@ namespace ap::sim {
         if (archiveAllowed(start, opt, cancel)) return searchWithArchive(start, opt, cancel, progress);
         SearchResult result;
         int threads = 1;
+        if (opt.playedTicks && opt.onPrefix && !(start.world && start.world->platformer)) {
+            double const tps = searchTps(start, opt);
+            LivePolish polish(start, opt, tps, pressGapAt(opt, tps), cancel);
+            SearchOptions live = opt;
+            live.onPrefix = [&](std::vector<uint8_t> const& route) { polish.publish(route); };
+            {
+                SearchRun run(start, live, cancel, progress);
+                result = run.run();
+            }
+            if (result.success) result.inputs = polish.finish(result.inputs);
+            result.presses = countPresses(result.inputs, heldButtons(start));
+            return result;
+        }
         {
             SearchRun run(start, opt, cancel, progress);
             result = run.run();
