@@ -3,9 +3,9 @@
 
 #include "archive.hpp"
 #include "search_internal.hpp"
+#include "swift.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -14,7 +14,6 @@
 #include <new>
 #include <numeric>
 #include <optional>
-#include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_set>
@@ -35,7 +34,6 @@ namespace ap::sim {
         constexpr float kAwayReach = 300.f;
         constexpr float kBackJump = 6000.f;     // a teleport this far back loops
         constexpr int kMaxShift = 20;
-        constexpr int kMaxPresses = 3;
 
         double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
@@ -150,82 +148,9 @@ namespace ap::sim {
             return n;
         }
 
-        // Is a player on an orb that fires again on every tick with a new press? One swift a tick is then worth as much as
-        // the first, so the token bucket does not count them.
-        bool onMultiOrb(Game const& g, int player) {
-            auto touches = [&](Player const& p) {
-                return std::any_of(p.touchingRings.begin(), p.touchingRings.end(),
-                                   [&](int uid) {
-                                       int const i = g.world->indexOfUid(uid);
-                                       return i >= 0 && g.world->objs[static_cast<size_t>(i)].multiActivate;
-                                   });
-            };
-            if (g.isDualMode && !g.twoPlayerMode) return touches(g.p1) || touches(g.p2);
-            return touches(player ? g.p2 : g.p1);
-        }
-
-        // Swifts worth trying, per player: they alternate and start opposite to the held state.
-        class ArchiveSwifts {
-        public:
-            explicit ArchiveSwifts(SwiftLimits const& limits) : m_max(limits.on ? std::min(limits.maxPressesPerTick, kMaxPresses) : 0) {
-                for (int player = 0; player < 2; ++player)
-                    for (bool held : {false, true}) {
-                        std::string seq;
-                        for (int k = 0; k < kMaxPresses * 2 + 1; ++k) {
-                            seq += ((k & 1) == 0) != held ? 'h' : 'r';
-                            // the longest one starting held ends with a release after the last press
-                            if (seq.size() < 2 || presses(held, k) > m_max) continue;
-                            m_codes[player][held][static_cast<size_t>(k)] = player ? swiftCode("", seq) : swiftCode(seq, "");
-                        }
-                    }
-            }
-
-            bool on() const { return m_max > 0; }
-
-            // calls add(buttons) for each swift of a player; bit is the player's button, other the button of the other one
-            template <class F>
-            void offer(Game const& g, int player, bool held, bool both, bool clicksCount, bool multiOrb, uint8_t other, F&& add) const {
-                int targets = 0;
-                bool dash = false;
-                bool flap = false;
-                auto look = [&](Player const& p) {
-                    bool const flies = p.isShip || p.isDart || p.isBird || p.isSwing;
-                    targets += static_cast<int>(p.touchingRings.size()) + (p.isOnGround && !flies ? 1 : 0);
-                    dash = dash || p.isDashing;
-                    flap = flap || p.isBird || p.isSwing;
-                };
-                if (both || player == 0) look(g.p1);
-                if (both || player == 1) look(g.p2);
-                if (multiOrb) targets = std::max(targets, 2);
-                int const most = std::clamp(targets, 1, m_max);
-                uint8_t const bit = static_cast<uint8_t>(1u << player);
-                auto put = [&](int k) {
-                    uint8_t const code = m_codes[player][held][static_cast<size_t>(k)];
-                    bool const endsHeld = ((k & 1) == 0) != held;
-                    if (code) add(static_cast<uint8_t>(code | other | (endsHeld ? bit : 0)));
-                };
-                if (!held) {
-                    if (targets == 0 && !clicksCount) return;
-                    for (int k = 1; presses(false, k) <= most && k < kMaxPresses * 2; ++k) put(k);
-                } else {
-                    if (targets == 0 && !dash && !flap && !clicksCount) return;
-                    put(1);
-                    if (targets == 0 && !dash) return;
-                    for (int k = 2; presses(true, k) <= most && k <= kMaxPresses * 2; ++k) put(k);
-                }
-            }
-
-        private:
-            // presses among the first k + 1 events
-            static int presses(bool held, int k) { return held ? (k + 1) / 2 : k / 2 + 1; }
-
-            int m_max;
-            uint8_t m_codes[2][2][kMaxPresses * 2 + 1] = {};
-        };
-
         struct State {
             Game g;
-            std::array<float, 2> tokens{};
+            PressMeters meters;
             int away = 0;  // ticks outside the level
         };
 
@@ -290,11 +215,11 @@ namespace ap::sim {
         int layerTicks = 60;
         int awayTicks = 120;
         int awayMaxTicks = 1200;
-        float tokensPerTick = 0.f;
         bool checkMenus = false;
         float endZoneX = std::numeric_limits<float>::infinity();
         LevelPresence presence;
-        ArchiveSwifts swifts;
+        SwiftRules rules;
+        SwiftTable swifts;
         std::vector<Worker> workers;
 
         mutable std::mutex mx;
@@ -311,7 +236,7 @@ namespace ap::sim {
         std::atomic<bool> improved{false};
         std::atomic<long long> steps{0};
 
-        Impl(Game const& from, ArchiveOptions const& options) : opt(options), start(from), swifts(options.swift) {
+        Impl(Game const& from, ArchiveOptions const& options) : opt(options), start(from) {
             World const* const world = start.world;
             tps = opt.tps == 240.0 && world && world->tps != 240.0 ? world->tps : opt.tps;
             if (!(tps > 0.0) || !std::isfinite(tps)) tps = 240.0;
@@ -319,7 +244,8 @@ namespace ap::sim {
             layerTicks = ticks(kLayerSeconds);
             awayTicks = ticks(kAwaySeconds);
             awayMaxTicks = ticks(kAwayMaxSeconds);
-            tokensPerTick = static_cast<float>(std::max(0.0, opt.swift.perSecond) / tps);
+            rules = SwiftRules(opt.swift, tps, opt.maxCps);
+            if (rules.on) swifts.fill(rules.maxPresses);
             if (world && !world->platformer) {
                 checkMenus = !world->menus.empty() || !world->ldmTouch.empty();
                 presence.build(*world);
@@ -330,7 +256,6 @@ namespace ap::sim {
             for (size_t i = 0; i < workers.size(); ++i) workers[i].rng = mix(opt.seed, i);
             State root;
             root.g = start;
-            root.tokens.fill(static_cast<float>(opt.swift.burst));
             layers.resize(1);
             store(0, root, nullptr);
             verified.x = start.p1.x;
@@ -338,15 +263,6 @@ namespace ap::sim {
         }
 
         bool stopping() const { return stop.load(std::memory_order_relaxed); }
-
-        // token bucket after a tick; `free`: the players whose swifts did not count
-        void refill(State& n, uint8_t act, std::array<bool, 2> free) const {
-            SwiftSeq const* const s = swiftOf(act);
-            for (size_t p = 0; p < 2; ++p) {
-                bool const used = s && !free[p] && !(p ? s->p2 : s->p1).empty();
-                n.tokens[p] = std::max(0.f, std::min(static_cast<float>(opt.swift.burst), n.tokens[p] + tokensPerTick) - (used ? 1.f : 0.f));
-            }
-        }
 
         // counts the ticks a state spent away from every gameplay object
         int awayAfter(Game const& g, int away) const {
@@ -429,7 +345,7 @@ namespace ap::sim {
                 bytes += s.bytes;
             }
             f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], bytes / std::max<size_t>(1, roots.size()));
-            f.swifts = swifts.on() && w.random() % 2 == 0;
+            f.swifts = rules.on && w.random() % 2 == 0;
             f.active = true;
             if (workers.size() > 1) {
                 for (size_t i = 0; i < f.nCur; ++i) trigLocalize(f.cur[i].g, w.local);
@@ -461,26 +377,24 @@ namespace ap::sim {
         // steps the children of one state, false when one completes the level
         bool expand(Worker& w, State& p) {
             Flood& f = w.flood;
-            Game const& g = p.g;
+            Game& g = p.g;
             bool const two = g.twoPlayerMode && g.isDualMode;
-            std::array<bool, 2> free{};
-            uint8_t acts[64];
+            uint8_t const held = heldButtons(g);
+            int const tick = g.tick;
+            uint8_t acts[kMaxActs];
             int n = 0;
-            for (int b = 0; b < (two ? 4 : 2); ++b) acts[n++] = static_cast<uint8_t>(b);
+            // no gap between plain presses, like the last rungs of the beam: they are limited around swifts only
+            for (int b = 0; b < (two ? 4 : 2); ++b) {
+                bool const ok = (!(b & 1 & ~held) || p.meters[0].allows(tick, 1, false, rules)) &&
+                                (!(b & 2 & ~held) || p.meters[1].allows(tick, 1, false, rules));
+                if (ok) acts[n++] = static_cast<uint8_t>(b);
+            }
             if (f.swifts) {
                 bool clicksCount = false;
                 if (g.trig.on)
                     for (TouchAction const& a : g.trig.r().touches) clicksCount = clicksCount || (!a.stopped && !a.paused);
-                bool const modInputs = g.world && (g.world->modPlays || g.world->frameCadence > 1);
-                free = {onMultiOrb(g, 0), two && onMultiOrb(g, 1)};
-                auto add = [&](uint8_t b) { acts[n++] = b; };
-                bool const held1 = modInputs ? g.p1Btn : g.p1.holdingJump;
-                for (int other = 0; other < (two ? 2 : 1); ++other) {
-                    if (free[0] || p.tokens[0] >= 1.f)
-                        swifts.offer(g, 0, held1, g.isDualMode && !two, clicksCount, free[0], static_cast<uint8_t>(other << 1), add);
-                    if (two && (free[1] || p.tokens[1] >= 1.f))
-                        swifts.offer(g, 1, g.p2Btn, false, clicksCount, free[1], static_cast<uint8_t>(other), add);
-                }
+                offerSwifts(g, two, clicksCount, swifts, rules, p.meters, tick, [](int, bool) { return true; },
+                            [&](uint8_t b) { acts[n++] = b; });
             }
             bool const look = (f.tick + 1) % kAwayStride == 0;
             for (int a = 0; a < n; ++a) {
@@ -501,7 +415,7 @@ namespace ap::sim {
                 Cell const cell = cellOf(c.g);
                 int& known = f.seen[exactKey(c.g, cell)];
                 if (known++) continue;
-                refill(c, acts[a], free);
+                noteTick(c.meters, tick, held, acts[a], rules);
                 if (look) c.away = awayAfter(c.g, c.away);
                 if (c.away > awayMaxTicks) continue;
                 f.anyInside = f.anyInside || c.away < awayTicks;
@@ -676,10 +590,9 @@ namespace ap::sim {
         std::vector<uint8_t> acts;
         int tick = 0;
         for (uint8_t b : inputs) {
-            std::array<bool, 2> const free{onMultiOrb(n.g, 0), n.g.isDualMode && onMultiOrb(n.g, 1)};
+            noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
             stepTick(n.g, b);
             if (n.g.died) break;
-            m.refill(n, b, free);
             if ((tick + 1) % kAwayStride == 0) n.away = m.awayAfter(n.g, n.away);
             acts.push_back(b);
             ++tick;

@@ -177,6 +177,7 @@ namespace ap::sim {
             return held;
         };
         if (swiftRules.on) {
+            noteAll(opt.priorInputs, fixedMeters, meterTick - static_cast<int>(opt.priorInputs.size()), 0);
             fixedHeld = noteAll(inputs, fixedMeters, meterTick, startHeld);
             meterTick += static_cast<int>(inputs.size());
         }

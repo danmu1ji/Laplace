@@ -61,6 +61,7 @@ namespace ap::sim {
         float awayRy = 300.f;
         bool revisitKill = true;
         std::vector<std::array<float, 3>> priorPath;
+        std::vector<uint8_t> priorInputs;  // played before the start state, their presses count for the swift limits
         std::vector<int> mustTouch;
         bool pruneVoid = true;
         bool learnTouch = true;
@@ -185,6 +186,10 @@ namespace ap::sim {
         bool writesGated = false;
         int extraPersistChanges = 0;
     };
+
+    struct SwiftRules;
+    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
 
     bool menuViolation(Game const& g);
     bool menuGoalReached(Game const& g);

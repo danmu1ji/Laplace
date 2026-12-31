@@ -31,6 +31,7 @@ namespace ap::sim {
                     stepTick(from, b);
                     opt.priorPath.push_back({from.p1.x, from.p1.y, static_cast<float>(from.tick)});
                 }
+                opt.priorInputs.insert(opt.priorInputs.end(), prefix.begin(), prefix.end());
                 if (options.onPrefix && !prefix.empty())
                     opt.onPrefix = [this, &options](std::vector<uint8_t> const& tail) { options.onPrefix(withPrefix(tail)); };
             }
@@ -98,7 +99,7 @@ namespace ap::sim {
             r.startTick = start.tick;
             r.inputs = std::move(route);
             r.endTick = r.startTick + static_cast<int>(r.inputs.size());
-            r.presses = countPresses(start, r.inputs);
+            r.presses = countPresses(r.inputs, heldButtons(start));
             r.stats = dropped;
             r.stats.ticksSimulated += archiveSteps;
             r.stats.archiveRuns = runs;
@@ -162,6 +163,7 @@ namespace ap::sim {
                 o.threads = threads;
                 o.memoryMb = opt.archiveMemoryMb;
                 o.swift = opt.swift;
+                o.maxCps = swiftRulesOf(opt, tps).maxCps;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);
