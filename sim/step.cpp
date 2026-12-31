@@ -570,7 +570,13 @@ namespace ap::sim {
             playerWillSwitchMode(g, p, object);
             return;
         }
-        if (p.uniqueID == g.p2.uniqueID) copyAttributes(g, g.p1, g.p2);
+        if (p.uniqueID == g.p2.uniqueID) {
+            copyAttributes(g, g.p1, g.p2);
+            // the drawn angle too, a tilted portal is touched by the tilted box
+            g.p1.rotation = g.p2.rotation;
+            g.p1.rotUncertain = g.p2.rotUncertain;
+            g.p1.rotUnc = g.p2.rotUnc;
+        }
         g.p2.isHidden = true;
         releaseAllButtons(g, g.p2);
         g.lastActivatedPortal2 = 0;
