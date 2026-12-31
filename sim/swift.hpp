@@ -94,9 +94,10 @@ namespace ap::sim {
         int presses = 0;
         bool heldToReleased = true;
     };
-    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, bool multiOrb);
-    // true if the player touches an orb that can fire several times
-    bool touchesMultiOrb(Game& g, Player const& p);
+    // multiPresses: from multiOrbPresses
+    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, int multiPresses);
+    // presses in a tick that an orb which can fire several times is worth to the player, 0 when none is touched
+    int multiOrbPresses(Game& g, Player const& p);
 
     // Calls add(buttons) for each swift worth trying at a state and within the rules. `twoButtons`: each player has a
     // button; ready(player, multiOrb): may this player press now at all?
@@ -107,11 +108,13 @@ namespace ap::sim {
         for (int player = 0; player < (twoButtons ? 2 : 1); ++player) {
             bool const held = player == 0 ? game.p1Btn : game.p2Btn;
             bool const both = game.isDualMode && !twoButtons;
-            bool const multiOrb = touchesMultiOrb(game, player == 0 ? game.p1 : game.p2) || (both && touchesMultiOrb(game, game.p2));
+            int multiPresses = multiOrbPresses(game, player == 0 ? game.p1 : game.p2);
+            if (both) multiPresses = std::max(multiPresses, multiOrbPresses(game, game.p2));
+            bool const multiOrb = multiPresses > 0;
             if (!ready(player, multiOrb)) continue;
-            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount, multiOrb);
+            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount, multiPresses);
             if (both) {
-                SwiftUse const other = swiftUse(game.p2, held, clicksCount, multiOrb);
+                SwiftUse const other = swiftUse(game.p2, held, clicksCount, multiPresses);
                 if (other.presses > use.presses) use.presses = other.presses;
                 use.heldToReleased |= other.heldToReleased;
             }

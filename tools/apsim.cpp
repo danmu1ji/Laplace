@@ -5478,8 +5478,9 @@ namespace {
             int allowed = 0;
             for (int i = 0; i < 8; ++i) {
                 bool const touched = g.p1.touchingRings.count(uid) != 0;
-                bool const free = touchesMultiOrb(g, g.p1);
-                if (free && swiftUse(g.p1, i > 0, false, free).presses >= 1 && meter.allows(g.tick, 1, true, rules, free)) ++allowed;
+                int const worth = multiOrbPresses(g, g.p1);
+                bool const free = worth > 0;
+                if (free && swiftUse(g.p1, i > 0, false, worth).presses >= 1 && meter.allows(g.tick, 1, true, rules, free)) ++allowed;
                 meter.note(g.tick, 1, true, rules);
                 stepTick(g, i == 0 ? 1 : static_cast<uint8_t>(1 | swiftCode("rh", "")));
                 if (touched && std::fabs(g.p1.yVelocity) > 5.0) ++fired;
@@ -5488,6 +5489,32 @@ namespace {
             check(multi ? fired == 8 && allowed == 8 : fired <= 1 && allowed == 0,
                   multi ? "swift : a multi-activate orb fires on consecutive ticks, past the burst budget"
                         : "swift : a plain orb fires once and gets no free run");
+        }
+        // on the ground: which orbs need a third press in the tick for their second firing
+        {
+            bool ok = true;
+            for (int type : {YellowJumpRing, PinkJumpRing, RedJumpRing, GravityRing, GravityDashRing, DropRing, CustomRing, DashRing}) {
+                World floor = w;
+                Obj orb = makeEffect(100, 36, type, 400.f, 105.f, 60.f, 60.f);
+                orb.multiActivate = true;
+                floor.objs.push_back(orb);
+                floor.build();
+                Game g;
+                setupGame(g, floor);
+                while (g.p1.touchingRings.count(100) == 0 && !g.completed) stepTick(g, 0);
+                int const want = type == DropRing || type == CustomRing || type == DashRing ? 3 : 2;
+                SwiftTable table;
+                table.fill(kMaxPressesPerTick);
+                SwiftLimits five;
+                five.maxPressesPerTick = kMaxPressesPerTick;
+                int offered = 0;
+                offerSwifts(g, false, false, table, SwiftRules(five, 240.0, 60), PressMeters{}, g.tick, [](int, bool) { return true; },
+                            [&](uint8_t b) { offered = std::max(offered, pressesInTick(b, 0, false)); });
+                ok = ok && g.p1.isOnGround && multiOrbPresses(g, g.p1) == want && offered == want;
+                g.p1.isOnGround = false;
+                ok = ok && multiOrbPresses(g, g.p1) == 2;
+            }
+            check(ok, "swift : a multi-activate orb gets 2 presses a tick, on the ground 3 for drop, custom and dash orbs");
         }
         PressMeter spent;
         for (int t = 0; t < 12; ++t) spent.note(t, 1, true, rules);

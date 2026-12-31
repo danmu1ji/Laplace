@@ -10,7 +10,7 @@
 
 namespace ap::sim {
     namespace {
-        constexpr double kFirstStuckSeconds = 15.0;  // time without progress before the first beam makes room for the archive
+        constexpr double kFirstStuckSeconds = 25.0;  // no progress for so long: the archive gets a turn (solved levels stall for up to 20 s)
         constexpr double kStuckSeconds = 2.0;        // same for a beam that started from a prefix of the archive
         constexpr double kArchiveSeconds = 5.0;      // first turn of the archive while a stuck beam waits
         constexpr double kPastSeconds = 2.0;         // level time past the spot before the beam gets the prefix

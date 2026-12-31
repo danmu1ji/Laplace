@@ -177,22 +177,28 @@ namespace ap::sim {
             }
     }
 
-    bool touchesMultiOrb(Game& g, Player const& p) {
+    // The orb fires in a press, and again in the collision pass after a later press when the button ends held (hrh). On
+    // the ground a drop, custom or dash orb leaves the player there, so the second press jumps and a third is needed.
+    int multiOrbPresses(Game& g, Player const& p) {
+        bool const ground = p.isOnGround && !(p.isShip || p.isBird || p.isDart || p.isSwing);
+        int most = 0;
         for (int uid : p.touchingRings)
-            if (GObj const orb = g.objByUid(uid); orb && orb.o->multiActivate) return true;
-        return false;
+            if (GObj const orb = g.objByUid(uid); orb && orb.o->multiActivate) {
+                int const type = orb.getType();
+                most = std::max(most, ground && (type == DropRing || type == CustomRing || type == DashRing) ? 3 : 2);
+            }
+        return most;
     }
 
     // Useful presses are bounded by the orbs touched, plus one for a jump from the ground or a restarted dash. The
     // flap of a UFO and the flip of a swing run once a tick from the final state: only a release before it helps.
-    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, bool multiOrb) {
+    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, int multiPresses) {
         SwiftUse use;
         if (p.controlsDisabled || p.isLocked || p.isDead) return use;
         bool const fly = p.isShip || p.isBird || p.isDart || p.isSwing;
         bool const ground = !fly && p.isOnGround;
         use.presses = static_cast<int>(p.touchingRings.size()) + (ground ? 1 : 0);
-        // the orb is back after the collision pass, so a second press in the tick fires it again
-        if (multiOrb) use.presses = std::max(use.presses, 2);
+        use.presses = std::max(use.presses, multiPresses);
         if (use.presses == 0 && held && p.isDashing) use.presses = 1;
         if (use.presses == 0 && (clicksCount || (held && (p.isBird || p.isSwing)))) {
             use.presses = 1;
