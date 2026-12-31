@@ -192,8 +192,9 @@ namespace ap::sim {
                 stuckFor = kStuckSeconds;
                 turn = kArchiveSeconds;
             } else {
-                stuckFor *= 2;
+                // both take turns of the same length from here on
                 turn *= 2;
+                stuckFor = turn;
             }
         }
         dropBeam();

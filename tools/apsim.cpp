@@ -1278,6 +1278,8 @@ namespace {
                 seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
                 hasSeedArg = true;
             }
+            else if (!std::strcmp(argv[i], "--archive"))
+                opt.archive = true;
             else if (!std::strcmp(argv[i], "--no-archive"))
                 opt.archive = false;
             else if (!std::strcmp(argv[i], "--no-swift"))
