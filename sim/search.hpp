@@ -1,6 +1,7 @@
 // Declaration of the path search and its options.
 
 #pragma once
+#include "archive.hpp"
 #include "gd.hpp"
 
 #include <array>
@@ -98,6 +99,8 @@ namespace ap::sim {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = false;
+        SwiftLimits swift;
+        int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
         bool twoPhaseDeath = true;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;

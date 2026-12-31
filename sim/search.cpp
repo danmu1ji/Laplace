@@ -98,6 +98,13 @@ namespace ap::sim {
         basePressGap = std::max(1, opt.minPressGap);
         if (opt.scalePressGap && tpsScale != 1.0)
             basePressGap = std::clamp(scaleTicks(opt.minPressGap), 1, 32);
+        if (opt.swift.on && start.world && !start.world->platformer) {
+            int cps = opt.maxCps;
+            if (cps <= 0)
+                cps = std::max(1, static_cast<int>(std::lround((opt.scalePressGap ? 240.0 : tps) / std::max(1, opt.minPressGap))));
+            swiftRules = SwiftRules(opt.swift, tps, cps);
+            swiftTable.fill(swiftRules.maxPresses);
+        }
         for (int i = 0; i < kNLadder; ++i) {
             scaledLadder[static_cast<size_t>(i)] = kLadder[i];
             scaledLadder[static_cast<size_t>(i)].back = scaleTicks(kLadder[i].back);
@@ -912,23 +919,14 @@ namespace ap::sim {
             if (checkCancelled() == Flow::Return) return std::move(finalResult);
             if (checkBudget() == Flow::Return) return std::move(finalResult);
             if (checkCompleted() == Flow::Return) {
-                auto countPresses = [&] {
-                    int presses = 0;
-                    uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-                    for (uint8_t buttons : finalResult.inputs) {
-                        if ((buttons & 1) && !(prevButtons & 1)) ++presses;
-                        if ((buttons & 2) && !(prevButtons & 2)) ++presses;
-                        prevButtons = buttons;
-                    }
-                    finalResult.presses = presses;
-                };
+                uint8_t const startHeld = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
                 if (opt.preferFewInputs && !opt.playedTicks && finalResult.success && !finalResult.inputs.empty() &&
                     !(start.world && start.world->platformer)) {
                     int removed = 0;
                     finalResult.inputs = tidyPlan(start, finalResult.inputs, tps, &removed, cancel);
                     if (removed > 0) {
                         finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
-                        countPresses();
+                        finalResult.presses = countPresses(finalResult.inputs, startHeld);
                     }
                     if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
                 }
@@ -954,10 +952,12 @@ namespace ap::sim {
                     finalResult.robustRecoveryUsed = rep.recoveryUsed;
                     finalResult.robustRecoveryCentered = rep.recoveryCentered;
                     finalResult.robustValidated = rep.validated;
-                    if (rep.validated && rep.moved > 0 && !(cancel && cancel->load())) {
+                    if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) &&
+                        (!withinSwiftRules(finalResult.inputs, swiftRules, startHeld) ||
+                         withinSwiftRules(centered, swiftRules, startHeld))) {
                         finalResult.inputs = std::move(centered);
                         finalResult.endTick = finalResult.startTick + static_cast<int>(finalResult.inputs.size());
-                        countPresses();
+                        finalResult.presses = countPresses(finalResult.inputs, startHeld);
                     }
                 }
                 return std::move(finalResult);

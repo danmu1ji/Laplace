@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "../sim/swift.hpp"
+
 namespace ap {
 
     class InputRecorder {
@@ -31,6 +33,10 @@ namespace ap {
         PlayLayer* m_layer = nullptr;
         std::vector<uint8_t> m_inputs;
         uint8_t m_held = 0;
+        // presses and releases of the last tick, and the buttons before them
+        std::vector<sim::InputEvent> m_tickEvents;
+        int m_eventTick = -1;
+        uint8_t m_heldBefore = 0;
         bool m_fromStart = false;
     };
 

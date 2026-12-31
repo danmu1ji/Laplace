@@ -12,6 +12,7 @@
 #include "../sim/search.hpp"
 #include "../sim/search_internal.hpp"
 #include "../sim/robust.hpp"
+#include "../sim/swift.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -62,6 +63,42 @@ namespace {
     }
 
     // true if the flag is among the arguments
+    // route of a text macro file (see parseRoute), its first line only unless `whole`
+    std::vector<uint8_t> readRoute(std::string const& path, bool whole = false) {
+        std::ifstream file(path);
+        std::string text;
+        if (whole)
+            text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        else
+            std::getline(file, text);
+        return parseRoute(text);
+    }
+
+    // GDR inputs: a swift is several entries on one frame, in order
+    std::string gdrInputs(std::vector<uint8_t> const& route) {
+        std::string out = "[";
+        for (InputEvent const& e : routeEvents(route)) {
+            if (out.size() > 1) out += ',';
+            out += "{\"frame\":" + std::to_string(e.tick) + ",\"btn\":1,\"2p\":" + (e.p2 ? "true" : "false") +
+                   ",\"down\":" + (e.down ? "true" : "false") + "}";
+        }
+        return out + "]";
+    }
+
+    std::vector<uint8_t> routeOfGdr(ap::jsonl::Value const* arr, int ticks) {
+        std::vector<InputEvent> events;
+        if (arr && arr->kind == ap::jsonl::Value::Array)
+            for (auto const& e : arr->arr) {
+                if (e.kind != ap::jsonl::Value::Object || e.intOr("btn", 1) != 1) continue;
+                events.push_back({std::max(0, e.intOr("frame", 0)), e.boolOr("down", false), e.boolOr("2p", false)});
+            }
+        std::stable_sort(events.begin(), events.end(), [](InputEvent const& a, InputEvent const& b) { return a.tick < b.tick; });
+        int lost = 0;
+        std::vector<uint8_t> route = routeOf(events, ticks, &lost);
+        if (lost > 0) std::fprintf(stderr, "macro : %d swift(s) lost, the table is full\n", lost);
+        return route;
+    }
+
     bool hasFlag(int argc, char** argv, char const* flag) {
         for (int i = 2; i < argc; ++i)
             if (!std::strcmp(argv[i], flag)) return true;
@@ -752,16 +789,15 @@ namespace {
                         rec.rows2.back().t);
         size_t const rowCount = rec.rows.size();
         int splitSteps = 0;
-        std::unordered_map<int, bool> heldP2;
+        std::unordered_map<int, RecRow const*> rowP2;
         if (w.twoPlayer)
-            for (auto const& row2 : rec.rows2) heldP2[row2.t] = row2.pressed();
+            for (auto const& row2 : rec.rows2) rowP2[row2.t] = &row2;
         auto buttonsOf = [&](RecRow const& row) -> uint8_t {
             uint8_t buttons = row.pressed() ? 1 : 0;
-            if (w.twoPlayer) {
-                auto it = heldP2.find(row.t);
-                if (it != heldP2.end() && it->second) buttons |= 2;
-            }
-            return buttons;
+            auto const it = rowP2.find(row.t);
+            RecRow const* const row2 = it != rowP2.end() ? it->second : nullptr;
+            if (row2 && row2->pressed()) buttons |= 2;
+            return static_cast<uint8_t>(buttons | swiftCode(row.swift, row2 ? row2->swift : std::string()));
         };
 
         for (size_t i = 0; i + 1 < rowCount; ++i) {
@@ -915,7 +951,8 @@ namespace {
         }
         if (!g.died && rec.deathTick >= 0 && rec.deathTick >= rec.rows.back().t) {
             g_trace = (traceTick >= 0 && rec.rows.back().t >= traceTick && rec.rows.back().t <= traceEnd);
-            stepTick(g, rec.deathHeld >= 0 ? rec.deathHeld != 0 : rec.rows.back().pressed());
+            stepTick(g, static_cast<uint8_t>((rec.deathHeld >= 0 ? rec.deathHeld != 0 : rec.rows.back().pressed()) |
+                                             swiftCode(rec.deathSwift, "")));
             g_trace = false;
             if (g.died) {
                 bool same = g.killerUid == rec.deathKiller;
@@ -1119,7 +1156,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--max-presses N] [--max-cps N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1238,6 +1275,14 @@ namespace {
                 seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
                 hasSeedArg = true;
             }
+            else if (!std::strcmp(argv[i], "--no-swift"))
+                opt.swift.on = false;
+            else if (!std::strcmp(argv[i], "--swift"))
+                opt.swift.on = true;
+            else if (!std::strcmp(argv[i], "--max-presses") && i + 1 < argc)
+                opt.swift.maxPressesPerTick = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--max-cps") && i + 1 < argc)
+                opt.maxCps = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--center-clicks"))
                 opt.centerClicks = true;
             else if (!std::strcmp(argv[i], "--human"))
@@ -1358,13 +1403,7 @@ namespace {
         Game const g0 = g;
 
         if (char const* benchMac = std::getenv("APSIM_BENCHMAC")) {
-            std::vector<uint8_t> mac;
-            if (FILE* fp = std::fopen(benchMac, "r")) {
-                int ch;
-                while ((ch = std::fgetc(fp)) != EOF)
-                    if (ch >= '0' && ch <= '3') mac.push_back(static_cast<uint8_t>(ch - '0'));
-                std::fclose(fp);
-            }
+            std::vector<uint8_t> const mac = readRoute(benchMac, true);
             int const reps =
                     std::max(1, std::getenv("APSIM_BENCHREPS") ? std::atoi(std::getenv("APSIM_BENCHREPS")) : 1);
             double stepSec = 0, copySec = 0;
@@ -1404,11 +1443,9 @@ namespace {
 
         std::vector<uint8_t> prefix;
         if (prefixPath) {
-            std::ifstream macroFile(prefixPath);
-            std::string line;
-            std::getline(macroFile, line);
-            for (int i = 0; i < prefixTicks && i < static_cast<int>(line.size()) && !g.died; ++i) {
-                uint8_t const buttons = static_cast<uint8_t>(line[static_cast<size_t>(i)] - '0');
+            std::vector<uint8_t> const route = readRoute(prefixPath);
+            for (int i = 0; i < prefixTicks && i < static_cast<int>(route.size()) && !g.died; ++i) {
+                uint8_t const buttons = route[static_cast<size_t>(i)];
                 prefix.push_back(buttons);
                 stepTick(g, buttons);
                 opt.priorPath.push_back({g.p1.x, g.p1.y, static_cast<float>(g.tick)});
@@ -1441,7 +1478,7 @@ namespace {
         auto markLost = [&](int at) {
             if (std::getenv("APSIM_LOSTPLAN")) {
                 std::ofstream lostFile(std::string(std::getenv("APSIM_LOSTPLAN")) + std::to_string(lostAttempts) + ".mac");
-                for (uint8_t b : livePlan) lostFile << static_cast<char>('0' + (b & 3));
+                lostFile << routeText(livePlan);
                 lostFile << "\n";
             }
             lostAt = at;
@@ -1634,7 +1671,7 @@ namespace {
             if (menuResult.menuDone) {
                 if (outPath) {
                     std::ofstream menuFile(std::string(outPath) + ".settings.txt");
-                    for (uint8_t b : menuResult.inputs) menuFile << static_cast<char>('0' + (b & 3));
+                    menuFile << routeText(menuResult.inputs);
                     menuFile << "\n";
                 }
                 w.persistentItems = menuResult.persistAfter;
@@ -1787,7 +1824,7 @@ namespace {
         uint8_t prevAct = 0;
         for (size_t idx = 0; idx < r.inputs.size(); ++idx) {
             uint8_t const b = r.inputs[idx];
-            if (((b & 1) && !(prevAct & 1)) || ((b & 2) && !(prevAct & 2))) {
+            if (pressesInTick(b, 0, prevAct & 1) + pressesInTick(b, 1, (prevAct >> 1) & 1) > 0) {
                 int const t = static_cast<int>(idx);
                 if (lastPressTick > -100000) {
                     int const gNow = t - lastPressTick;
@@ -1907,26 +1944,6 @@ namespace {
             bool const isJson = pathStr.size() >= 5 && pathStr.compare(pathStr.size() - 5, 5, ".json") == 0;
             if (isJson) {
                 std::ofstream file(outPath);
-                auto writeToggles = [&](std::vector<uint8_t> const& seq) {
-                    file << "[";
-                    uint8_t prev = 0;
-                    bool first = true;
-                    for (size_t i = 0; i < seq.size(); ++i) {
-                        uint8_t const b = seq[i] & 3;
-                        if ((b ^ prev) & 1) {
-                            if (!first) file << ",";
-                            first = false;
-                            file << "{\"frame\":" << i << ",\"btn\":1,\"2p\":false,\"down\":" << ((b & 1) ? "true" : "false") << "}";
-                        }
-                        if ((b ^ prev) & 2) {
-                            if (!first) file << ",";
-                            first = false;
-                            file << "{\"frame\":" << i << ",\"btn\":1,\"2p\":true,\"down\":" << ((b & 2) ? "true" : "false") << "}";
-                        }
-                        prev = b;
-                    }
-                    file << "]";
-                };
                 auto jsonEscape = [](std::string const& s) {
                     std::string out;
                     out.reserve(s.size() + 8);
@@ -1954,10 +1971,10 @@ namespace {
                      << ",\"seed\":" << static_cast<unsigned long long>(replay.rngSeed)
                      << ",\"ticks\":" << r.inputs.size()
                      << ",\"inputs\":";
-                writeToggles(r.inputs);
+                file << gdrInputs(r.inputs);
                 if (r.hasSetup) {
                     file << ",\"setup\":{\"ticks\":" << r.setupInputs.size() << ",\"inputs\":";
-                    writeToggles(r.setupInputs);
+                    file << gdrInputs(r.setupInputs);
                     file << ",\"carryOver\":{\"attempts\":" << r.carryOver.attempts << ",\"items\":[";
                     for (size_t k = 0; k < r.carryOver.items.size(); ++k) {
                         if (k) file << ",";
@@ -1972,7 +1989,7 @@ namespace {
                 file << "\n";
                 if (r.hasSetup) {
                     std::ofstream sfile(pathStr + ".setup");
-                    for (size_t i = 0; i < r.setupInputs.size(); ++i) sfile << static_cast<char>('0' + (r.setupInputs[i] & 3));
+                    sfile << routeText(r.setupInputs);
                     sfile << "\n";
                 }
             }
@@ -2148,8 +2165,8 @@ namespace {
             int p2Presses = 0;
             uint8_t prev = 0;
             for (uint8_t b : r.inputs) {
-                if ((b & 1) && !(prev & 1)) ++p1Presses;
-                if ((b & 2) && !(prev & 2)) ++p2Presses;
+                p1Presses += pressesInTick(b, 0, prev & 1);
+                p2Presses += pressesInTick(b, 1, (prev >> 1) & 1);
                 prev = b;
             }
             std::printf("    2 player search : %s, %zu ticks, presses p1 %d p2 %d\n", r.success ? "OK" : r.why.c_str(),
@@ -2440,8 +2457,8 @@ namespace {
         }
         applyEnvContext(w);
         std::string const macroPath(argv[3]);
-        std::string line;
-        std::string setupLine;
+        std::vector<uint8_t> plan;
+        std::vector<uint8_t> setupPlan;
         bool hasSetup = false;
         if (macroPath.size() >= 5 && macroPath.compare(macroPath.size() - 5, 5, ".json") == 0) {
             std::ifstream mf(macroPath);
@@ -2451,53 +2468,27 @@ namespace {
                 std::fprintf(stderr, "macro : invalid JSON\n");
                 return 1;
             }
-            auto togglesToLine = [](ap::jsonl::Value const* arr, int totalTicks) {
-                struct Tog { int step; bool down; bool p2; };
-                std::vector<Tog> togs;
-                int maxStep = std::max(0, totalTicks - 1);
-                if (arr && arr->kind == ap::jsonl::Value::Array) {
-                    for (auto const& e : arr->arr) {
-                        if (e.kind != ap::jsonl::Value::Object || e.intOr("btn", 1) != 1) continue;
-                        int const step = std::max(0, e.intOr("frame", 0));
-                        togs.push_back(Tog{step, e.boolOr("down", false), e.boolOr("2p", false)});
-                        if (step > maxStep) maxStep = step;
-                    }
-                }
-                std::stable_sort(togs.begin(), togs.end(), [](Tog const& a, Tog const& b) { return a.step < b.step; });
-                int const len = totalTicks > 0 ? totalTicks : (togs.empty() ? 0 : maxStep + 1);
-                std::string out(static_cast<size_t>(len), '0');
-                uint8_t cur = 0;
-                size_t ti = 0;
-                for (int t = 0; t < len; ++t) {
-                    while (ti < togs.size() && togs[ti].step <= t) {
-                        uint8_t const bit = togs[ti].p2 ? 2 : 1;
-                        if (togs[ti].down) cur |= bit; else cur &= static_cast<uint8_t>(~bit);
-                        ++ti;
-                    }
-                    out[static_cast<size_t>(t)] = static_cast<char>('0' + (cur & 3));
-                }
-                return out;
-            };
             if (auto const* setup = root.get("setup"); setup && setup->kind == ap::jsonl::Value::Object) {
                 hasSetup = true;
-                setupLine = togglesToLine(setup->get("inputs"), setup->intOr("ticks", 0));
+                setupPlan = routeOfGdr(setup->get("inputs"), setup->intOr("ticks", 0));
             }
-            line = togglesToLine(root.get("inputs"), root.intOr("ticks", 0));
-            if (line.size() < 24000) line.append(24000 - line.size(), line.empty() ? '0' : line.back());
+            plan = routeOfGdr(root.get("inputs"), root.intOr("ticks", 0));
+            if (plan.size() < 24000) plan.resize(24000, plan.empty() ? 0 : plan.back() & 3);
         } else {
             std::ifstream macroFile(macroPath);
             std::string firstLine;
             std::getline(macroFile, firstLine);
             if (firstLine.rfind("# setup ", 0) == 0) {
                 hasSetup = true;
-                setupLine = firstLine.substr(8);
+                setupPlan = parseRoute(std::string_view(firstLine).substr(8));
+                std::string line;
                 std::getline(macroFile, line);
+                plan = parseRoute(line);
             } else {
-                line = firstLine;
-                std::ifstream sfile(macroPath + ".setup");
-                if (sfile.good()) {
+                plan = parseRoute(firstLine);
+                if (std::ifstream(macroPath + ".setup").good()) {
                     hasSetup = true;
-                    std::getline(sfile, setupLine);
+                    setupPlan = readRoute(macroPath + ".setup");
                 }
             }
         }
@@ -2540,10 +2531,7 @@ namespace {
             Game gSetup;
             setupGame(gSetup, w);
             size_t si = 0;
-            for (; si < setupLine.size() && !gSetup.died && !gSetup.completed; ++si) {
-                uint8_t const b = static_cast<uint8_t>(setupLine[si] >= '0' && setupLine[si] <= '3' ? setupLine[si] - '0' : 0);
-                stepTick(gSetup, b);
-            }
+            for (; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) stepTick(gSetup, setupPlan[si]);
             CarryOverState const co = captureCarryOver(gSetup, true);
             std::printf("setup replay : tick %zu dead=%d (uid %d) complete=%d ; carry-over items :", si,
                         gSetup.died, gSetup.killerUid, gSetup.completed);
@@ -2599,7 +2587,6 @@ namespace {
         int halfTick = -1;
         for (int a = 4; a < argc; ++a)
             if (!std::strcmp(argv[a], "--half") && a + 1 < argc) halfTick = std::atoi(argv[++a]);
-        std::vector<uint8_t> const plan = parseRoute(line);
         size_t i = 0;
         for (; i < plan.size() && !g.died && !g.completed; ++i) {
             uint8_t const b = plan[i];
@@ -2739,17 +2726,8 @@ namespace {
             return 1;
         }
         applyEnvContext(w);
-        auto readMac = [](char const* path) {
-            std::ifstream macroFile(path);
-            std::string line;
-            std::getline(macroFile, line);
-            std::vector<uint8_t> inputs;
-            for (char c : line)
-                if (c >= '0' && c <= '3') inputs.push_back(static_cast<uint8_t>(c - '0'));
-            return inputs;
-        };
-        auto macroA = readMac(argv[3]);
-        auto macroB = readMac(argv[4]);
+        auto macroA = readRoute(argv[3]);
+        auto macroB = readRoute(argv[4]);
         int const T = std::atoi(argv[5]);
         Game a;
         Game b;
@@ -2809,9 +2787,7 @@ namespace {
         }
         applyEnvContext(w);
         applyModFrames(w, 0);
-        std::ifstream macroFile(argv[3]);
-        std::string line;
-        std::getline(macroFile, line);
+        std::vector<uint8_t> const plan = readRoute(argv[3]);
         int every = 30;
         for (int i = 5; i < argc; ++i)
             if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::max(1, std::atoi(argv[++i]));
@@ -2862,8 +2838,8 @@ namespace {
             }
         };
         sample();
-        for (size_t i = 0; i < line.size() && !g.died && !g.completed; ++i) {
-            uint8_t const b = static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0);
+        for (size_t i = 0; i < plan.size() && !g.died && !g.completed; ++i) {
+            uint8_t const b = plan[i];
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f,%d]}\n", g.tick - 1, g.p1.x, g.p1.y, b & 1,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize, g.isDualMode ? 1 : 0);
@@ -2894,9 +2870,7 @@ namespace {
         }
         applyEnvContext(w);
         applyModFrames(w, 0);
-        std::ifstream macroFile(argv[3]);
-        std::string line;
-        std::getline(macroFile, line);
+        std::vector<uint8_t> const plan = readRoute(argv[3]);
         int const T = std::atoi(argv[4]);
         float win = 600.f;
         int thenBtn = -1;
@@ -2926,8 +2900,8 @@ namespace {
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize);
             if (g.isDualMode) std::fprintf(f, "{\"p2\":[%d,%.2f,%.2f]}\n", g.tick - 1, g.p2.x, g.p2.y);
         };
-        for (size_t i = 0; i < line.size() && !g.died && !g.completed && (T < 0 || static_cast<int>(i) < T); ++i)
-            step(static_cast<uint8_t>(line[i] >= '0' && line[i] <= '3' ? line[i] - '0' : 0));
+        for (size_t i = 0; i < plan.size() && !g.died && !g.completed && (T < 0 || static_cast<int>(i) < T); ++i)
+            step(plan[i]);
         for (int k = 0; k < thenN && !g.died && !g.completed; ++k) step(thenBtn != 0);
         float const cx = haveAt ? atX : g.p1.x;
         float const cy = haveAt ? atY : g.p1.y;
@@ -2966,12 +2940,7 @@ namespace {
             return 1;
         }
         applyEnvContext(w);
-        std::ifstream macroFile(argv[3]);
-        std::string line;
-        std::getline(macroFile, line);
-        std::vector<uint8_t> inputs;
-        for (char c : line)
-            if (c >= '0' && c <= '3') inputs.push_back(static_cast<uint8_t>(c - '0'));
+        std::vector<uint8_t> const inputs = readRoute(argv[3]);
         RobustOptions robustOpt;
         robustOpt.apply = false;
         std::string out;
@@ -3014,7 +2983,7 @@ namespace {
         std::printf("\n");
         if (!out.empty()) {
             std::ofstream outFile(out);
-            for (uint8_t b : result) outFile << static_cast<char>('0' + b);
+            outFile << routeText(result);
             outFile << "\n";
         }
         return 0;
@@ -3058,12 +3027,7 @@ namespace {
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
 
         if (posArgs.size() > 1) {
-            std::vector<uint8_t> mac;
-            FILE* fp = std::fopen(posArgs[1], "r");
-            int ch;
-            while (fp && (ch = std::fgetc(fp)) != EOF)
-                if (ch >= '0' && ch <= '3') mac.push_back(static_cast<uint8_t>(ch - '0'));
-            if (fp) std::fclose(fp);
+            std::vector<uint8_t> const mac = readRoute(posArgs[1], true);
             if (g.trig.on && g.trig.h) {
                 TrigMotion const& motion0 = g.trig.r().M();
                 if (motion0.pset)
@@ -3212,10 +3176,7 @@ namespace {
                 applyModFrames(*w, 0);
                 std::vector<uint8_t> inputs;
                 if (!mac.empty()) {
-                    std::ifstream f(mac);
-                    char ch;
-                    while (f.get(ch))
-                        if (ch >= '0' && ch <= '3') inputs.push_back(static_cast<uint8_t>(ch - '0'));
+                    inputs = readRoute(mac, true);
                     if (inputs.empty()) {
                         std::fprintf(stderr, "%s : empty macro\n", mac.c_str());
                         return 1;
@@ -5226,7 +5187,114 @@ namespace {
         return check.failures;
     }
 
-    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman); exits
+    // swift inputs: file formats, limits, and the passes that change a finished route
+    int cmdSynthSwift() {
+        Checks check;
+        std::vector<uint8_t> const route = parseRoute("00{hr}0{hrh}11{rh}1{rhr}0000{hr,hrh}2{,rh}2{hr}03{hrh,rhr}10");
+        check(routeText(route) == "00{hr}0{hrh}11{rh}1{rhr}0000{hr,hrh}2{,rh}2{hr}03{hrh,rhr}10",
+              "swift : route text round trip");
+        std::vector<uint8_t> const plain = parseRoute("0011003322110");
+        auto viaGdr = [](std::vector<uint8_t> const& r) {
+            ap::jsonl::Value v;
+            return ap::jsonl::Parser(gdrInputs(r)).parse(v) ? routeOfGdr(&v, static_cast<int>(r.size())) : std::vector<uint8_t>{};
+        };
+        check(viaGdr(route) == route && viaGdr(plain) == plain, "swift : GDR round trip");
+        check(gdrInputs(parseRoute("0{hrh}1")) == "[{\"frame\":1,\"btn\":1,\"2p\":false,\"down\":true},"
+                                                  "{\"frame\":1,\"btn\":1,\"2p\":false,\"down\":false},"
+                                                  "{\"frame\":1,\"btn\":1,\"2p\":false,\"down\":true}]",
+              "swift : GDR keeps the order inside a frame");
+        check(countPresses(parseRoute("00{hr}0{hrh}111{rh}1{rhr}0")) == 5 && countPresses(plain) == 4, "swift : press count");
+
+        SwiftLimits limits;
+        SwiftRules const rules(limits, 240.0, 12);
+        auto within = [&](std::string const& text) { return withinSwiftRules(parseRoute(text), rules); };
+        auto many = [](int count, int gap) {
+            std::string text;
+            for (int i = 0; i < count; ++i) text += "{hr}0" + std::string(static_cast<size_t>(gap - 1), '0');
+            return text;
+        };
+        check(within("{hrhrh}1") && !within("{hrhrhrh}1") && !within("{hrhrhrhr}0"), "swift : presses in one tick");
+        check(within(many(4, 1)) && !within(many(5, 1)) && within(many(12, 15)) && !within(many(13, 15)),
+              "swift : burst and clicks per second");
+        SwiftRules const fast(limits, 240.0, 60);
+        check(withinSwiftRules(parseRoute(many(100, 15)), fast) && !withinSwiftRules(parseRoute(many(100, 5)), fast),
+              "swift : swifts per second");
+        check(!within(many(4, 1) + "0000101010101010101010") && within("1010101010101010101010101010"),
+              "swift : a second with a swift keeps the click limit");
+
+        // a flat level, its end reached with any input
+        World w;
+        w.levelName = "swift_passes";
+        w.length = 1500.f;
+        w.maxGameplayY = 2400.f;
+        w.startX = 0.f;
+        w.startY = 105.f;
+        w.objs.push_back(makeBlock(1, 700.f, 105.f, Hazard, 6.f, 12.f));
+        for (int i = 0; i < 50; ++i) w.objs.push_back(makeBlock(200 + i, 30.f * static_cast<float>(i), 75.f));
+        w.build();
+        Game start;
+        setupGame(start, w);
+        auto finishes = [&](std::vector<uint8_t> const& r) {
+            Game g = start;
+            for (uint8_t b : r) {
+                if (g.died || g.completed) break;
+                stepTick(g, b);
+            }
+            return g.completed && !g.died;
+        };
+        SearchOptions so;
+        so.beamWidth = 60;
+        so.timeLimit = 10.0;
+        so.threads = 1;
+        SearchResult const sr = searchPath(start, so);
+        check(sr.success && std::all_of(sr.inputs.begin(), sr.inputs.end(), [](uint8_t b) { return b <= 3; }),
+              "swift : an easy level gets a plain route");
+        auto swiftsOf = [](std::vector<uint8_t> const& r) {
+            std::vector<std::string> out;
+            uint8_t held = 0;
+            for (uint8_t b : r) {
+                if (SwiftSeq const* s = swiftOf(b)) out.push_back(std::to_string(held) + s->p1 + std::to_string(b & 3));
+                held = b & 3;
+            }
+            return out;
+        };
+        // the jump over the spike as a swift, a useless one, and a sloppy tap
+        std::vector<uint8_t> busy = sr.inputs;
+        size_t press = 0;
+        while (press < busy.size() && !(busy[press] & 1)) ++press;
+        for (size_t t = press; t < busy.size(); ++t) busy[t] = 0;
+        if (press < busy.size()) busy[press] = swiftCode("hr", "");
+        bool const jumpOk = press + 60 < busy.size() && finishes(busy);
+        if (jumpOk) busy[press + 20] = swiftCode("hr", "");
+        int removed = 0;
+        std::vector<uint8_t> const tidy = tidyPlan(start, busy, 240.0, &removed);
+        check(jumpOk && finishes(busy) && finishes(tidy) && removed == 1 && swiftsOf(tidy).size() == 1,
+              "swift : tidy drops the useless one, keeps a jump");
+        if (jumpOk) busy[press + 30] = 1, busy[press + 31] = 1;
+        for (bool recovery : {false, true}) {
+            RobustOptions ro;
+            ro.recoverySafe = recovery;
+            ro.tps = 240.0;
+            std::vector<uint8_t> const centered = robustifyPlan(start, busy, ro);
+            check(jumpOk && finishes(centered) && swiftsOf(centered) == swiftsOf(busy), "swift : centering keeps them in order");
+        }
+
+        // no way through: the search tries swifts before it gives up, within the limits
+        World wall = w;
+        for (int i = 0; i < 40; ++i) wall.objs.push_back(makeBlock(10 + i, 900.f, 105.f + 30.f * static_cast<float>(i), Hazard));
+        for (int i = 0; i < 4; ++i) wall.objs.push_back(makeEffect(100 + i, 36, YellowJumpRing, 800.f + 8.f * static_cast<float>(i), 135.f, 36.f, 36.f));
+        wall.build();
+        Game blocked;
+        setupGame(blocked, wall);
+        for (bool on : {true, false}) {
+            so.swift.on = on;
+            SearchResult const none = searchPath(blocked, so);
+            check(!none.success && withinSwiftRules(none.inputs, SwiftRules(so.swift, 240.0, 30)), "swift : search keeps the limits");
+        }
+        return check.failures;
+    }
+
+    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman, synthswift); exits
     // with 1 when a check fails
     int cmdTest() {
         struct Suite {
@@ -5239,7 +5307,8 @@ namespace {
                                 {"synthslope", [] { return cmdSynthSlope(false); }},
                                 {"synthw2", [] { return cmdSynthW2(); }},
                                 {"synthdeath", [] { return cmdSynthDeath(); }},
-                                {"synthhuman", [] { return cmdSynthHuman(); }}};
+                                {"synthhuman", [] { return cmdSynthHuman(); }},
+                                {"synthswift", [] { return cmdSynthSwift(); }}};
         int failures = 0;
         for (auto const& suite : suites) {
             std::printf("== %s\n", suite.name);

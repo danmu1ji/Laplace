@@ -15,6 +15,7 @@ namespace ap::sim {
         int p = 1;
         bool held = false;
         int input = -1;
+        std::string swift;  // presses and releases (h, r) of the tick when there are several
         bool pressed() const { return input >= 0 ? input != 0 : held; }
         float x = 0;
         float y = 0;
@@ -145,6 +146,7 @@ namespace ap::sim {
         int deathKiller = 0;
         int deathKillerId = 0;
         int deathHeld = -1;
+        std::string deathSwift;
         float objWin = 0;
         P2Leftover p2l;
         bool hasRng = false;

@@ -13,6 +13,10 @@
 #include <vector>
 
 namespace ap {
+
+    // Sends one tick's inputs to the game in order, through its queue like real input. `held` are the buttons sent
+    // before, returns the ones held after.
+    uint8_t queueInputs(GJBaseGameLayer* layer, uint8_t buttons, uint8_t held, bool flip);
     struct Snapshot {
         geode::Ref<CheckpointObject> cp;
         PlayerState p1;

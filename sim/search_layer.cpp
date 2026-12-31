@@ -49,7 +49,7 @@ namespace ap::sim {
             if (tick > exhaustedRecord) {
                 exhaustedRecord = tick;
                 exhaustedFrom = simulated.load();
-            } else if (simulated.load() - exhaustedFrom > kExhaustedStallTicks) {
+            } else if (simulated.load() - exhaustedFrom > kExhaustedStallTicks && !retryWithSwifts()) {
                 if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
                 finalResult = finish(-1, false, "no path found (tick " + std::to_string(exhaustedRecord) + ", exhausted)");
                 return Flow::Return;
@@ -1532,6 +1532,14 @@ namespace ap::sim {
         node.lastRelease2 = lead->lastRelease2;
         node.ringSincePress = finalSnap.ringSincePress;
         node.ringSincePress2 = false;
+        node.meters = lead->meters;
+        if (swiftRules.on) {
+            uint8_t held = g0.p1.holdingJump ? 1 : 0;
+            for (int k = 0; k < accepted; ++k) {
+                noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
+                held = acts[static_cast<size_t>(k)] & 3;
+            }
+        }
         node.backX = lead->backX;
         node.backSig = lead->backSig;
         node.backSigP = lead->backSigP;

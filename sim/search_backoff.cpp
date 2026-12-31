@@ -541,7 +541,7 @@ namespace ap::sim {
                 popStreak = 0;
                 fromStart = false;
                 lastPopRestartTick = std::numeric_limits<int>::max();
-            } else if (fromStart) {
+            } else if (fromStart && !retryWithSwifts()) {
                 res.fromStart = true;
                 {
                     finalResult =
@@ -1753,6 +1753,7 @@ namespace ap::sim {
                                                   (static_cast<uint64_t>(static_cast<uint32_t>(candBeam)) << 32));
                 rsig = KeyHash::splitmix(rsig ^ (static_cast<uint64_t>(qBits) << 16) ^
                                          static_cast<uint64_t>(static_cast<uint32_t>(candGap)));
+                if (swiftsAtRung(*rungOf)) rsig = ~rsig;
                 if (std::find(triedRetries.begin(), triedRetries.end(), rsig) != triedRetries.end() &&
                     *rungOf + 1 < kNRungs) {
                     ++*rungOf;
@@ -2051,6 +2052,7 @@ namespace ap::sim {
                 }
             }
             if (nPops == wantPops && !learnedDead) {
+                if (retryWithSwifts()) return Flow::Next;
                 finalResult = finish(-1, false, "no path found (tick " + std::to_string(tick) + ")");
                 return Flow::Return;
             }

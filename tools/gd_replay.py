@@ -98,14 +98,19 @@ def ensure_steam(timeout=45.0):
 
 
 def seq_bits(g):
-    """Return (p1_bits, p2_bits) strings, one char per tick, matching verify_routes.seq semantics."""
+    """Return (p1_bits, p2_bits, swifts): one char per tick, and [tick, inputs] for the ticks with several inputs of a
+    player, in order ("1h1r": player 1 holds then releases)."""
     ev = defaultdict(list)
     for t in g.get("inputs", []):
         ev[int(t["frame"])].append(t)
     b = 0
     p1 = []
     p2 = []
+    sw = []
     for i in range(int(g["ticks"])):
+        here = [bool(t.get("2p")) for t in ev.get(i, [])]
+        if max(here.count(True), here.count(False)) > 1:
+            sw.append([i, "".join(("2" if t.get("2p") else "1") + ("h" if t.get("down") else "r") for t in ev[i])])
         for t in ev.get(i, []):
             bit = 2 if t.get("2p") else 1
             if t.get("down"):
@@ -114,7 +119,7 @@ def seq_bits(g):
                 b &= ~bit
         p1.append("1" if (b & 1) else "0")
         p2.append("1" if (b & 2) else "0")
-    return "".join(p1), "".join(p2)
+    return "".join(p1), "".join(p2), sw
 
 
 def load_route(path: Path):
@@ -127,11 +132,11 @@ def load_route(path: Path):
             lid = int(stem)
         tps = float(g.get("framerate", 240.0))
         ticks = int(g.get("ticks", 0))
-        p1, p2 = seq_bits(g)
+        p1, p2, sw = seq_bits(g)
         name = g.get("level", {}).get("name") or "level"
         has_setup = "setup" in g or Path(f"{path}.setup").exists()
         return dict(file=str(path), level_id=lid, name=name, tps=tps, ticks=ticks,
-                    p1=p1, p2=p2, has_setup=has_setup, two_player=False)
+                    p1=p1, p2=p2, sw=sw, has_setup=has_setup, two_player=False)
     # plain text route: one char per tick, TPS from <id>@<tps>.txt
     m = re.match(r"(\d+)(?:@(\d+(?:\.\d+)?))?(?=\.|$)", path.name)
     lid_s, tps = m[1], float(m[2] or 240)

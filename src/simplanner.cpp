@@ -98,23 +98,6 @@ namespace ap {
         return GameManager::sharedState()->getGameVariable("0010");
     }
 
-    // turns one byte per tick (bit 0 player 1, bit 1 player 2) into press and release toggles
-    static void appendToggleList(std::vector<Toggle>& dst, std::vector<uint8_t> const& inputs) {
-        uint8_t previous = 0;
-        for (size_t i = 0; i < inputs.size(); ++i) {
-            uint8_t const buttons = inputs[i] & 3;
-            if ((buttons ^ previous) & 1)
-                dst.push_back(Toggle{static_cast<int>(i), (buttons & 1) != 0, false});
-            if ((buttons ^ previous) & 2)
-                dst.push_back(Toggle{static_cast<int>(i), (buttons & 2) != 0, true});
-            previous = buttons;
-        }
-    }
-
-    static void appendToggles(Macro& macro, std::vector<uint8_t> const& inputs) {
-        appendToggleList(macro.toggles, inputs);
-    }
-
     // returns the single planner
     SimPlanner& SimPlanner::get() {
         static SimPlanner* const p = new SimPlanner();
@@ -465,7 +448,7 @@ namespace ap {
             m_plan = prefix;
             m_committed = prefix;
             m_executed.clear();
-            for (int i = 0; i < played; ++i) m_executed.push_back(prefix[static_cast<size_t>(i)] & 3);
+            for (int i = 0; i < played; ++i) m_executed.push_back(prefix[static_cast<size_t>(i)]);
             m_real.clear();
         }
         m_consumed = played;
@@ -527,7 +510,7 @@ namespace ap {
     void SimPlanner::setMacroFromInputs(std::vector<uint8_t> const& inputs) {
         m_macro.clear();
         m_macro.tps = m_runTps.load();
-        appendToggles(m_macro, inputs);
+        m_macro.toggles = togglesOf(inputs);
         m_macroTicks = static_cast<int>(inputs.size());
     }
 
@@ -625,17 +608,21 @@ namespace ap {
         options.humanClicks = settings.humanClicks;
         options.antiSecretWay = settings.antiSecretWay;
         options.minPressGap = minGapForTps(settings, tps);
+        options.maxCps = settings.maxCps;
+        options.swift.on = settings.swiftClicks;
+        options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.scalePressGap = false;
         options.horizonTicks = 0;
         options.timeLimit = settings.timeLimit > 0 ? static_cast<double>(settings.timeLimit) : 0.0;
         ThreadPlan const plan = searchThreads(false);
         options.threads = plan.threads;
         options.threadChoices = plan.choices;
-        Log::printf("offline search: {} threads at most (CPU: {} logical threads, {} physical cores, {:g} TPS{}{}{}){}",
+        Log::printf("offline search: {} threads at most (CPU: {} logical threads, {} physical cores, {:g} TPS{}{}{}{}){}",
                     plan.threads, std::thread::hardware_concurrency(), physicalCores(), tps,
                     settings.centerClicks ? ", center clicks on" : "",
                     settings.humanClicks ? ", human clicks on" : "",
                     settings.antiSecretWay ? ", anti-secret-way on" : ", anti-secret-way off",
+                    settings.swiftClicks ? fmt::format(", swift clicks up to {} a tick", settings.maxPressesPerTick) : std::string(),
                     plan.choices.empty() ? std::string()
                                         : fmt::format(", the search measures the fastest of {}", choicesText(plan.choices)));
         sim::Game g = freshGame();
@@ -872,7 +859,7 @@ namespace ap {
                         std::min<size_t>(m_executed.size(), static_cast<size_t>(std::max(consumed, 0)));
                 size_t firstChanged = executedCount;
                 for (size_t i = 0; i < executedCount && i < inputs.size(); ++i) {
-                    if ((inputs[i] & 3) != m_executed[i]) {
+                    if (inputs[i] != m_executed[i]) {
                         firstChanged = i;
                         break;
                     }
@@ -882,7 +869,7 @@ namespace ap {
                             "live: the published plan changes tick {}, already played (played {}, plan {}{}); new "
                             "attempt, the search goes on.",
                             firstChanged, static_cast<int>(m_executed[firstChanged]),
-                            static_cast<int>(inputs[firstChanged] & 3),
+                            static_cast<int>(inputs[firstChanged]),
                             firstChanged >= m_plan.size() ? ", played without a plan" : "");
                     m_doomed = true;
                     m_abandon = true;
@@ -1176,6 +1163,9 @@ namespace ap {
                 options.centerClicks = settings.centerClicks;
                 options.antiSecretWay = settings.antiSecretWay;
                 options.minPressGap = minGapForTps(settings, tps);
+                options.maxCps = settings.maxCps;
+                options.swift.on = settings.swiftClicks;
+                options.swift.maxPressesPerTick = settings.maxPressesPerTick;
                 options.scalePressGap = false;
                 options.horizonTicks = 0;
                 ThreadPlan const plan = searchThreads(true);
@@ -1361,11 +1351,11 @@ namespace ap {
                             sg.rngSeed, sg.rng, Engine::s_simResetDraws);
             }
             m_macroTicks = static_cast<int>(result.inputs.size());
-            appendToggles(m_macro, result.inputs);
+            m_macro.toggles = togglesOf(result.inputs);
             if (result.hasSetup) {
                 m_macro.hasSetupAttempt = true;
                 m_macro.setupTicks = static_cast<int>(result.setupInputs.size());
-                appendToggleList(m_macro.setupToggles, result.setupInputs);
+                m_macro.setupToggles = togglesOf(result.setupInputs);
             }
             if (result.success) {
                 m_phase = Phase::OfflineDone;
@@ -1609,10 +1599,10 @@ namespace ap {
         uint8_t desired = m_lastSent;
         {
             std::lock_guard<std::mutex> lock(m_mx);
-            if (step < static_cast<int>(m_plan.size())) desired = m_plan[static_cast<size_t>(step)] & 3;
+            if (step < static_cast<int>(m_plan.size())) desired = m_plan[static_cast<size_t>(step)];
             if (step >= 0) {
                 if (m_executed.size() > static_cast<size_t>(step)) m_executed.resize(static_cast<size_t>(step));
-                while (m_executed.size() < static_cast<size_t>(step)) m_executed.push_back(m_lastSent & 3);
+                while (m_executed.size() < static_cast<size_t>(step)) m_executed.push_back(m_lastSent);
                 m_executed.push_back(desired);
             }
             m_consumed = step + 1;
@@ -1628,10 +1618,7 @@ namespace ap {
                 if (PlayLayer::get() == pl) pl->resetLevel();
             });
         }
-        bool const flip = flipTwoPlayer();
-        if ((desired ^ m_lastSent) & 1) layer->queueButton(1, (desired & 1) != 0, flip, 0.0);
-        if ((desired ^ m_lastSent) & 2) layer->queueButton(1, (desired & 2) != 0, !flip, 0.0);
-        m_lastSent = desired;
+        m_lastSent = queueInputs(layer, desired, m_lastSent, flipTwoPlayer());
     }
 
     // a real death: logged, and the next attempt waits until the search is past it
@@ -1673,7 +1660,7 @@ namespace ap {
         m_macro.clear();
         m_macro.tps = m_runTps.load();
         m_macroTicks = static_cast<int>(m_plan.size());
-        appendToggles(m_macro, m_plan);
+        m_macro.toggles = togglesOf(m_plan);
     }
 
     // planned positions between two ticks, for the overlay

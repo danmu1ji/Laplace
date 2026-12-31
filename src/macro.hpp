@@ -15,11 +15,10 @@ namespace ap {
         int step;
         bool down;
         bool p2 = false;
-        // sorted by tick, a release goes before a press on the same tick
-        bool operator<(Toggle const& other) const {
-            return step < other.step || (step == other.step && !down && other.down);
-        }
     };
+
+    // toggles of per tick inputs (see sim::stepTick), several on one tick for a swift
+    std::vector<Toggle> togglesOf(std::vector<uint8_t> const& inputs);
 
     struct Input {
         int press;
@@ -37,6 +36,9 @@ namespace ap {
         double tps = 240.0;
         uint32_t seed = 0;
         bool hasSeed = false;
+
+        // per tick inputs, as long as the last toggle
+        std::vector<uint8_t> inputs() const;
 
         // removes every toggle
         void clear() {

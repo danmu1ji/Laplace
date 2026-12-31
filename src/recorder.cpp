@@ -46,6 +46,11 @@ namespace ap {
             return out;
         }
 
+        // the inputs of a tick with several presses or releases of one player
+        std::string swiftField(std::string const& inputs) {
+            return inputs.size() > 1 ? fmt::format(R"(,"sw":"{}")", inputs) : std::string();
+        }
+
         // name usable in a file name
         std::string safeName(std::string const& name) {
             std::string out;
@@ -177,8 +182,8 @@ namespace ap {
         if (auto* p1 = pl->m_player1) {
             if (auto it = p1->m_holdingButtons.find(1); it != p1->m_holdingButtons.end()) held = it->second;
         }
-        m_file << fmt::format(R"({{"ev":"death","t":{},"p":{},"killer":{},"killerId":{},"x":{},"y":{},"h":{},"in":{}}})" "\n", step, (player == pl->m_player2) ? 2 : 1, uid(killer), killer ? killer->m_objectID : 0,
-                                f32(player ? player->m_position.x : 0.f), f32(player ? player->m_position.y : 0.f), held ? 1 : 0, m_inputBits & 1);
+        m_file << fmt::format(R"({{"ev":"death","t":{},"p":{},"killer":{},"killerId":{},"x":{},"y":{},"h":{},"in":{}{}}})" "\n", step, (player == pl->m_player2) ? 2 : 1, uid(killer), killer ? killer->m_objectID : 0,
+                                f32(player ? player->m_position.x : 0.f), f32(player ? player->m_position.y : 0.f), held ? 1 : 0, m_inputBits & 1, swiftField(m_tickInputs[0]));
         endAttempt("death");
     }
 
@@ -259,10 +264,12 @@ namespace ap {
         if (!pl || layer != static_cast<GJBaseGameLayer*>(pl)) return;
         m_twoPlayer = pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode;
         bool const flip = m_twoPlayer && GameManager::sharedState()->getGameVariable("0010");
+        for (auto& inputs : m_tickInputs) inputs.clear();
         for (auto const& command : layer->m_queuedButtons) {
             if (command.m_button != PlayerButton::Jump) continue;
             uint8_t const bit = (m_twoPlayer && command.m_isPlayer2 != flip) ? 2 : 1;
             m_inputBits = command.m_isPush ? static_cast<uint8_t>(m_inputBits | bit) : static_cast<uint8_t>(m_inputBits & ~bit);
+            m_tickInputs[bit - 1] += command.m_isPush ? 'h' : 'r';
         }
     }
 
@@ -350,7 +357,7 @@ namespace ap {
                 R"(,"clmx":{},"crmx":{},"lap":{},"gyv":{},"csyv":{},"tw":{},"ta":{},"dual":{},"hb":{},"pw":{})"
                 R"(,"ph":{},"rs":{},"aos":{},"fsy":{},"lpx":{},"lpy":{},"ci":{},"so":{},"sna":{},"shh":{})"
                 R"(,"sfg":{},"sds":{},"ucol":[{},{},{},{}],"unk":[{},{}],"ia":{},"rj":{},"cz":{},"coy":{},"cs":{})"
-                R"(,"pmin":{},"pmax":{},"zc":{},"cam":[{},{},{},{},{},{},{},{}],"rng":{},"lt":{},"in":{}}})"
+                R"(,"pmin":{},"pmax":{},"zc":{},"cam":[{},{},{},{},{},{},{},{}],"rng":{},"lt":{},"in":{}{}}})"
                 "\n",
                 step, which, held ? 1 : 0, f32(p->m_position.x), f32(p->m_position.y), f32(pos.x), f32(pos.y),
                 f32(p->getRotation()), f64(p->m_yVelocity), f32(p->m_playerSpeed), f64(p->m_speedMultiplier),
@@ -377,7 +384,8 @@ namespace ap {
                 f32(pl->m_gameState.m_cameraOffset.x), f32(pl->m_gameState.m_staticCameraActive.x),
                 f32(pl->m_gameState.m_staticCameraActive.y), f32(pl->m_gameState.m_cameraAngle),
                 static_cast<uint32_t>(Engine::rng()), lastTick ? 1 : 0,
-                (which == 2 && m_twoPlayer) ? ((m_inputBits >> 1) & 1) : (m_inputBits & 1));
+                (which == 2 && m_twoPlayer) ? ((m_inputBits >> 1) & 1) : (m_inputBits & 1),
+                swiftField(m_tickInputs[which == 2 && m_twoPlayer ? 1 : 0]));
     }
 
     // exports the level objects once per level

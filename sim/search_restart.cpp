@@ -44,6 +44,31 @@ namespace ap::sim {
         return std::max(1, basePressGap / gapDiv);
     }
 
+    auto SearchRun::swiftsAtRung(int rung) const -> bool {
+        return swiftRules.on && (rung >= kNLadder - 1 || (swiftStage && rung >= 1));
+    }
+
+    auto SearchRun::retryWithSwifts() -> bool {
+        if (!swiftRules.on || swiftStage) return false;
+        swiftStage = true;
+        if (debugOptions().check) std::fprintf(stderr, "[swift] tick %d : no way through, starting over with swifts\n", tick);
+        spotRungs.clear();
+        triedRetries.clear();
+        exhaustedSpots.clear();
+        exhaustedFrom = -1;
+        popStreak = 0;
+        fromStart = false;
+        lastPopRestartTick = std::numeric_limits<int>::max();
+        impasseRecord = tick;
+        beam = opt.beamWidth;
+        qY = opt.quantY;
+        qV = opt.quantV;
+        gapNow = basePressGap;
+        currentRung = 0;
+        anchored = false;
+        return true;
+    }
+
     auto SearchRun::flyTriesExhausted(float x) -> bool {
         int fails = 0;
         for (float failX : flyTryFails)
@@ -130,6 +155,21 @@ namespace ap::sim {
         live.clear();
         rootTails.clear();
         curBuckets[0].reserve(roots.size());
+        uint8_t const startHeld = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
+        PressMeters fixedMeters;
+        int meterTick = start.tick;
+        uint8_t fixedHeld = startHeld;
+        auto noteAll = [&](std::vector<uint8_t> const& route, PressMeters& meters, int from, uint8_t held) {
+            for (uint8_t buttons : route) {
+                noteTick(meters, from++, held, buttons, swiftRules);
+                held = buttons & 3;
+            }
+            return held;
+        };
+        if (swiftRules.on) {
+            fixedHeld = noteAll(inputs, fixedMeters, meterTick, startHeld);
+            meterTick += static_cast<int>(inputs.size());
+        }
         for (auto const& root : roots) {
             curBuckets[0].emplace_back();
             Node& node = curBuckets[0].back();
@@ -153,6 +193,8 @@ namespace ap::sim {
             node.lastRelease2 = -1000000;
             node.ringSincePress = false;
             node.ringSincePress2 = false;
+            node.meters = fixedMeters;
+            if (swiftRules.on) noteAll(*root.tail, node.meters, meterTick, fixedHeld);
             rootTails.push_back(*root.tail);
         }
         completedSettleStart = -1;
@@ -273,13 +315,7 @@ namespace ap::sim {
         }
         res.why = std::move(why);
         res.endTick = res.startTick + static_cast<int>(res.inputs.size());
-        res.presses = 0;
-        uint8_t prevButtons = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-        for (uint8_t buttons : res.inputs) {
-            if ((buttons & 1) && !(prevButtons & 1)) ++res.presses;
-            if ((buttons & 2) && !(prevButtons & 2)) ++res.presses;
-            prevButtons = buttons;
-        }
+        res.presses = countPresses(res.inputs, static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0)));
         res.stats.ticksSimulated = simulated.load();
         if (debugOptions().stats) {
             for (int worker = 0; worker < nThreads; ++worker)

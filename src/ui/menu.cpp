@@ -137,6 +137,28 @@ namespace ap::ui {
                 "OK", nullptr, 360.f)->show();
         }
 
+        // what the Swift clicks checkbox does, shown by its (i) button
+        void showSwiftInfo() {
+            FLAlertLayer::create(
+                nullptr, "Swift clicks",
+                "Lets the bot press and release <cy>several times inside one tick</c>.\n\n"
+                "Some levels can't be beaten without it. The bot only does it where it finds "
+                "<cy>no other way through</c>.\n\n"
+                "Off: at most one press or release per tick. Some levels then have no path.",
+                "OK", nullptr, 360.f)->show();
+        }
+
+        // what the Max presses per tick row does, shown by its (i) button
+        void showMaxPressesInfo() {
+            FLAlertLayer::create(
+                nullptr, "Max presses per tick",
+                "The most times the bot may press <cy>inside one tick</c> (1 to 5). "
+                "Only used when <cy>Swift clicks</c> is on.\n\n"
+                "Two or more only help where orbs overlap. "
+                "<co>Max clicks per second</c> still applies.",
+                "OK", nullptr, 360.f)->show();
+        }
+
         class SettingsPopup : public Window {
             struct NumberRow {
                 char const* key;
@@ -150,9 +172,9 @@ namespace ap::ui {
             CCLabelBMFont* m_corner = nullptr;
             CCLabelBMFont* m_tpsNote = nullptr;
             static constexpr char const* kToggleKeys[] = {
-                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way",
+                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks",
             };
-            static constexpr int kToggleCount = 6;
+            static constexpr int kToggleCount = 7;
             std::vector<CCMenuItemToggler*> m_toggles;
 
             static std::string formatRowValue(NumberRow const& row) {
@@ -184,18 +206,19 @@ namespace ap::ui {
             }
 
         protected:
-            // compact layout within GD's 320pt logical height: 4 number rows, corner row, 2x3 toggle grid, note, reset
+            // compact layout within GD's 320pt logical height: 5 number rows, corner row, 2x4 toggle grid, note, reset
             bool initSettings() {
                 if (!initWindow(420.f, 300.f, "Settings")) return false;
                 m_rows = {
                         {"max-cps", 2.0, 60.0, 1.0, false},
+                        {"max-presses-per-tick", 1.0, 5.0, 1.0, false},
                         {"search-beam", 100.0, 2400.0, 50.0, false},
                         {"search-time-limit", 0.0, 3600.0, 10.0, false},
                         {"tps-value", 10.0, 10000.0, 60.0, true},
                 };
-                char const* names[] = {"Max clicks per second", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
+                char const* names[] = {"Max clicks per second", "Max presses per tick", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
                 for (size_t i = 0; i < m_rows.size(); ++i) {
-                    float const y = 98.f - 26.f * static_cast<float>(i);
+                    float const y = 102.f - 22.f * static_cast<float>(i);
                     auto* name = label(names[i], .34f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, y));
@@ -207,18 +230,20 @@ namespace ap::ui {
                     auto* input = TextInput::create(m_rows[i].isFloat ? 68.f : 60.f, "0", "bigFont.fnt");
                     input->setCommonFilter(m_rows[i].isFloat ? CommonFilter::UFloat : CommonFilter::Uint);
                     input->setMaxCharCount(m_rows[i].isFloat ? 8 : 4);
-                    input->setScale(.74f);
+                    input->setScale(.68f);
                     input->setString(formatRowValue(m_rows[i]));
                     input->setCallback([this, i](std::string const& text) { this->onTyped(i, text); });
                     m_mainLayer->addChildAtPosition(input, Anchor::Center, ccp(116.f, y));
                     m_rows[i].input = input;
+                    if (std::string_view(m_rows[i].key) == "max-presses-per-tick")
+                        addInfo(name, ccp(-192.f, y), menu_selector(SettingsPopup::onMaxPressesInfo));
 
                     auto* plus = CCMenuItemSpriteExtra::create(buttonSprite("+", "GJ_button_04.png", .56f), this, menu_selector(SettingsPopup::onStep));
                     plus->setTag(static_cast<int>(i) * 2 + 1);
                     m_buttonMenu->addChildAtPosition(plus, Anchor::Center, ccp(168.f, y));
                 }
 
-                float const cornerY = -8.f;
+                float const cornerY = -9.f;
                 auto* name = label("Bot info position", .34f);
                 name->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, cornerY));
@@ -238,12 +263,13 @@ namespace ap::ui {
                     "Center clicks",
                     "Human clicks",
                     "Anti-secret-way",
+                    "Swift clicks",
                 };
                 for (int i = 0; i < kToggleCount; ++i) {
                     int const col = i % 2;
                     int const row = i / 2;
                     float const baseX = col == 0 ? -192.f : 10.f;
-                    float const y = -38.f - 24.f * static_cast<float>(row);
+                    float const y = -32.f - 21.f * static_cast<float>(row);
                     auto* tName = label(toggleNames[i], .32f);
                     tName->setAnchorPoint({0.f, .5f});
                     tName->setScale(std::min(.32f, 152.f / std::max(1.f, tName->getContentSize().width)));
@@ -255,18 +281,15 @@ namespace ap::ui {
                     m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, ccp(baseX + 170.f, y));
                     m_toggles.push_back(toggler);
 
-                    if (std::string_view(kToggleKeys[i]) == "anti-secret-way") {
-                        auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
-                        icon->setScale(.45f);
-                        auto* info = CCMenuItemSpriteExtra::create(icon, this, menu_selector(SettingsPopup::onAntiSecretInfo));
-                        float const end = tName->getScaledContentSize().width + 9.f;
-                        m_buttonMenu->addChildAtPosition(info, Anchor::Center, ccp(baseX + end, y));
-                    }
+                    if (std::string_view(kToggleKeys[i]) == "anti-secret-way")
+                        addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onAntiSecretInfo));
+                    if (std::string_view(kToggleKeys[i]) == "swift-clicks")
+                        addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onSwiftInfo));
                 }
 
                 m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
                 m_tpsNote->setScale(.50f);
-                m_mainLayer->addChildAtPosition(m_tpsNote, Anchor::Center, ccp(0.f, -106.f));
+                m_mainLayer->addChildAtPosition(m_tpsNote, Anchor::Center, ccp(0.f, -109.f));
                 refreshTpsNote();
 
                 auto* reset = CCMenuItemSpriteExtra::create(buttonSprite("Reset to defaults", "GJ_button_06.png", .62f), this, menu_selector(SettingsPopup::onReset));
@@ -290,7 +313,17 @@ namespace ap::ui {
                 refreshTpsNote();
             }
 
+            // (i) button just right of a name placed at pos
+            void addInfo(CCLabelBMFont* name, CCPoint pos, SEL_MenuHandler onClick) {
+                auto* icon = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+                icon->setScale(.45f);
+                auto* info = CCMenuItemSpriteExtra::create(icon, this, onClick);
+                m_buttonMenu->addChildAtPosition(info, Anchor::Center, pos + ccp(name->getScaledContentSize().width + 9.f, 0.f));
+            }
+
             void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+            void onSwiftInfo(CCObject*) { showSwiftInfo(); }
+            void onMaxPressesInfo(CCObject*) { showMaxPressesInfo(); }
 
             // - or + button
             void onStep(CCObject* sender) {
