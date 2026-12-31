@@ -31,13 +31,6 @@ namespace ap {
             return std::max(1, static_cast<int>(std::llround(tps / static_cast<double>(settings.maxCps))));
         }
 
-        // search threads run below the game's priority so the game keeps rendering
-        void lowerThreadPriority() {
-#ifdef GEODE_IS_WINDOWS
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
-        }
-
         // number of physical cores, 0 if unknown
         int physicalCores() {
 #ifdef GEODE_IS_WINDOWS
@@ -91,11 +84,29 @@ namespace ap {
         }
     }
 
+    // search threads run below the game's priority so the game keeps rendering
+    void lowerThreadPriority() {
+#ifdef GEODE_IS_WINDOWS
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    }
+
+    int backgroundSearchThreads() { return searchThreads(true).threads; }
+
     // true if game option "0010" swaps the players' buttons (2 player mode only)
     static bool flipTwoPlayer() {
         auto* pl = PlayLayer::get();
         if (!pl || !pl->m_levelSettings || !pl->m_levelSettings->m_twoPlayerMode) return false;
         return GameManager::sharedState()->getGameVariable("0010");
+    }
+
+    Macro macroFromInputs(std::vector<uint8_t> const& inputs, double tps, bool hasSeed, uint32_t seed) {
+        Macro macro;
+        macro.tps = tps;
+        macro.hasSeed = hasSeed;
+        if (hasSeed) macro.seed = seed;
+        macro.toggles = togglesOf(inputs);
+        return macro;
     }
 
     // returns the single planner
@@ -275,18 +286,20 @@ namespace ap {
     }
 
     // new simulated game at the start of the attempt
-    sim::Game SimPlanner::freshGame() const {
+    sim::Game SimPlanner::freshGame() const { return freshGame(*m_world); }
+
+    sim::Game SimPlanner::freshGame(sim::World const& world) const {
         sim::Game g;
-        g.world = m_world.get();
-        g.twoPlayerMode = m_world->twoPlayer;
-        g.disableCameraGridSnap = m_world->gridSnapOff;
-        g.enable22Changes = m_world->enable22;
+        g.world = &world;
+        g.twoPlayerMode = world.twoPlayer;
+        g.disableCameraGridSnap = world.gridSnapOff;
+        g.enable22Changes = world.enable22;
         sim::PlayerLeftover p1Leftover;
         sim::P2Leftover p2Leftover;
         {
             std::lock_guard<std::mutex> lock(m_startMx);
-            g.startX = m_haveStart ? m_startX : m_world->startX;
-            g.startY = m_haveStart ? m_startY : m_world->startY;
+            g.startX = m_haveStart ? m_startX : world.startX;
+            g.startY = m_haveStart ? m_startY : world.startY;
             p1Leftover = m_p1l;
             p2Leftover = m_p2l;
             g.reset();
@@ -512,6 +525,19 @@ namespace ap {
         m_macro.tps = m_runTps.load();
         m_macro.toggles = togglesOf(inputs);
         m_macroTicks = static_cast<int>(inputs.size());
+    }
+
+    void SimPlanner::setMacro(Macro const& macro, int ticks) {
+        m_macro = macro;
+        m_macroTicks = ticks;
+    }
+
+    std::shared_ptr<sim::World> SimPlanner::copyStart(sim::Game& start) const {
+        if (!m_hasWorld || !m_world) return nullptr;
+        auto world = std::make_shared<sim::World>(*m_world);
+        world->setTps(Settings::get().effectiveTps());
+        start = freshGame(*world);
+        return world;
     }
 
     // stops the search and live mode, puts back the game flags

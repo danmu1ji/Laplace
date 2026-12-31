@@ -160,7 +160,7 @@ namespace ap::sim {
     // level maps that the costs read: portal clusters, objects to touch, structure, void and end zone
     auto SearchRun::buildCues() -> void {
         track.init(start);
-        tieSalt = 0;
+        tieSalt = opt.tieSalt;
         if (start.world) {
             cues.clusters = &start.world->portalClusters;
             cues.passX = start.world->clusterPassX;

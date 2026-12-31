@@ -1,0 +1,186 @@
+// Long search: the background thread, its checkpoint in the save folder, and the hand over of the finished route.
+
+#include "long_search.hpp"
+
+#include "log.hpp"
+#include "macro.hpp"
+#include "paths.hpp"
+#include "settings.hpp"
+#include "simplanner.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+using namespace geode::prelude;
+
+namespace ap {
+
+    namespace {
+        std::filesystem::path searchDir() { return saveDir() / "long-search"; }
+
+        // a quarter of the computer's memory, between 512 MB and 2 GB
+        size_t memoryLimitMb() {
+#ifdef GEODE_IS_WINDOWS
+            MEMORYSTATUSEX memory{};
+            memory.dwLength = sizeof memory;
+            if (GlobalMemoryStatusEx(&memory))
+                return static_cast<size_t>(std::clamp<unsigned long long>(memory.ullTotalPhys / (4ull << 20), 512, 2048));
+#endif
+            return 1024;
+        }
+
+        std::string duration(double seconds) {
+            long long const s = static_cast<long long>(seconds);
+            if (s < 60) return fmt::format("{} s", s);
+            if (s < 3600) return fmt::format("{} min", s / 60);
+            return fmt::format("{} h {:02} min", s / 3600, s / 60 % 60);
+        }
+    }
+
+    LongSearch& LongSearch::get() {
+        static LongSearch* const search = new LongSearch();
+        return *search;
+    }
+
+    bool LongSearch::hasSaved() {
+        auto const& planner = SimPlanner::get();
+        if (!planner.hasWorld()) return false;
+        std::error_code ec;
+        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
+    }
+
+    bool LongSearch::start(PlayLayer* pl, std::string& why) {
+        if (running()) {
+            why = "The long search is already running.";
+            return false;
+        }
+        if (!pl) {
+            why = "Open the level first.";
+            return false;
+        }
+        if (pl->m_isPlatformer) {
+            why = "Platformer levels are not supported.";
+            return false;
+        }
+        auto& planner = SimPlanner::get();
+        if (planner.running()) planner.stop();
+        stop();
+        m_world = planner.copyStart(m_start);
+        if (!m_world) {
+            why = "This level could not be loaded into the simulator.";
+            return false;
+        }
+        m_levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : "level";
+        m_levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
+
+        auto const& settings = Settings::get();
+        sim::CampaignOptions options;
+        options.beam.beamWidth = settings.beamWidth;
+        options.beam.centerClicks = settings.centerClicks;
+        options.beam.humanClicks = settings.humanClicks;
+        options.beam.antiSecretWay = settings.antiSecretWay;
+        options.beam.minPressGap = settings.minGapTicks();
+        options.beam.scalePressGap = false;
+        options.swift.on = settings.swiftClicks;
+        options.swift.maxPressesPerTick = settings.maxPressesPerTick;
+        options.beam.maxCps = settings.maxCps;
+        options.threads = backgroundSearchThreads();
+        options.threadInit = lowerThreadPriority;
+        options.memoryMb = memoryLimitMb();
+        options.file = sim::campaignFile(searchDir(), m_start);
+        options.resume = true;
+        options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
+        options.progress = [this](sim::CampaignStatus const& status) {
+            std::lock_guard<std::mutex> const lock(m_mx);
+            m_status = status;
+        };
+        {
+            std::lock_guard<std::mutex> const lock(m_mx);
+            m_status = {};
+            m_note.clear();
+        }
+        Log::printf("long search: started, {} threads, {} MB, {:g} TPS", options.threads, options.memoryMb, m_world->tps);
+        m_cancel = false;
+        m_running = true;
+        m_thread = std::thread([this, options = std::move(options)]() mutable {
+            lowerThreadPriority();
+            auto result = sim::runCampaign(m_start, options, &m_cancel);
+            if (!result.started && !m_cancel.load()) {
+                // damaged file or changed level: it can't be continued, so keep it under another name and start over
+                Log::printf("long search: the saved search can't be used ({}), starting over", result.error);
+                std::string const note = result.load == sim::CheckpointLoad::OtherLevel
+                                                 ? "The level changed, so the search started over."
+                                                 : "The saved search was damaged, so it started over.";
+                {
+                    std::lock_guard<std::mutex> const lock(m_mx);
+                    m_note = note;
+                }
+                options.resume = false;
+                result = sim::runCampaign(m_start, options, &m_cancel);
+            }
+            finish(std::move(result));
+        });
+        return true;
+    }
+
+    void LongSearch::stop() {
+        m_cancel = true;
+        if (m_thread.joinable()) m_thread.join();
+        m_cancel = false;
+    }
+
+    // end of the search thread: status, macro file, and the macro itself on the game thread
+    void LongSearch::finish(sim::CampaignResult result) {
+        bool const failed = !result.started && !m_cancel.load();
+        {
+            std::lock_guard<std::mutex> const lock(m_mx);
+            if (result.started) m_status = result.status;
+            if (failed) m_note = "Can't start: " + result.error + ".";
+        }
+        Log::printf("long search: {} at {:.2f} % (tick {}), {} searched, {} walls passed",
+                    result.completed ? "complete" : failed ? "failed" : "stopped", result.status.percent, result.status.tick,
+                    duration(result.status.elapsed), result.status.walls);
+        if (result.completed) {
+            Loader::get()->queueInMainThread([name = m_levelName, id = m_levelId, tps = m_world->tps, seed = m_start.rngSeed,
+                                              random = m_world->hasRandom || m_world->tpMulti, known = result.alreadyComplete,
+                                              inputs = std::move(result.inputs)] {
+                Macro const macro = macroFromInputs(inputs, tps, random, seed);
+                if (!known) {
+                    auto const saved = macro.exportGDR(saveDir() / "macros", name, id, Mod::get()->getVersion().toVString());
+                    if (saved) Log::printf("long search: macro saved: {}", pathText(saved.unwrap().filename()));
+                    else Log::printf("long search: macro not saved: {}", saved.unwrapErr());
+                }
+
+                auto* pl = PlayLayer::get();
+                bool const here = pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
+                                  std::string(pl->m_level->m_levelName) == name && !SimPlanner::get().running();
+                if (here) SimPlanner::get().setMacro(macro, static_cast<int>(inputs.size()));
+                Notification::create(here ? fmt::format("Laplace: route found! {} plays it", keyName(Action::Play))
+                                          : fmt::format("Laplace: route found for {}! Load it from the menu", name),
+                                     NotificationIcon::Success, 5.f)->show();
+            });
+        }
+        m_running = false;
+    }
+
+    std::string LongSearch::statusText() const {
+        std::lock_guard<std::mutex> const lock(m_mx);
+        auto const& s = m_status;
+        std::string text;
+        if (!running() && s.elapsed <= 0) text = "Not running.";
+        else if (running() && s.elapsed <= 0) text = "Starting...";
+        else if (s.percent >= 100.0) text = fmt::format("Route found after {}.", duration(s.elapsed));
+        else
+            text = fmt::format("{}Best: {:.2f} %, {} searched\nNo progress for {}, {} hard parts passed", running() ? "" : "Stopped. ",
+                               s.percent, duration(s.elapsed), duration(s.sinceProgress), s.walls);
+        if (!s.saveError.empty()) text += "\nNot saved: " + s.saveError;
+        if (!m_note.empty()) text += "\n" + m_note;
+        return text;
+    }
+
+    std::string LongSearch::shortStatus() const {
+        std::lock_guard<std::mutex> const lock(m_mx);
+        return fmt::format("Laplace: long search of {} - best {:.2f} %, {}", m_levelName, m_status.percent, duration(m_status.elapsed));
+    }
+
+}
