@@ -572,10 +572,12 @@ namespace ap::sim {
         }
         if (p.uniqueID == g.p2.uniqueID) {
             copyAttributes(g, g.p1, g.p2);
-            // the drawn angle too, a tilted portal is touched by the tilted box
-            g.p1.rotation = g.p2.rotation;
-            g.p1.rotUncertain = g.p2.rotUncertain;
-            g.p1.rotUnc = g.p2.rotUnc;
+            // a wave takes over the drawn angle too (no other mode does), and a tilted portal is touched by the tilted box
+            if (g.p1.isDart) {
+                g.p1.rotation = g.p2.rotation;
+                g.p1.rotUncertain = g.p2.rotUncertain;
+                g.p1.rotUnc = g.p2.rotUnc;
+            }
         }
         g.p2.isHidden = true;
         releaseAllButtons(g, g.p2);
