@@ -839,6 +839,34 @@ namespace ap::sim {
                     }
                 }
 
+                // two players with lanes ahead: the best state of each way they can share them, or the one where they
+                // part is gone long before the portal that asks for it
+                if (opt.antiSecretWay && maxKeep >= 16 && liveNext[0]->g->twoPlayerMode && liveNext[0]->g->isDualMode &&
+                    cues.intent.lanesAhead(liveNext[0]->g->p1.x)) {
+                    auto pairOf = [](Node const* node) -> uint64_t {
+                        Player const& a = node->g->p1;
+                        Player const& b = node->g->p2;
+                        auto band = [](Player const& p) {
+                            return (static_cast<uint64_t>(std::clamp(static_cast<int>(std::floor(p.y / 40.f)) + 512, 0, 0xffff)) << 1) |
+                                   (p.isUpsideDown ? 1u : 0u);
+                        };
+                        return (band(a) << 20) | band(b);
+                    };
+                    size_t const most = std::min(static_cast<size_t>(maxKeep), pickedList.size() + static_cast<size_t>(maxKeep / 4));
+                    coarseCount.clear();
+                    for (size_t i = 0; i < nNodes; ++i)
+                        if (pickMark[i]) ++coarseCount[pairOf(liveNext[i])];
+                    for (int const each : {1, 3}) {
+                        for (size_t i = 0; i < nNodes && pickedList.size() < most; ++i) {
+                            if (pickMark[i]) continue;
+                            int& uses = coarseCount[pairOf(liveNext[i])];
+                            if (uses >= each) continue;
+                            ++uses;
+                            pick(i);
+                        }
+                    }
+                }
+
                 if (opt.floorReserve && maxKeep >= 32 && static_cast<int>(pickedList.size()) < maxKeep) {
                     auto coarseOf = [](Node const* node) -> uint64_t {
                         Player const& p = node->g->p1;

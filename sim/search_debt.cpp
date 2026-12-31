@@ -46,7 +46,7 @@ namespace ap::sim {
         missed = false;
         for (Node* p : liveNext) {
             if (p->debt <= prevMinDebt || p->parent < 0 || static_cast<size_t>(p->parent) >= live.size()) continue;
-            if (p->outJust) continue;
+            if (p->outJust || p->laneJust) continue;
             if (live[static_cast<size_t>(p->parent)]->debt == prevMinDebt) {
                 missed = true;
                 break;

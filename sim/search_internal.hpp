@@ -843,8 +843,9 @@ namespace ap::sim::search_impl {
         std::vector<LanePortal> lanePortals;
 
         void build(World const& w);
+        bool lanesAhead(float x) const;
         bool crossesFence(float x0, float y0, float x1, float y1) const;
-        int cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2]) const;
+        int cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2], float* missedLane = nullptr) const;
     };
 
     struct Cues {
@@ -1342,6 +1343,7 @@ namespace ap::sim::search_impl {
         int away = -1;
         Span span;
         bool outJust = false;
+        bool laneJust = false;  // both players just missed the portal of a lane
         uint8_t flyMiss = 0;
         float backX = -1e30f;
         uint64_t backSig = 0;

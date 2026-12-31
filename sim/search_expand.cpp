@@ -955,7 +955,15 @@ namespace ap::sim {
             }
             if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone) {
                 std::copy(std::begin(pn.parent.passes), std::end(pn.parent.passes), std::begin(c.child->passes));
-                c.child->cost += cues.intent.cost(*c.game, pn.prevX, pn.prevY, pn.prevY2, opt, c.child->passes);
+                float missedLane = 0.f;
+                c.child->cost += cues.intent.cost(*c.game, pn.prevX, pn.prevY, pn.prevY2, opt, c.child->passes, &missedLane);
+                // when every state missed it, the search tries again from before the lanes part
+                if (missedLane != 0.f && opt.portalDebt) {
+                    ++c.child->debt;
+                    c.child->debtX1 = c.child->debtX0;
+                    c.child->debtX0 = missedLane;
+                    c.child->laneJust = true;
+                }
             }
             if (!fineNow && c.game->hazGap < opt.tightGap && !(pn.prevHaz < opt.tightGap))
                 c.child->cost += opt.tightCost;

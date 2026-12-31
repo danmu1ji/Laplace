@@ -250,6 +250,12 @@ namespace ap::sim {
             lanePortals = std::move(out);
         }
 
+        // true if a two player section has a portal for one of the players in the next few blocks
+        bool IntentMap::lanesAhead(float x) const {
+            auto const it = std::upper_bound(lanePortals.begin(), lanePortals.end(), x, [](float at, LanePortal const& a) { return at < a.x; });
+            return it != lanePortals.end() && it->x < x + kPullAhead;
+        }
+
         // true if the way from (x0, y0) to (x1, y1) goes through a wall of spikes
         bool IntentMap::crossesFence(float x0, float y0, float x1, float y1) const {
             auto it = std::lower_bound(fences.begin(), fences.end(), x0 - 32.f, [](Fence const& f, float x) { return f.x0 < x; });
@@ -267,7 +273,7 @@ namespace ap::sim {
 
         // what a state pays for leaving the intended way this tick: a gate flown around, or a portal of a two player
         // section that neither player took
-        int IntentMap::cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2]) const {
+        int IntentMap::cost(Game const& g, float prevX, float prevY, float prevY2, SearchOptions const& opt, Pass (&passes)[2], float* missedLane) const {
             Player const& p = g.p1;
             if (p.isSideways || g.isPlatformer || !(prevX < p.x) || p.x - prevX > 100.f) return 0;
             int cost = 0;
@@ -317,7 +323,9 @@ namespace ap::sim {
                         taken = taken || portalTakenBy(g, m);
                         active = active || !const_cast<Game&>(g).obj(m).disabled();
                     }
-                    if (active && !taken) cost += opt.missedPortalCost * 2;
+                    if (!active || taken) continue;
+                    cost += opt.missedPortalCost * 2;
+                    if (missedLane) *missedLane = lane->x;
                 }
                 // the lanes part long before the portal: a pull towards the next one that nobody is going for
                 if (std::floor(p.x / kPullStep) != std::floor(prevX / kPullStep)) {
@@ -325,7 +333,7 @@ namespace ap::sim {
                     for (; lane != lanePortals.end() && lane->x <= p.x + kPullAhead; ++lane) {
                         float const away = std::min(std::max({0.f, lane->yLo - g.p1.y, g.p1.y - lane->yHi}),
                                                     std::max({0.f, lane->yLo - g.p2.y, g.p2.y - lane->yHi}));
-                        if (away < 45.f || away > kLane) continue;
+                        if (away < (flies(g.p1) ? 45.f : 60.f) || away > kLane) continue;
                         if (lane->x - p.x < 0.f || portalTakenBy(g, lane->members[0]) ||
                             const_cast<Game&>(g).obj(lane->members[0]).disabled())
                             continue;
