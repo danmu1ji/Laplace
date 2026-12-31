@@ -1,6 +1,7 @@
 // Declaration of the path search and its options.
 
 #pragma once
+#include "archive.hpp"
 #include "gd.hpp"
 
 #include <array>
@@ -99,6 +100,11 @@ namespace ap::sim {
         bool humanClicks = false;
         bool antiSecretWay = false;
         bool twoPhaseDeath = true;
+        // Offline only: the archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
+        // spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
+        bool archive = true;
+        SwiftLimits archiveSwift;
+        size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
         std::function<void()> threadInit;
@@ -124,6 +130,9 @@ namespace ap::sim {
         long adaptNarrow = 0;
         int debtAccepted = 0;
         long debtTicks = 0;
+        int archiveRuns = 0;       // times the archive search worked, and prefixes it gave to the beam
+        int archiveHandOffs = 0;
+        double archiveSeconds = 0;
     };
 
     struct SearchResult {

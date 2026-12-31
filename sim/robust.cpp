@@ -715,6 +715,35 @@ namespace ap::sim {
         int wanted = 0;
         if (!finishes(start, {}, plan, 0, wanted, cancel, rejoin)) return inputs;
 
+        // a swift stays only where the plan needs it
+        bool swifts = false;
+        {
+            Game cur = start;
+            PortalTally tally;
+            for (int t = 0; t < size && !cur.died && !cur.completed && !isSet(cancel); ++t) {
+                uint8_t& buttons = plan[static_cast<size_t>(t)];
+                if (swiftOf(buttons)) {
+                    uint8_t const swift = std::exchange(buttons, static_cast<uint8_t>(buttons & 3u));
+                    int portals = 0;
+                    if (std::chrono::steady_clock::now() < deadline &&
+                        finishes(cur, tally, plan, t, portals, cancel, rejoin) && portals >= wanted) {
+                        if (removed) ++*removed;
+                    } else {
+                        buttons = swift;
+                        swifts = true;
+                    }
+                }
+                stepTick(cur, buttons);
+                tally.note(cur);
+            }
+        }
+        // the inputs of a swift start from the button of the tick before, so neither of the two may change
+        auto keepsSwifts = [&](std::vector<uint8_t> const& variant) {
+            for (size_t t = 0; swifts && t < variant.size(); ++t)
+                if (variant[t] != plan[t] && (swiftOf(plan[t]) || (t + 1 < plan.size() && swiftOf(plan[t + 1])))) return false;
+            return true;
+        };
+
         for (int bit = 0; bit < 2; ++bit) {
             uint8_t const mask = static_cast<uint8_t>(1u << bit);
             auto held = [&](std::vector<uint8_t> const& p, int t) { return (p[static_cast<size_t>(t)] & mask) != 0; };
@@ -762,6 +791,7 @@ namespace ap::sim {
                     int portals = 0;
                     // the button held after the chunk must not change under what follows
                     if (rejoin && variant.back() != inputs.back()) continue;
+                    if (!keepsSwifts(variant)) continue;
                     if (finishes(cur, tally, variant, curTick, portals, cancel, rejoin) && portals >= wanted) {
                         plan = std::move(variant);
                         if (removed) ++*removed;
@@ -805,6 +835,11 @@ namespace ap::sim {
     }
 
     std::vector<uint8_t> robustifyPlan(Game const& start, std::vector<uint8_t> const& inputs, RobustOptions const& opt, RobustReport* report, std::atomic<bool> const* cancel) {
+        // moving the edges around a swift would change its inputs: such a plan stays as it is
+        if (std::any_of(inputs.begin(), inputs.end(), [](uint8_t b) { return swiftOf(b) != nullptr; })) {
+            if (report) *report = RobustReport{};
+            return inputs;
+        }
         int const planSize = static_cast<int>(inputs.size());
         int const startTick = start.tick;
         double const tps = (opt.tps > 0.0 && std::isfinite(opt.tps)) ? opt.tps

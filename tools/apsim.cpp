@@ -1238,6 +1238,10 @@ namespace {
                 seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
                 hasSeedArg = true;
             }
+            else if (!std::strcmp(argv[i], "--no-archive"))
+                opt.archive = false;
+            else if (!std::strcmp(argv[i], "--no-archive-swift"))
+                opt.archiveSwift.on = false;
             else if (!std::strcmp(argv[i], "--center-clicks"))
                 opt.centerClicks = true;
             else if (!std::strcmp(argv[i], "--human"))
@@ -1695,6 +1699,9 @@ namespace {
                     "rules : %ld state(s) killed off-level, %ld return(s) into the part already played dropped, %ld "
                     "state(s) trapped, %ld left the structure\n",
                     r.stats.awayKills, r.stats.revisitKills, r.stats.stuckKills, r.stats.escapeKills);
+        if (r.stats.archiveRuns > 0)
+            std::printf("archive : %d run(s), %.1f s, %d prefix(es) given back to the beam\n", r.stats.archiveRuns, r.stats.archiveSeconds,
+                        r.stats.archiveHandOffs);
         if (r.stats.adaptTicks > 0)
             std::printf("adaptive beam : reduced %ld ticks out of %ld\n", r.stats.adaptNarrow, r.stats.adaptTicks);
         std::printf("debt : %d try(ies), %d debt(s) accepted, %ld ticks simulated for accepted debts (%.0f %%)\n",
@@ -5226,7 +5233,149 @@ namespace {
         return check.failures;
     }
 
-    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman); exits
+    // "apsim syntharchive": the archive search alone (completion, swift limits, slices, cancel) and as the way out of a dead end
+    int cmdSynthArchive() {
+        Checks check;
+        // ship corridor with gates that open at the bottom and at the top in turn
+        auto makeGates = [](float length, float spacing, float gap) {
+            World w;
+            w.levelName = "archive_gates";
+            w.length = length;
+            w.maxGameplayY = 2400.f;
+            w.startX = 0.f;
+            w.startY = 255.f;
+            w.startMode = 1;
+            int uid = 1;
+            for (float x = 0.f; x <= length; x += 30.f) {
+                w.objs.push_back(makeBlock(uid++, x, 135.f, Solid, 30.f, 30.f));
+                w.objs.push_back(makeBlock(uid++, x, 375.f, Solid, 30.f, 30.f));
+            }
+            bool low = false;
+            for (float x = 450.f; x < length - 300.f; x += spacing, low = !low) {
+                float const h = 210.f - gap;  // between the floor (150) and the ceiling (360)
+                w.objs.push_back(makeBlock(uid++, x, low ? 360.f - h / 2.f : 150.f + h / 2.f, Hazard, 20.f, h));
+            }
+            w.build();
+            return w;
+        };
+        auto play = [](Game const& start, std::vector<uint8_t> const& inputs) {
+            Game g = start;
+            for (uint8_t b : inputs) {
+                if (g.died || g.completed) break;
+                stepTick(g, b);
+            }
+            return g;
+        };
+        auto seconds = [](auto t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+
+        World const w = makeGates(2400.f, 330.f, 75.f);
+        Game start;
+        setupGame(start, w);
+        for (int threads : {1, 3}) {
+            ArchiveOptions o;
+            o.threads = threads;
+            ArchiveSearch search(start, o);
+            ArchiveResult const r = search.run(20.0);
+            Game const end = play(start, r.inputs);
+            check(r.completed && end.completed && !end.died && r.tick == end.tick && r.steps > 0,
+                  threads == 1 ? "archive : completes, checked by replay" : "archive : completes on 3 threads");
+        }
+
+        // a closed wall: no route completes, the archive keeps what it reached
+        World closed = makeGates(3000.f, 330.f, 75.f);
+        for (float y = 165.f; y < 360.f; y += 30.f) closed.objs.push_back(makeBlock(9000 + static_cast<int>(y), 1500.f, y, Hazard, 30.f, 30.f));
+        closed.build();
+        Game closedStart;
+        setupGame(closedStart, closed);
+        {
+            ArchiveOptions o;
+            o.threads = 2;
+            o.memoryMb = 32;
+            ArchiveSearch search(closedStart, o);
+            ArchiveResult const a = search.run(0.5);
+            ArchiveResult const b = search.run(0.5);
+            Game const end = play(closedStart, b.inputs);
+            check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 1300.f && b.x < 1500.f && end.p1.x == b.x,
+                  "archive : goes on in slices and stops at a closed wall");
+
+            std::vector<std::vector<uint8_t>> const routes = search.routes(40);
+            std::set<std::vector<uint8_t>> const distinct(routes.begin(), routes.end());
+            ArchiveSearch again(closedStart, o);
+            for (auto const& r : routes) again.addRoute(r);
+            std::atomic<bool> stopped{true};
+            ArchiveResult const kept = again.run(0.0, &stopped);
+            check(!routes.empty() && distinct.size() == routes.size() && routes.front().size() >= routes.back().size() &&
+                          kept.inputs.size() == routes.front().size(),
+                  "archive : its routes are distinct, furthest first, and rebuild it");
+
+            std::atomic<bool> cancel{false};
+            std::chrono::steady_clock::time_point asked;
+            std::thread stopper([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                asked = std::chrono::steady_clock::now();
+                cancel = true;
+            });
+            (void)search.run(0.0, &cancel);
+            double const late = seconds(asked);
+            stopper.join();
+            // 50 ms are the goal, a loaded machine needs some room
+            check(late < 0.15, "archive : a cancelled run stops at once");
+        }
+
+        // swifts: never more than the limits allow, none when they are off
+        {
+            World orbs = makeGates(1500.f, 330.f, 90.f);
+            for (int k = 0; k < 12; ++k) orbs.objs.push_back(makeBlock(8000 + k, 200.f + 25.f * static_cast<float>(k), 255.f, YellowJumpRing, 30.f, 30.f));
+            orbs.build();
+            Game orbStart;
+            setupGame(orbStart, orbs);
+            int used = 0;
+            bool within = true;
+            for (int seed = 1; seed <= 6; ++seed) {
+                ArchiveOptions o;
+                o.seed = static_cast<uint64_t>(seed);
+                o.swift.burst = 2;
+                o.swift.perSecond = 4.0;
+                o.swift.maxPressesPerTick = 2;
+                ArchiveResult const r = ArchiveSearch(orbStart, o).run(5.0);
+                double tokens = 2.0;
+                for (uint8_t b : r.inputs) {
+                    tokens = std::min(2.0, tokens + 4.0 / orbs.tps);
+                    if (SwiftSeq const* s = swiftOf(b)) {
+                        ++used;
+                        tokens -= 1.0;
+                        within = within && tokens > -0.02 && std::count(s->p1.begin(), s->p1.end(), 'h') <= 2 && s->p2.empty();
+                    }
+                }
+                o.swift.on = false;
+                for (uint8_t b : ArchiveSearch(orbStart, o).run(5.0).inputs) within = within && !swiftOf(b);
+            }
+            check(within && used > 0, "archive : swifts stay within the token bucket and the presses a tick");
+        }
+
+        // a beam too narrow for the gates gives up, the archive takes over in the time left
+        {
+            SearchOptions so;
+            so.beamWidth = 1;
+            so.maxBeamWidth = 1;
+            so.timeLimit = 20.0;
+            so.threads = 2;
+            so.archive = false;
+            SearchResult const alone = searchPath(start, so);
+            so.archive = true;
+            SearchResult const both = searchPath(start, so);
+            Game const end = play(start, both.inputs);
+            std::printf("  archive fallback : beam alone ok=%d (%s) ; with the archive ok=%d (%s), %d run(s), %d prefix(es)\n", alone.success,
+                        alone.why.c_str(), both.success, both.why.c_str(), both.stats.archiveRuns, both.stats.archiveHandOffs);
+            check(!alone.success && alone.stats.archiveRuns == 0 && both.success && both.stats.archiveRuns > 0 && end.completed &&
+                          !end.died && both.endTick == end.tick,
+                  "archive_fallback : completes a level the beam gives up on");
+        }
+        return check.failures;
+    }
+
+    // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman,
+    // syntharchive); exits
     // with 1 when a check fails
     int cmdTest() {
         struct Suite {
@@ -5239,7 +5388,8 @@ namespace {
                                 {"synthslope", [] { return cmdSynthSlope(false); }},
                                 {"synthw2", [] { return cmdSynthW2(); }},
                                 {"synthdeath", [] { return cmdSynthDeath(); }},
-                                {"synthhuman", [] { return cmdSynthHuman(); }}};
+                                {"synthhuman", [] { return cmdSynthHuman(); }},
+                                {"syntharchive", [] { return cmdSynthArchive(); }}};
         int failures = 0;
         for (auto const& suite : suites) {
             std::printf("== %s\n", suite.name);
@@ -5267,6 +5417,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "synthmove")) return cmdSynthMove() ? 1 : 0;
     if (!std::strcmp(argv[1], "synthcore")) return cmdSynthCore() ? 1 : 0;
     if (!std::strcmp(argv[1], "synthslope")) return cmdSynthSlope(true) ? 1 : 0;
+    if (!std::strcmp(argv[1], "syntharchive")) return cmdSynthArchive() ? 1 : 0;
     if (!std::strcmp(argv[1], "replay")) return cmdReplay(argc, argv);
     if (!std::strcmp(argv[1], "snap")) return cmdSnap(argc, argv);
     if (!std::strcmp(argv[1], "pathmap")) return cmdPathMap(argc, argv);

@@ -44,9 +44,9 @@ namespace ap::sim {
 
         // adds the states along a route (from the start state); safe between runs
         void addRoute(std::vector<uint8_t> const& inputs);
-        // works for `seconds` (0: until cancelled), returns early when a route completes
+        // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none)
         ArchiveResult run(double seconds, std::atomic<bool> const* cancel = nullptr,
-                          std::function<void(ArchiveResult const&)> const& progress = {});
+                          std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0);
         // up to `max` distinct routes to stored states, furthest first: enough to rebuild the archive with addRoute
         std::vector<std::vector<uint8_t>> routes(size_t max) const;
 

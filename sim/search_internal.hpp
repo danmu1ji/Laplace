@@ -2074,6 +2074,18 @@ namespace ap::sim::search_impl {
 
     enum class Flow { Next, Continue, Break, Return };
 
+    double searchTps(Game const& start, SearchOptions const& opt);
+    int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
+    int countPresses(Game const& start, std::vector<uint8_t> const& inputs);
+    void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
+                      std::atomic<bool> const* cancel);
+
+    // the beam search with the archive search as its way out of dead ends (search_archive.cpp); `failed` is a beam search
+    // of the same start that found no path, when there was one
+    bool archiveAllowed(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel);
+    SearchResult searchWithArchive(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel,
+                                   std::function<void(int, int)> const& progress, SearchResult const* failed = nullptr);
+
     // One run of searchPath. The search keeps a lot of state across ticks (beam width, kill zones, restart points...), so its locals are members here and each stage of a tick is a member function.
     struct SearchRun {
         SearchRun(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel,
@@ -2084,6 +2096,8 @@ namespace ap::sim::search_impl {
         std::atomic<bool> const* cancel;
         std::function<void(int, int)> const& progress;
         SearchResult finalResult;
+        double stuckSeconds = 0;  // above 0, run() comes back with `paused` after this long without a tick record
+        bool paused = false;      // run() goes on where it stopped
 
         std::chrono::steady_clock::time_point startTime;
         SearchResult res;

@@ -17,6 +17,7 @@ add_library(${PROJECT_NAME} SHARED
     src/input_recorder.cpp
     src/simplanner.cpp
     src/world_export.cpp
+    sim/archive.cpp
     sim/collision.cpp
     sim/collision2.cpp
     sim/physics.cpp
@@ -27,6 +28,7 @@ add_library(${PROJECT_NAME} SHARED
     sim/recording.cpp
     sim/robust.cpp
     sim/search.cpp
+    sim/search_archive.cpp
     sim/search_backoff.cpp
     sim/search_causes.cpp
     sim/search_costs.cpp
