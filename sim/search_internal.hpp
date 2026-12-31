@@ -2080,9 +2080,8 @@ namespace ap::sim::search_impl {
     enum class Flow { Next, Continue, Break, Return };
 
     double searchTps(Game const& start, SearchOptions const& opt);
-    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
     int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
-    int countPresses(Game const& start, std::vector<uint8_t> const& inputs);
+    inline uint8_t heldButtons(Game const& g) { return static_cast<uint8_t>((g.p1Btn ? 1 : 0) | (g.p2Btn ? 2 : 0)); }
     void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
                       std::atomic<bool> const* cancel);
 

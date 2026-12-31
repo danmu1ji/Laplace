@@ -24,6 +24,7 @@ namespace ap::sim {
         size_t memoryMb = 2048;
         uint64_t seed = 1;
         SwiftLimits swift;
+        int maxCps = 0;  // presses in any second with a swift in it, 0: no limit
         std::function<void()> threadInit;
     };
 

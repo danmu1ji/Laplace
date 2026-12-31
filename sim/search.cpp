@@ -906,8 +906,7 @@ namespace ap::sim {
         return tps > 0.0 && std::isfinite(tps) ? tps : 240.0;
     }
 
-    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
-    SwiftRules search_impl::swiftRulesOf(SearchOptions const& opt, double tps) {
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps) {
         int cps = opt.maxCps;
         if (cps <= 0)
             cps = std::max(1, static_cast<int>(std::lround((opt.scalePressGap ? 240.0 : tps) / std::max(1, opt.minPressGap))));
@@ -919,25 +918,6 @@ namespace ap::sim {
         return std::clamp(static_cast<int>(std::llround(opt.minPressGap * (tps / 240.0))), 1, 32);
     }
 
-    // number of presses of a plan, the ones inside a tick included
-    int search_impl::countPresses(Game const& start, std::vector<uint8_t> const& inputs) {
-        int presses = 0;
-        uint8_t held = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-        auto set = [&](uint8_t mask, bool on) {
-            if (on && !(held & mask)) ++presses;
-            held = static_cast<uint8_t>(on ? held | mask : held & ~mask);
-        };
-        for (uint8_t buttons : inputs) {
-            if (SwiftSeq const* swift = swiftOf(buttons)) {
-                for (char c : swift->p1) set(1, c == 'h');
-                for (char c : swift->p2) set(2, c == 'h');
-            }
-            set(1, (buttons & 1) != 0);
-            set(2, (buttons & 2) != 0);
-        }
-        return presses;
-    }
-
     // removes the inputs a finished plan can do without and centers its clicks
     void search_impl::polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
                                    std::atomic<bool> const* cancel) {
@@ -945,7 +925,7 @@ namespace ap::sim {
         double const tps = searchTps(start, opt);
         auto changed = [&] {
             result.endTick = result.startTick + static_cast<int>(result.inputs.size());
-            result.presses = countPresses(start, result.inputs);
+            result.presses = countPresses(result.inputs, heldButtons(start));
         };
         if (opt.preferFewInputs && !(start.world && start.world->platformer)) {
             int removed = 0;

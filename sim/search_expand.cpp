@@ -292,38 +292,14 @@ namespace ap::sim {
                     break;
                 }
         int const ringGapHere = (gapNow <= 1 || currentRung >= 3) ? 1 : ringGap;
-        for (int player = 0; player < (twoButtons ? 2 : 1); ++player) {
-            bool const held = player == 0 ? game.p1Btn : game.p2Btn;
+        auto const ready = [&](int player, bool multiOrb) {
             int const since = tick - (player == 0 ? parent.lastPress : parent.lastPress2);
             bool const ring = player == 0 ? parent.ringSincePress : parent.ringSincePress2;
-            bool multiOrb = touchesMultiOrb(game, player == 0 ? game.p1 : game.p2);
-            if (game.isDualMode && !twoButtons) multiOrb = multiOrb || touchesMultiOrb(game, game.p2);
-            if (!multiOrb && since < gapNow && !(ring && since >= std::min(gapNow, ringGapHere))) continue;
-            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount, multiOrb);
-            if (game.isDualMode && !twoButtons) {
-                SwiftUse const other = swiftUse(game.p2, held, clicksCount, multiOrb);
-                if (other.presses > use.presses) use.presses = other.presses;
-                use.heldToReleased |= other.heldToReleased;
-            }
-            PressMeter const& meter = parent.meters[static_cast<size_t>(player)];
-            uint8_t const otherHeld = twoButtons ? (player == 0 ? game.p2Btn : game.p1Btn) : 0;
-            PressMeter const& otherMeter = parent.meters[static_cast<size_t>(1 - player)];
-            for (int presses = 1; presses <= std::min(use.presses, swiftRules.maxPresses); ++presses) {
-                if (!meter.allows(tick, presses, true, swiftRules, multiOrb)) break;
-                for (int endHeld = 0; endHeld < 2; ++endHeld) {
-                    // released before: one press ending held is a plain press
-                    if (held ? (!endHeld && !use.heldToReleased) : (endHeld && presses == 1)) continue;
-                    int const events = 2 * presses + (held ? 1 - endHeld : -endHeld);
-                    uint8_t const code = swiftTable.code[static_cast<size_t>(player)][held ? 1 : 0][static_cast<size_t>(events - 1)];
-                    if (code == 0) continue;
-                    for (uint8_t other = 0; other < (twoButtons ? 2 : 1); ++other) {
-                        if (other && !otherHeld && !otherMeter.allows(tick, 1, false, swiftRules)) continue;
-                        int const buttons = player == 0 ? endHeld | (other << 1) : (endHeld << 1) | other;
-                        if (nActs < kMaxActs) acts[nActs++] = static_cast<uint8_t>(code | buttons);
-                    }
-                }
-            }
-        }
+            return multiOrb || since >= gapNow || (ring && since >= std::min(gapNow, ringGapHere));
+        };
+        offerSwifts(game, twoButtons, clicksCount, swiftTable, swiftRules, parent.meters, tick, ready, [&](uint8_t buttons) {
+            if (nActs < kMaxActs) acts[nActs++] = buttons;
+        });
     }
 
     // steps the child of input acts[ai] and scores it; a child that dies or is dropped is not kept

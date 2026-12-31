@@ -1,6 +1,7 @@
 // Long search: which search runs next, from where and with which settings, the routes kept, and the checkpoint file.
 
 #include "campaign.hpp"
+#include "swift.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -573,6 +574,7 @@ namespace ap::sim {
                 o.threadInit = m_opt.threadInit;
                 o.archive = false;  // the campaign runs its own
                 o.swift = m_opt.swift;
+                o.priorInputs = inputs;
                 // a short first run, so that there is soon something to show and to save
                 o.timeLimit = std::max(0.1, std::min(m_routes.front().inputs.empty() && n == 0 ? kBeamFirst : kBeamSlice, left()));
                 o.beamWidth = m_opt.beam.beamWidth << std::min(n / round, 3);
@@ -611,6 +613,7 @@ namespace ap::sim {
                     o.seed = m_opt.seed + static_cast<uint64_t>(m_state.walls) * 101u + static_cast<uint64_t>(build);
                     o.swift = m_opt.swift;
                     if (build % 4 == 2) o.swift.on = false;
+                    o.maxCps = swiftRulesOf(m_opt.beam, m_tps).maxCps;
                     o.threadInit = m_opt.threadInit;
                     m_archive = std::make_unique<ArchiveSearch>(m_start, o);
                     if (build % 4 != 3)

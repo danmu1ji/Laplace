@@ -61,6 +61,7 @@ namespace ap::sim {
         float awayRy = 300.f;
         bool revisitKill = true;
         std::vector<std::array<float, 3>> priorPath;
+        std::vector<uint8_t> priorInputs;  // played before the start state, their presses count for the swift limits
         std::vector<int> mustTouch;
         bool pruneVoid = true;
         bool learnTouch = true;
@@ -103,9 +104,10 @@ namespace ap::sim {
         SwiftLimits swift;
         int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
         bool twoPhaseDeath = true;
-        // Offline only: the archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
+        // Offline only, and off by default: within 60 s it completes no more levels than the beam alone (the long search
+        // runs its own archive). The archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
         // spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
-        bool archive = true;
+        bool archive = false;
         size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
@@ -185,6 +187,10 @@ namespace ap::sim {
         bool writesGated = false;
         int extraPersistChanges = 0;
     };
+
+    struct SwiftRules;
+    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
 
     bool menuViolation(Game const& g);
     bool menuGoalReached(Game const& g);

@@ -94,8 +94,49 @@ namespace ap::sim {
         int presses = 0;
         bool heldToReleased = true;
     };
-    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, bool multiOrb);
-    // true if the player touches an orb that can fire several times
-    bool touchesMultiOrb(Game& g, Player const& p);
+    // multiPresses: from multiOrbPresses
+    SwiftUse swiftUse(Player const& p, bool held, bool clicksCount, int multiPresses);
+    // presses in a tick that an orb which can fire several times is worth to the player, 0 when none is touched
+    int multiOrbPresses(Game& g, Player const& p);
+
+    // Calls add(buttons) for each swift worth trying at a state and within the rules. `twoButtons`: each player has a
+    // button; ready(player, multiOrb): may this player press now at all?
+    template <class Ready, class Add>
+    void offerSwifts(Game& game, bool twoButtons, bool clicksCount, SwiftTable const& table, SwiftRules const& rules,
+                     PressMeters const& meters, int tick, Ready&& ready, Add&& add) {
+        if (game.p1Btn != game.p1.holdingJump) return;
+        for (int player = 0; player < (twoButtons ? 2 : 1); ++player) {
+            bool const held = player == 0 ? game.p1Btn : game.p2Btn;
+            bool const both = game.isDualMode && !twoButtons;
+            int multiPresses = multiOrbPresses(game, player == 0 ? game.p1 : game.p2);
+            if (both) multiPresses = std::max(multiPresses, multiOrbPresses(game, game.p2));
+            bool const multiOrb = multiPresses > 0;
+            if (!ready(player, multiOrb)) continue;
+            SwiftUse use = swiftUse(player == 0 ? game.p1 : game.p2, held, clicksCount, multiPresses);
+            if (both) {
+                SwiftUse const other = swiftUse(game.p2, held, clicksCount, multiPresses);
+                if (other.presses > use.presses) use.presses = other.presses;
+                use.heldToReleased |= other.heldToReleased;
+            }
+            PressMeter const& meter = meters[static_cast<size_t>(player)];
+            uint8_t const otherHeld = twoButtons ? (player == 0 ? game.p2Btn : game.p1Btn) : 0;
+            PressMeter const& otherMeter = meters[static_cast<size_t>(1 - player)];
+            for (int presses = 1; presses <= std::min(use.presses, rules.maxPresses); ++presses) {
+                if (!meter.allows(tick, presses, true, rules, multiOrb)) break;
+                for (int endHeld = 0; endHeld < 2; ++endHeld) {
+                    // released before: one press ending held is a plain press
+                    if (held ? (!endHeld && !use.heldToReleased) : (endHeld && presses == 1)) continue;
+                    int const events = 2 * presses + (held ? 1 - endHeld : -endHeld);
+                    uint8_t const code = table.code[static_cast<size_t>(player)][held ? 1 : 0][static_cast<size_t>(events - 1)];
+                    if (code == 0) continue;
+                    for (uint8_t other = 0; other < (twoButtons ? 2 : 1); ++other) {
+                        if (other && !otherHeld && !otherMeter.allows(tick, 1, false, rules)) continue;
+                        int const buttons = player == 0 ? endHeld | (other << 1) : (endHeld << 1) | other;
+                        add(static_cast<uint8_t>(code | buttons));
+                    }
+                }
+            }
+        }
+    }
 
 }

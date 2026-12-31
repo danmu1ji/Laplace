@@ -1278,6 +1278,8 @@ namespace {
                 seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
                 hasSeedArg = true;
             }
+            else if (!std::strcmp(argv[i], "--archive"))
+                opt.archive = true;
             else if (!std::strcmp(argv[i], "--no-archive"))
                 opt.archive = false;
             else if (!std::strcmp(argv[i], "--no-swift"))
@@ -5295,38 +5297,55 @@ namespace {
             World multi = orbs;
             for (Obj& o : multi.objs) o.multiActivate = o.type == YellowJumpRing;
             multi.build();
-            auto routesWith = [](World const& level, SwiftLimits const& limits) {
+            auto routesWith = [](World const& level, SwiftLimits const& limits, int maxCps) {
                 Game from;
                 setupGame(from, level);
                 ArchiveOptions o;
                 o.swift = limits;
+                o.maxCps = maxCps;
                 ArchiveSearch search(from, o);
                 (void)search.run(1.0);
                 return search.routes(200);
             };
-            auto swiftsIn = [](std::vector<std::vector<uint8_t>> const& routes) {
-                int n = 0;
-                for (auto const& r : routes) n += static_cast<int>(std::count_if(r.begin(), r.end(), [](uint8_t b) { return swiftOf(b) != nullptr; }));
-                return n;
+            using Routes = std::vector<std::vector<uint8_t>>;
+            // most swifts and most presses in one tick on a route
+            auto most = [](Routes const& routes) {
+                std::pair<int, int> out{0, 0};
+                for (auto const& r : routes) {
+                    int swifts = 0;
+                    uint8_t held = 0;
+                    for (uint8_t b : r) {
+                        swifts += swiftOf(b) != nullptr;
+                        out.second = std::max(out.second, pressesInTick(b, 0, held & 1));
+                        held = b & 3;
+                    }
+                    out.first = std::max(out.first, swifts);
+                }
+                return out;
+            };
+            auto within = [](Routes const& routes, SwiftRules const& rules, bool freeRuns) {
+                return std::all_of(routes.begin(), routes.end(), [&](auto const& r) { return withinSwiftRules(r, rules, 0, freeRuns); });
             };
             SwiftLimits const few{true, 2, 2, 4.0};
-            auto const limited = routesWith(orbs, few);
-            bool within = true;
-            for (auto const& r : limited) {
-                double tokens = few.burst;
-                for (uint8_t b : r) {
-                    tokens = std::min<double>(few.burst, tokens + few.perSecond / orbs.tps);
-                    if (SwiftSeq const* s = swiftOf(b)) {
-                        tokens -= 1.0;
-                        within = within && tokens > -0.05 && std::count(s->p1.begin(), s->p1.end(), 'h') <= few.maxPressesPerTick && s->p2.empty();
-                    }
-                }
-            }
-            check(within && swiftsIn(limited) > 0 && swiftsIn(routesWith(orbs, SwiftLimits{false})) == 0,
-                  "archive : swifts stay within the token bucket and the presses a tick");
-            SwiftLimits const none{true, 3, 0, 0.0};
-            check(swiftsIn(routesWith(orbs, none)) == 0 && swiftsIn(routesWith(multi, none)) > 0,
-                  "archive : a multi activate orb takes a swift without the token bucket");
+            Routes const limited = routesWith(orbs, few, 10);
+            check(within(limited, SwiftRules(few, orbs.tps, 10), false) && most(limited).first > 0 &&
+                          !within(routesWith(orbs, few, 0), SwiftRules(few, orbs.tps, 10), false),
+                  "archive : swifts stay within the burst, the presses a tick and the clicks per second");
+            check(most(routesWith(orbs, SwiftLimits{false}, 10)).first == 0, "archive : no swifts when they are off");
+            SwiftLimits const one{true, 3, 1, 0.0};
+            Routes const freeRuns = routesWith(multi, one, 10);
+            check(most(routesWith(orbs, one, 10)).first == 1 && most(freeRuns).first > 1 &&
+                          within(freeRuns, SwiftRules(one, multi.tps, 10), true),
+                  "archive : a multi activate orb takes swifts past the burst budget, not past the clicks per second");
+
+            // five orbs on one spot: as many presses in a tick as the setting allows
+            World pile = makeGates(1500.f, 330.f, 90.f);
+            for (int k = 0; k < 5; ++k) pile.objs.push_back(makeBlock(8000 + k, 250.f, 255.f, YellowJumpRing, 90.f, 90.f));
+            pile.build();
+            SwiftLimits many;
+            many.maxPressesPerTick = kMaxPressesPerTick;
+            check(most(routesWith(pile, many, 60)).second == kMaxPressesPerTick && most(routesWith(pile, SwiftLimits{}, 60)).second == 3,
+                  "archive : up to 5 presses in a tick when the setting allows them");
         }
 
         // a beam too narrow for the gates gives up, the archive takes over in the time left
@@ -5461,8 +5480,9 @@ namespace {
             int allowed = 0;
             for (int i = 0; i < 8; ++i) {
                 bool const touched = g.p1.touchingRings.count(uid) != 0;
-                bool const free = touchesMultiOrb(g, g.p1);
-                if (free && swiftUse(g.p1, i > 0, false, free).presses >= 1 && meter.allows(g.tick, 1, true, rules, free)) ++allowed;
+                int const worth = multiOrbPresses(g, g.p1);
+                bool const free = worth > 0;
+                if (free && swiftUse(g.p1, i > 0, false, worth).presses >= 1 && meter.allows(g.tick, 1, true, rules, free)) ++allowed;
                 meter.note(g.tick, 1, true, rules);
                 stepTick(g, i == 0 ? 1 : static_cast<uint8_t>(1 | swiftCode("rh", "")));
                 if (touched && std::fabs(g.p1.yVelocity) > 5.0) ++fired;
@@ -5471,6 +5491,32 @@ namespace {
             check(multi ? fired == 8 && allowed == 8 : fired <= 1 && allowed == 0,
                   multi ? "swift : a multi-activate orb fires on consecutive ticks, past the burst budget"
                         : "swift : a plain orb fires once and gets no free run");
+        }
+        // on the ground: which orbs need a third press in the tick for their second firing
+        {
+            bool ok = true;
+            for (int type : {YellowJumpRing, PinkJumpRing, RedJumpRing, GravityRing, GravityDashRing, DropRing, CustomRing, DashRing}) {
+                World floor = w;
+                Obj orb = makeEffect(100, 36, type, 400.f, 105.f, 60.f, 60.f);
+                orb.multiActivate = true;
+                floor.objs.push_back(orb);
+                floor.build();
+                Game g;
+                setupGame(g, floor);
+                while (g.p1.touchingRings.count(100) == 0 && !g.completed) stepTick(g, 0);
+                int const want = type == DropRing || type == CustomRing || type == DashRing ? 3 : 2;
+                SwiftTable table;
+                table.fill(kMaxPressesPerTick);
+                SwiftLimits five;
+                five.maxPressesPerTick = kMaxPressesPerTick;
+                int offered = 0;
+                offerSwifts(g, false, false, table, SwiftRules(five, 240.0, 60), PressMeters{}, g.tick, [](int, bool) { return true; },
+                            [&](uint8_t b) { offered = std::max(offered, pressesInTick(b, 0, false)); });
+                ok = ok && g.p1.isOnGround && multiOrbPresses(g, g.p1) == want && offered == want;
+                g.p1.isOnGround = false;
+                ok = ok && multiOrbPresses(g, g.p1) == 2;
+            }
+            check(ok, "swift : a multi-activate orb gets 2 presses a tick, on the ground 3 for drop, custom and dash orbs");
         }
         PressMeter spent;
         for (int t = 0; t < 12; ++t) spent.note(t, 1, true, rules);
