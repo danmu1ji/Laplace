@@ -131,9 +131,11 @@ namespace ap::ui {
         void showAntiSecretInfo() {
             FLAlertLayer::create(
                 nullptr, "Anti-secret-way",
-                "Makes the bot follow the level as the creator meant it.\n\n"
-                "It tries to go through <cy>every speed and game mode portal</c>, even one that changes nothing.\n"
-                "It also stays inside the intended corridor, and tries not to go around other portals.\n\n"
+                "Makes the bot follow the level as the creator meant it:\n"
+                "- <cy>takes every speed and game mode portal</c>\n"
+                "- <cy>flies between two saws</c>, not between a saw and the ceiling\n"
+                "- <cy>never squeezes through a row of spikes</c>\n"
+                "- in two player parts, <cy>one player in each path</c> when there are two\n\n"
                 "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
                 "OK", nullptr, 360.f)->show();
         }

@@ -180,7 +180,7 @@
 		},
 		"anti-secret-way": {
 			"name": "Anti-secret-way",
-			"description": "Tries to go through every speed and game mode portal, and keeps the bot inside the intended playable corridor (relaxes automatically on deep backoff if that route is blocked).",
+			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. Relaxed where the bot finds no other way through.",
 			"type": "bool",
 			"default": true
 		},

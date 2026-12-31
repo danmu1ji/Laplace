@@ -9,7 +9,7 @@ namespace ap::sim {
     namespace search_impl {
         namespace {
             constexpr float kNone = 1e30f;
-            constexpr float kAround = 100.f;  // widest way around a gate that counts as squeezing past it
+            constexpr float kAround = 45.f;   // widest way around a gate that counts as squeezing past it
             constexpr float kOpen = 22.f;     // free space on both sides of a wall of spikes
             constexpr float kPullAhead = 450.f;
             constexpr float kPullStep = 10.f;
@@ -190,7 +190,7 @@ namespace ap::sim {
                     float const x1 = std::min(a.x1, b.x1);
                     if (x1 - x0 < 0.5f * std::min(a.x1 - a.x0, b.x1 - b.x0)) continue;
                     Gate gate{(x0 + x1) * 0.5f, a.y1, b.y0, -kNone, kNone};
-                    if (gate.hi - gate.lo < 8.f || gate.hi - gate.lo > 150.f) continue;
+                    if (gate.hi - gate.lo < 8.f || gate.hi - gate.lo > 100.f) continue;
                     // the ways around: from an obstacle to the next wall or hazard past it (hazards of a row are 30 apart)
                     bool blocked = false;
                     for (Box const& h : all) {
