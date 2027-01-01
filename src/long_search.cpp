@@ -5,6 +5,7 @@
 #include "log.hpp"
 #include "macro.hpp"
 #include "paths.hpp"
+#include "platform/platform.hpp"
 #include "settings.hpp"
 #include "simplanner.hpp"
 
@@ -18,15 +19,14 @@ namespace ap {
     namespace {
         std::filesystem::path searchDir() { return saveDir() / "long-search"; }
 
-        // a quarter of the computer's memory, between 512 MB and 2 GB
+        // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
         size_t memoryLimitMb() {
-#ifdef GEODE_IS_WINDOWS
-            MEMORYSTATUSEX memory{};
-            memory.dwLength = sizeof memory;
-            if (GlobalMemoryStatusEx(&memory))
-                return static_cast<size_t>(std::clamp<unsigned long long>(memory.ullTotalPhys / (4ull << 20), 512, 2048));
-#endif
-            return 1024;
+            size_t const total = platform::totalMemoryMb();
+            if (total == 0) return platform::kTouch ? 512 : 1024;
+            size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
+            if (!platform::kTouch) return limit;
+            size_t const free = platform::freeMemoryMb();
+            return std::clamp<size_t>(std::min(limit, free / 2), 192, 1024);
         }
 
         std::string duration(double seconds) {
@@ -85,7 +85,7 @@ namespace ap {
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.beam.maxCps = settings.maxCps;
         options.threads = backgroundSearchThreads();
-        options.threadInit = lowerThreadPriority;
+        options.threadInit = platform::lowerThreadPriority;
         options.memoryMb = memoryLimitMb();
         options.file = sim::campaignFile(searchDir(), m_start);
         options.resume = true;
@@ -103,7 +103,7 @@ namespace ap {
         m_cancel = false;
         m_running = true;
         m_thread = std::thread([this, options = std::move(options)]() mutable {
-            lowerThreadPriority();
+            platform::lowerThreadPriority();
             auto result = sim::runCampaign(m_start, options, &m_cancel);
             if (!result.started && !m_cancel.load()) {
                 // damaged file or changed level: it can't be continued, so keep it under another name and start over

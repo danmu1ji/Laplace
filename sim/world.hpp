@@ -740,6 +740,7 @@ namespace ap::sim {
         bool enable22 = true;
         float startLastMaxPortalY = -1.f;
         bool tpRngKnown = false;
+        bool tpRngShared = false;  // random teleports draw from the main rng instead of one of their own
         uint64_t tpRngSeed = 0;
         bool tpMulti = false;
         bool ySection = false;

@@ -19,6 +19,13 @@ namespace ap::platform {
     inline constexpr bool kTouch = false;
 #endif
 
+    // the simulator was checked against the real game on Windows only; elsewhere the mod checks itself (path_check.hpp)
+#if defined(GEODE_IS_WINDOWS)
+    inline constexpr bool kPathCheck = false;
+#else
+    inline constexpr bool kPathCheck = true;
+#endif
+
     // state of the game's main rng (random triggers)
     uint64_t rngState();
     void setRngState(uint64_t state);

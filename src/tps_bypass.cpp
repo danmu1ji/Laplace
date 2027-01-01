@@ -1,8 +1,9 @@
-// Conflict-safe TPS bypass implementation for Geometry Dash 2.2091 (Windows x64).
+// Conflict-safe TPS bypass: the switch, the conflict checks and the step count; the patched place is in platform/.
 
 #include "tps_bypass.hpp"
 
 #include "log.hpp"
+#include "platform/platform.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/loader/Hook.hpp>
@@ -25,28 +26,7 @@ namespace ap::tps_bypass {
         constexpr double kMinTps = 10.0;
         constexpr double kMaxTps = 10000.0;
 
-        // Verified against GeometryDash.exe 2.2091 (ImageBase 0x140000000).
-        // 0x1403408df..0x140340921 (66 bytes) computes edi = max(1, roundf(dt*240/min(tw,1))).
-        // Instruction at 0x140340921 is `mov [rsp+0x24], edi`, so writing edi and jumping there
-        // sets both edi and [rsp+0x24]. xmm10 is overwritten at 0x140340a30 before any read,
-        // and rax is volatile across the roundf call at 0x14034090f.
-        [[maybe_unused]] constexpr uintptr_t kStepCountPatchRva = 0x3408df;
-        [[maybe_unused]] constexpr size_t kStepCountPatchLen = 0x42;
-        [[maybe_unused]] constexpr size_t kCbfPatchSubOffset = 0x340915 - 0x3408df;
-
-        [[maybe_unused]] constexpr std::array<uint8_t, kStepCountPatchLen> kVanillaStepBytes = {
-            0xf3, 0x0f, 0x10, 0x86, 0x30, 0x03, 0x00, 0x00,
-            0xf3, 0x44, 0x0f, 0x10, 0x15, 0x90, 0x47, 0x4f,
-            0x00, 0xf3, 0x41, 0x0f, 0x5d, 0xc2, 0x0f, 0x5a,
-            0xc0, 0x41, 0x0f, 0x28, 0xcf, 0xf2, 0x0f, 0x5e,
-            0xc8, 0xf2, 0x0f, 0x59, 0x0d, 0xe8, 0x49, 0x4f,
-            0x00, 0x0f, 0x57, 0xc0, 0xf2, 0x0f, 0x5a, 0xc1,
-            0xff, 0x15, 0x73, 0xdb, 0x38, 0x00, 0x41, 0x0f,
-            0x28, 0xca, 0xf3, 0x0f, 0x5f, 0xc8, 0xf3, 0x0f,
-            0x2c, 0xf9,
-        };
-
-        [[maybe_unused]] constexpr std::array<char const*, 3> kKnownConflictMods = {
+        constexpr std::array<char const*, 3> kKnownConflictMods = {
             "eclipse.eclipse-menu",
             "syzzi.click_between_frames",
             "zilko.xdbot",
@@ -66,7 +46,9 @@ namespace ap::tps_bypass {
         thread_local int tl_drivingSteps = 1;
         thread_local double tl_drivingTps = kVanillaTps;
 
-#ifdef GEODE_IS_WINDOWS
+        int s_askedSteps = 1;
+        int s_wrongCounts = 0;
+        bool s_switchedOff = false;
         Patch* s_patch = nullptr;
 
         double clampTps(double tps) {
@@ -91,36 +73,7 @@ namespace ap::tps_bypass {
             return found;
         }
 
-        uint8_t* patchAddress() {
-            return reinterpret_cast<uint8_t*>(geode::base::get() + kStepCountPatchRva);
-        }
-
-        bool bytesMatchVanilla(uint8_t const* addr, size_t* outFirstDiff = nullptr) {
-            for (size_t i = 0; i < kStepCountPatchLen; ++i) {
-                if (addr[i] != kVanillaStepBytes[i]) {
-                    if (outFirstDiff) *outFirstDiff = i;
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        ByteVector buildPatchPayload() {
-            ByteVector bytes(kStepCountPatchLen, 0x90);
-            // movabs rax, &s_expectedSteps
-            bytes[0] = 0x48;
-            bytes[1] = 0xB8;
-            uint64_t const ptr = reinterpret_cast<uint64_t>(&s_expectedSteps);
-            std::memcpy(&bytes[2], &ptr, sizeof(ptr));
-            // mov edi, dword ptr [rax]
-            bytes[10] = 0x8B;
-            bytes[11] = 0x38;
-            // jmp rel32 to addr + 0x42 (0x340921)
-            bytes[12] = 0xE9;
-            int32_t const rel = static_cast<int32_t>(kStepCountPatchLen - 17);
-            std::memcpy(&bytes[13], &rel, sizeof(rel));
-            return bytes;
-        }
+        uintptr_t patchOffset() { return reinterpret_cast<uintptr_t>(platform::stepCountAddress()) - geode::base::get(); }
 
         void setConflictLocked(std::string reason) {
             s_conflictReason = std::move(reason);
@@ -145,7 +98,7 @@ namespace ap::tps_bypass {
             }
             s_active.store(false, std::memory_order_release);
             s_activeTps.store(kVanillaTps, std::memory_order_release);
-            s_expectedSteps.store(1u, std::memory_order_relaxed);
+            s_expectedSteps.store(platform::stepCountBits(1), std::memory_order_relaxed);
         }
 
         void applyLocked(double targetTps, bool enabled, bool startupLog) {
@@ -153,15 +106,21 @@ namespace ap::tps_bypass {
             bool const wantPatch = needsPatch(clamped, enabled);
             std::string const loadedMods = loadedConflictModsText();
 
+            if (std::string const& problem = platform::stepCountProblem(); !problem.empty() || s_switchedOff) {
+                disablePatchLocked();
+                if (wantPatch || startupLog) Log::printf("tps bypass: off, {}", s_switchedOff ? s_conflictReason : problem);
+                return;
+            }
+
             if (!wantPatch) {
                 disablePatchLocked();
                 // Probe vanilla bytes on startup so diagnostics clearly show external mod state.
                 if (startupLog) {
                     size_t firstDiff = 0;
-                    if (!bytesMatchVanilla(patchAddress(), &firstDiff)) {
+                    if (!platform::stepCountIntact(&firstDiff)) {
                         std::string const detail = fmt::format(
                             "external patch detected at 0x{:x} (offset +0x{:x}{})",
-                            kStepCountPatchRva + firstDiff,
+                            patchOffset() + firstDiff,
                             firstDiff,
                             loadedMods.empty() ? std::string() : fmt::format("; loaded: {}", loadedMods));
                         setConflictLocked(detail);
@@ -169,7 +128,7 @@ namespace ap::tps_bypass {
                     } else {
                         clearConflictLocked();
                         Log::printf("tps bypass: ready (vanilla GD 2.2091 bytes verified at 0x{:x}; disabled at {}){}",
-                                    kStepCountPatchRva,
+                                    patchOffset(),
                                     enabled ? "240 TPS" : "off",
                                     loadedMods.empty() ? std::string() : fmt::format(" [mods loaded: {}]", loadedMods));
                     }
@@ -190,11 +149,11 @@ namespace ap::tps_bypass {
 
             // Re-verify vanilla bytes before creating or enabling our patch.
             size_t firstDiff = 0;
-            if (!bytesMatchVanilla(patchAddress(), &firstDiff)) {
-                std::string const site = (firstDiff >= kCbfPatchSubOffset) ? "CBF-style 0x340915 region" : "0x3408df region";
+            if (!platform::stepCountIntact(&firstDiff)) {
+                std::string const site = fmt::format("offset +0x{:x}", firstDiff);
                 std::string const reason = fmt::format(
                     "bytes modified at 0x{:x} ({}{}) - deferring to external mod",
-                    kStepCountPatchRva + firstDiff,
+                    patchOffset() + firstDiff,
                     site,
                     loadedMods.empty() ? std::string() : fmt::format("; loaded: {}", loadedMods));
                 setConflictLocked(reason);
@@ -203,7 +162,7 @@ namespace ap::tps_bypass {
             }
 
             if (!s_patch) {
-                auto patch = Patch::create(patchAddress(), buildPatchPayload());
+                auto patch = Patch::create(platform::stepCountAddress(), platform::stepCountPatch(&s_expectedSteps));
                 if (!patch) {
                     setConflictLocked("failed to create Geode patch object");
                     Log::print("tps bypass: WARNING failed to create patch object; deferring");
@@ -233,41 +192,26 @@ namespace ap::tps_bypass {
             }
 
             clearConflictLocked();
-            s_expectedSteps.store(1u, std::memory_order_relaxed);
+            s_expectedSteps.store(platform::stepCountBits(1), std::memory_order_relaxed);
             s_activeTps.store(clamped, std::memory_order_release);
             s_active.store(true, std::memory_order_release);
             Log::printf("tps bypass: enabled at {:g} TPS (vanilla bytes verified at 0x{:x}){}",
                         clamped,
-                        kStepCountPatchRva,
+                        patchOffset(),
                         loadedMods.empty() ? std::string() : fmt::format(" [mods loaded: {}]", loadedMods));
         }
-#endif
     }
 
     void init(double targetTps, bool enabled) {
         std::lock_guard<std::mutex> lock(s_mx);
         s_initialized = true;
-#ifdef GEODE_IS_WINDOWS
         applyLocked(targetTps, enabled, true);
-#else
-        (void)targetTps;
-        (void)enabled;
-        s_active.store(false, std::memory_order_release);
-        s_activeTps.store(kVanillaTps, std::memory_order_release);
-        s_conflict.store(false, std::memory_order_release);
-        s_conflictReason.clear();
-#endif
     }
 
     void sync(double targetTps, bool enabled) {
         std::lock_guard<std::mutex> lock(s_mx);
         if (!s_initialized) return;
-#ifdef GEODE_IS_WINDOWS
         applyLocked(targetTps, enabled, false);
-#else
-        (void)targetTps;
-        (void)enabled;
-#endif
     }
 
     bool isInitialized() {
@@ -293,7 +237,22 @@ namespace ap::tps_bypass {
     }
 
     void setExpectedSteps(int steps) {
-        s_expectedSteps.store(static_cast<uint32_t>(std::max(1, steps)), std::memory_order_relaxed);
+        s_askedSteps = std::max(1, steps);
+        s_expectedSteps.store(platform::stepCountBits(static_cast<uint32_t>(s_askedSteps)), std::memory_order_relaxed);
+    }
+
+    void checkPlayedSteps(int played) {
+        if (!isActive()) return;
+        if (played == s_askedSteps) {
+            s_wrongCounts = 0;
+            return;
+        }
+        if (++s_wrongCounts < 3) return;
+        std::lock_guard<std::mutex> lock(s_mx);
+        Log::printf("tps bypass: WARNING the game played {} steps instead of {}", played, s_askedSteps);
+        s_switchedOff = true;
+        disablePatchLocked();
+        setConflictLocked("the game did not play the asked number of steps");
     }
 
     bool consumeDrivenStep(int& outSteps, double& outTps) {

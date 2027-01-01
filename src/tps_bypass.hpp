@@ -1,4 +1,4 @@
-// Conflict-safe TPS bypass for Geometry Dash 2.2091 (Windows x64).
+// Conflict-safe TPS bypass for Geometry Dash 2.2091.
 // Overrides GJBaseGameLayer::update's hardcoded 240 Hz step count only when enabled,
 // when target TPS differs from 240, and when vanilla bytes are intact.
 
@@ -32,6 +32,9 @@ namespace ap::tps_bypass {
 
     // Stores the step count read by the patched GJBaseGameLayer::update loop (clamped >= 1).
     void setExpectedSteps(int steps);
+
+    // Compares the steps a frame really played with the asked number; switches the bypass off if they keep differing.
+    void checkPlayedSteps(int played);
 
     // Consumes a thread-local driven-step override (set by DrivenStepScope).
     bool consumeDrivenStep(int& outSteps, double& outTps);
