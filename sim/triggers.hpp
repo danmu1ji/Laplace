@@ -24,6 +24,7 @@ namespace ap::sim {
         inline constexpr uint8_t FollowY = 3;
         inline constexpr uint8_t Transform = 4;
         inline constexpr uint8_t Keyframe = 5;
+        inline constexpr uint8_t Ghost = 6;  // acts on a group that does not matter, only takes its move entry (GroupCmd::kf = real type)
     }
 
     struct GroupCmd {
@@ -444,6 +445,17 @@ namespace ap::sim {
         bool oversized() const noexcept { return afObjs.capacity() > 1024 || kfSnap.capacity() > 1024; }
     };
 
+    // The game keeps its move entries (CCMoveCNode) in a pool. An entry used by a dynamic move is marked "do not fold the
+    // move into a rotation" and keeps that mark when it goes back, so it hits whichever group gets it next.
+    struct MoveNodes {
+        std::vector<uint8_t> marks;            // free entries from the lowest marked one to the top of the stack
+        std::array<uint8_t, 3> buckets{3, 3, 3};  // log2 of the bucket counts of the three hash maps, they set the order back
+        void clear() {
+            marks.clear();
+            buckets = {3, 3, 3};
+        }
+    };
+
     struct TrigMotion : RefHdr {
         uint64_t ver = 0;
         FlatMap<short, GroupOff> groupOff;
@@ -474,6 +486,7 @@ namespace ap::sim {
         int advOrder = 0;
         bool advDirty = false;
         std::vector<DynRot> drots;
+        MoveNodes nodes;
         FlatMap<int, int> blkCell;
         std::vector<std::pair<double, double>> kfSnap;
         mutable uint64_t movedHash = 0;
@@ -493,6 +506,7 @@ namespace ap::sim {
               advOrder(o.advOrder),
               advDirty(o.advDirty),
               drots(o.drots),
+              nodes(o.nodes),
               blkCell(o.blkCell),
               kfSnap(o.kfSnap),
               movedHash(o.movedHash),
@@ -511,6 +525,7 @@ namespace ap::sim {
                 advOrder = o.advOrder;
                 advDirty = o.advDirty;
                 drots = o.drots;
+                nodes = o.nodes;
                 blkCell = o.blkCell;
                 kfSnap = o.kfSnap;
                 movedHash = o.movedHash;
@@ -532,6 +547,7 @@ namespace ap::sim {
             advOrder = 0;
             advDirty = false;
             drots.clear();
+            nodes.clear();
             blkCell.clear();
             kfSnap.clear();
             movedHash = 0;

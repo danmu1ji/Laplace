@@ -283,7 +283,7 @@ namespace ap::sim {
                 auto const& baseAnim = w.kfAnims[static_cast<size_t>(first + a)];
                 if (baseAnim.e.empty()) continue;
                 int const target = trigTarget ? trigOfObj(g, o).targetGroup : baseAnim.target;
-                if (!baseAnim.spawns && !w.relevantGroup(target)) continue;
+                if (!baseAnim.spawns && !w.moveNodes && !w.relevantGroup(target)) continue;
                 uint64_t dynKey = 0;
                 if (baseAnim.dynKeys) {
                     std::vector<World::KfKeyState> states(baseAnim.keys.size());

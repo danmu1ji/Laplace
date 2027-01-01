@@ -17,9 +17,11 @@ namespace ap::sim {
         void createMoveCommand(Game& g, double dx, double dy, int group, float duration, int easing, float rate, bool lockPX, bool lockPY, bool lockCX, bool lockCY, float modX, float modY, int uid, int control) {
             if (dx == 0.0 && dy == 0.0 && !lockPX && !lockPY && !lockCX && !lockCY) return;
             if (group <= 0) return;
-            if (!g.world->relevantGroup(group)) return;
+            bool const ghost = !g.world->relevantGroup(group);
+            if (ghost && !g.world->moveNodes) return;
             GroupCmd& cmd = newCmd(g);
-            cmd.type = CmdType::Move;
+            cmd.type = ghost ? CmdType::Ghost : CmdType::Move;
+            if (ghost) cmd.kf = CmdType::Move;
             cmd.uid = uid;
             cmd.control = control;
             cmd.target = group;
@@ -80,9 +82,11 @@ namespace ap::sim {
 
         // createFollowCommand of the game (type 2): target follows the center moves times the mods
         void createFollowCommand(Game& g, float xMod, float yMod, float duration, int target, int center, int uid, int control) {
-            if (!g.world->relevantGroup(target)) return;
+            bool const ghost = !g.world->relevantGroup(target);
+            if (ghost && !g.world->moveNodes) return;
             GroupCmd& cmd = newCmd(g);
-            cmd.type = CmdType::Follow;
+            cmd.type = ghost ? CmdType::Ghost : CmdType::Follow;
+            if (ghost) cmd.kf = CmdType::Follow;
             cmd.uid = uid;
             cmd.control = control;
             cmd.target = target;
@@ -98,9 +102,11 @@ namespace ap::sim {
 
         // createPlayerFollowCommand of the game (type 3), follows the player y
         void createPlayerFollowCommand(Game& g, float speed, float delay, int offset, float maxSpeed, float duration, int target, int uid, int control) {
-            if (!g.world->relevantGroup(target)) return;
+            bool const ghost = !g.world->relevantGroup(target);
+            if (ghost && !g.world->moveNodes) return;
             GroupCmd& cmd = newCmd(g);
-            cmd.type = CmdType::FollowY;
+            cmd.type = ghost ? CmdType::Ghost : CmdType::FollowY;
+            if (ghost) cmd.kf = CmdType::FollowY;
             cmd.uid = uid;
             cmd.control = control;
             cmd.target = target;
@@ -116,7 +122,7 @@ namespace ap::sim {
                 cmd.finished = true;
                 cmd.finishRelated = true;
             }
-            if (delay > 0.f && g.trig.yHist.empty()) g.trig.yHist.assign(200, 0.f);
+            if (!ghost && delay > 0.f && g.trig.yHist.empty()) g.trig.yHist.assign(200, 0.f);
         }
 
         // createTransformCommand of the game (type 4), scale around a center
@@ -570,7 +576,7 @@ namespace ap::sim {
                 int to = playerRef(g, o);
                 if (to == kRefNone) to = tryGetObjectRef(g, ot.centerGroup);
                 if (from == kRefNone || to == kRefNone) return;
-                if (!g.world->relevantGroup(ot.targetGroup)) return;
+                if (!g.world->relevantGroup(ot.targetGroup) && !g.world->moveNodes) return;
                 DynRot rot;
                 rot.kind = 1;
                 rot.trig = idx;

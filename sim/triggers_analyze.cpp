@@ -2571,6 +2571,17 @@ namespace ap::sim {
             if (camOld) cam = false;
             w.needsCamera = cam;
         }
+        {
+            bool dynamicMove = false;
+            bool folds = false;
+            for (int oi : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.type == Decoration || o.cls != 1) continue;
+                if (o.id == ObjId::MoveTrigger && o.tf(Obj::TF_Dynamic) && (o.tf(Obj::TF_UseMoveTarget) || o.tf(Obj::TF_DirSnap))) dynamicMove = true;
+                if ((o.id == ObjId::RotateTrigger || o.id == ObjId::ScaleTrigger || o.id == ObjId::KeyframeAnimTrigger) && w.relevantGroup(w.trigOf(o).targetGroup)) folds = true;
+            }
+            w.moveNodes = w.hasTriggerData && dynamicMove && folds;
+        }
         if (w.hasTriggerData) {
             for (int oi : w.trigObjs) {
                 auto const& o = w.objs[static_cast<size_t>(oi)];

@@ -1346,6 +1346,7 @@ namespace ap::sim {
         bool hasAreaEffects = false;
 
         // true if the group can change the gameplay
+        bool moveNodes = false;  // a dynamic move can mark move entries and a rotation or scale can notice (MoveNodes)
         bool relevantGroup(int group) const {
             return group >= 0 && group < static_cast<int>(groupRelevant.size()) && groupRelevant[static_cast<size_t>(group)];
         }

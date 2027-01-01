@@ -75,6 +75,8 @@ namespace ap::sim {
                 };
                 static inline thread_local std::vector<Pending> pending;
                 static inline thread_local KeySlotTable<8> pendingIdx;
+                static inline thread_local std::vector<uint8_t> nodeStack;
+                static inline thread_local std::array<std::vector<std::pair<int, uint8_t>>, 3> nodeMaps;
                 struct KfRot {
                     int target;
                     double rot;
@@ -105,6 +107,12 @@ namespace ap::sim {
                 static inline thread_local std::vector<RotReg> rotReg;
                 bool kfSideEffect;
                 Pending& pendingFor(int group);
+                // move entries of the game's pool (MoveNodes): start, take one for a follow map, give all back
+                void beginNodes();
+                auto takeNode() -> bool;
+                void followNode(int map, int key);
+                void returnNodes();
+                static auto nodeOrder(std::vector<std::pair<int, uint8_t>>& list, uint8_t& buckets) -> void;
                 std::vector<GroupCmd>* cmdsP;
                 struct DynR {
                     int target, center;
@@ -296,6 +304,7 @@ namespace ap::sim {
         auto MoveStep::computeMoves() -> void {
             if (computed) {
                 prepareCommands();
+                beginNodes();
                 stepCommands();
                 stepDynamicRotations();
                 orderRotations();
@@ -306,6 +315,7 @@ namespace ap::sim {
                 collectFollowY();
                 journalFollows();
                 applyFollows();
+                returnNodes();
                 clearDeltas();
                 commitMemo();
             }
@@ -317,14 +327,14 @@ namespace ap::sim {
                 int const found = pendingIdx.find(gk, [&](int i) { return pending[static_cast<size_t>(i)].group == group; });
                 if (found >= 0) return pending[static_cast<size_t>(found)];
                 int const idx = static_cast<int>(pending.size());
-                pending.push_back(Pending{group, 0.0, 0.0, false, false, {}});
+                pending.push_back(Pending{group, 0.0, 0.0, false, false, {}, takeNode()});
                 pendingIdx.add(gk, idx);
                 return pending.back();
             }
             for (auto& p : pending)
                 if (p.group == group) return p;
             int const idx = static_cast<int>(pending.size());
-            pending.push_back(Pending{group, 0.0, 0.0, false, false, {}});
+            pending.push_back(Pending{group, 0.0, 0.0, false, false, {}, takeNode()});
             if (pending.size() == 8) {
                 pendingIdx.clear();
                 for (int i = 0; i < static_cast<int>(pending.size()); ++i)
@@ -332,6 +342,102 @@ namespace ap::sim {
             }
             (void)idx;
             return pending.back();
+        }
+
+        auto MoveStep::beginNodes() -> void {
+            if (!w->moveNodes) return;
+            nodeStack = H->M().nodes.marks;
+            for (auto& m : nodeMaps) m.clear();
+        }
+
+        // getMoveCommandObject (0x3696c0): the newest free entry, below the kept ones they are all unmarked
+        auto MoveStep::takeNode() -> bool {
+            if (!w->moveNodes || nodeStack.empty()) return false;
+            bool const mark = nodeStack.back() != 0;
+            nodeStack.pop_back();
+            return mark;
+        }
+
+        auto MoveStep::followNode(int map, int key) -> void {
+            if (!w->moveNodes) return;
+            auto& list = nodeMaps[static_cast<size_t>(map)];
+            for (auto const& e : list)
+                if (e.first == key) return;
+            list.emplace_back(key, takeNode() ? 1 : 0);
+        }
+
+        // Puts the entries in the order of the game's unordered_map<int, ...> (FNV-1a hash): a key with a new bucket goes
+        // to the end of the list, one with a used bucket in front of that bucket. Growing sorts the list in the same way.
+        auto MoveStep::nodeOrder(std::vector<std::pair<int, uint8_t>>& list, uint8_t& buckets) -> void {
+            static thread_local std::vector<int> next, prev, first;
+            int const n = static_cast<int>(list.size());
+            auto bucketOf = [&](int i) {
+                uint64_t h = 0xcbf29ce484222325ull;
+                for (int b = 0; b < 32; b += 8) h = (h ^ ((static_cast<uint32_t>(list[static_cast<size_t>(i)].first) >> b) & 0xffu)) * 0x100000001b3ull;
+                return static_cast<size_t>(h & ((1ull << buckets) - 1));
+            };
+            next.assign(static_cast<size_t>(n) + 1, n);
+            prev.assign(static_cast<size_t>(n) + 1, n);
+            auto link = [&](int i, int before) {
+                int const p = prev[static_cast<size_t>(before)];
+                next[static_cast<size_t>(p)] = prev[static_cast<size_t>(before)] = i;
+                prev[static_cast<size_t>(i)] = p;
+                next[static_cast<size_t>(i)] = before;
+            };
+            first.assign(size_t{1} << buckets, -1);
+            for (int i = 0; i < n; ++i) {
+                if (i >= (1 << buckets)) {
+                    buckets = static_cast<uint8_t>(buckets + (buckets < 9 ? 3 : 1));
+                    first.assign(size_t{1} << buckets, -1);
+                    for (int k = next[static_cast<size_t>(n)]; k != n;) {
+                        int const after = next[static_cast<size_t>(k)];
+                        int& f = first[bucketOf(k)];
+                        if (f >= 0) {
+                            next[static_cast<size_t>(prev[static_cast<size_t>(k)])] = after;
+                            prev[static_cast<size_t>(after)] = prev[static_cast<size_t>(k)];
+                            link(k, f);
+                        }
+                        f = k;
+                        k = after;
+                    }
+                }
+                int& f = first[bucketOf(i)];
+                link(i, f >= 0 ? f : n);
+                f = i;
+            }
+            static thread_local std::vector<std::pair<int, uint8_t>> sorted;
+            sorted.clear();
+            for (int k = next[static_cast<size_t>(n)]; k != n; k = next[static_cast<size_t>(k)]) sorted.push_back(list[static_cast<size_t>(k)]);
+            list.swap(sorted);
+        }
+
+        // The entries go back at the start of the next step (0x36ade0), nothing looks at them in between.
+        auto MoveStep::returnNodes() -> void {
+            if (!w->moveNodes) return;
+            auto& moves = nodeMaps[0];
+            for (auto const& p : pending) {
+                // processMoveActions unmarks the entries of keyframes with a turned or scaled center
+                bool const cleared = std::ranges::any_of(kfDmc, [&](KfDmc const& k) { return k.group == p.group; });
+                moves.emplace_back(p.group, p.refused && !cleared ? 1 : 0);
+            }
+            MoveNodes const& old = H->M().nodes;
+            auto buckets = old.buckets;
+            bool marked = !nodeStack.empty();
+            bool grows = false;
+            for (size_t m = 0; m < 3; ++m) {
+                marked = marked || std::ranges::any_of(nodeMaps[m], [](auto const& e) { return e.second != 0; });
+                grows = grows || nodeMaps[m].size() > (size_t{1} << buckets[m]);
+            }
+            if (!marked && !grows) return;
+            for (size_t m = 0; m < 3; ++m) {
+                nodeOrder(nodeMaps[m], buckets[m]);
+                for (auto const& e : nodeMaps[m]) nodeStack.push_back(e.second);
+            }
+            nodeStack.erase(nodeStack.begin(), std::ranges::find(nodeStack, 1));
+            if (nodeStack == old.marks && buckets == old.buckets) return;
+            auto& now = T->wm().Mw().nodes;
+            now.marks = nodeStack;
+            now.buckets = buckets;
         }
 
         auto MoveStep::inClaim(size_t j, int t, int c) -> bool {
@@ -760,6 +866,8 @@ namespace ap::sim {
                 case 2:
                 case 3:
                 case 4:
+                    if (c.type == CmdType::Follow) followNode(1, c.target * 1000 + c.center);
+                    if (c.type == CmdType::FollowY) followNode(2, c.target);
                     if (!c.finishRelated) stepCmd(c, dt);
                     if (c.type == CmdType::Transform) tfReg.push_back(TfReg{0, static_cast<int>(cmdIdx)});
                     break;
@@ -767,6 +875,10 @@ namespace ap::sim {
                     KfOut out;
                     kfSpawns.clear();
                     kfStep(g, c, dt, out, kfSpawns);
+                    if (w->moveNodes && !w->relevantGroup(c.target)) {
+                        if (out.move) pendingFor(c.target);
+                        out.move = out.rotate = out.scale = false;
+                    }
                     if (out.move) {
                         Pending& pn = pendingFor(c.target);
                         if (canon && isPG(g, c.target)) pn.terms.push_back(JTerm{out.dx, out.dy, 0.0, 0.0, 0});
@@ -807,6 +919,15 @@ namespace ap::sim {
                     }
                     break;
                 }
+                case CmdType::Ghost:
+                    if (c.kf == CmdType::Move)
+                        pendingFor(c.target);
+                    else if (c.kf == CmdType::Follow)
+                        followNode(1, c.target * 1000 + c.center);
+                    else
+                        followNode(2, c.target);
+                    if (!c.finishRelated) stepCmd(c, dt);
+                    break;
                 default:
                     break;
                 }
@@ -1035,8 +1156,12 @@ namespace ap::sim {
                             }
                         }
                         if (!pn) {
-                            pending.push_back(Pending{e.target, 0.0, 0.0, false, false, {}});
+                            pending.push_back(Pending{e.target, 0.0, 0.0, false, false, {}, takeNode()});
                             pn = &pending.back();
+                        }
+                        if (w->moveNodes && !w->relevantGroup(e.target)) {
+                            ++i;
+                            continue;
                         }
                         bool const endP = canon && tl_jr && ((e.c >= 0 && isPO(g, e.c)) || (e.a >= 0 && isPO(g, e.a)) || e.a == kRefP1 || e.a == kRefP2 || e.c == kRefP1 || e.c == kRefP2);
                         if (endP && isPG(g, e.target)) {
