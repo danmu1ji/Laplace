@@ -25,6 +25,7 @@ add_library(${PROJECT_NAME} SHARED
     sim/physics.cpp
     sim/step.cpp
     sim/swift.cpp
+    sim/enter_effects.cpp
     sim/rotation.cpp
     sim/slopes.cpp
     sim/world.cpp

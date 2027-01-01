@@ -201,6 +201,9 @@ namespace ap::sim {
         // The game works out where a hitbox sits next to its object once, the first time it needs the hitbox, and keeps it:
         // difference to the offset of the level start (World::offsetVaries only)
         FlatMap<int, Point> offsetShift;
+        FlatMap<int, bool> drawnLarger;    // portals a scale trigger left at 1.2 times their size, true once it did so this tick
+        FlatMap<int, int> enterEffect;     // enter effect of a channel (World::enterScales only), see enterKey
+        std::vector<int> enterCustom;      // running custom effects: trigger index * 2, + 1 for the right side
         mutable uint64_t objStateHashVal = 0;
         mutable bool objStateHashValid = false;
         std::shared_ptr<FlatMap<int, ObjState> const> objCold;
@@ -451,6 +454,11 @@ namespace ap::sim {
                 objStateHashValid = true;
             }
             if (!src.offsetShift.items.empty() || !offsetShift.items.empty()) offsetShift = src.offsetShift;
+            if (!src.drawnLarger.items.empty() || !drawnLarger.items.empty()) drawnLarger = src.drawnLarger;
+            if (!src.enterEffect.items.empty() || !enterEffect.items.empty()) {
+                enterEffect = src.enterEffect;
+                enterCustom = src.enterCustom;
+            }
             if (objCold.get() != src.objCold.get()) objCold = src.objCold;
             objColdX = src.objColdX;
             objColdShadow = src.objColdShadow;
@@ -661,6 +669,8 @@ namespace ap::sim {
     }
 
     Rect rotatedObjectRect(GObj const& o, Game::RotOv const& ov);
+    // how much larger or smaller than its scale the game drew the object when the last tick ended, or a trigger since
+    Point drawnScale(Game const& g, GObj object);
 
     // current hitbox
     inline Rect GObj::getObjectRect() const {

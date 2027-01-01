@@ -144,6 +144,7 @@ namespace ap::sim {
                 x.reversedChannels.hash() != y.reversedChannels.hash())
                 return false;
             if (x.offsetShift.items.size() != y.offsetShift.items.size()) return false;
+            if (x.drawnLarger.items != y.drawnLarger.items || x.enterEffect.items != y.enterEffect.items || x.enterCustom != y.enterCustom) return false;
             for (size_t i = 0; i < x.offsetShift.items.size(); ++i) {
                 auto const& a = x.offsetShift.items[i];
                 auto const& b = y.offsetShift.items[i];

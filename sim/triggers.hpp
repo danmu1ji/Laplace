@@ -1028,6 +1028,8 @@ namespace ap::sim {
 
     bool isSpawnableTrigger(int id);
     bool hasSimEffect(int id);
+    inline bool isSpawnableTrigger(Obj const& o) { return o.enterTrigger || isSpawnableTrigger(o.id); }
+    inline bool hasSimEffect(Obj const& o) { return o.enterTrigger || hasSimEffect(o.id); }
     bool shouldLockX(int id);
     char const* unsupportedReason(World const& w, Obj const& o);
     bool cameraOnlyTrigger(int id);
@@ -1045,8 +1047,14 @@ namespace ap::sim {
     bool trigScaleAbs(Game const& g, int idx, float& sx, float& sy);
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy);
     bool trigRotated(Game const& g, int idx);
-    // ticks since a scale trigger last changed the object, -1 if none did
-    int trigTicksSinceScaled(Game const& g, int idx);
+    // an enter or exit effect trigger goes off
+    void fireEnterEffect(Game& g, int idx);
+    // a scale trigger just changed the object
+    void scaledNow(Game& g, int idx);
+    // the camera moved: portals at the edge of the screen are drawn at their own size again
+    void updateDrawnPortals(Game& g);
+    // what runs now changes more than the trigger state, it cannot be replayed from a memo
+    void trigMarkSideEffect();
     // hitbox offset of an object a trigger turns for the first time, see Game::offsetShift
     void firstTurn(Game& g, int idx);
     bool trigGroupDisabled(Game const& g, Obj const& o);

@@ -391,6 +391,8 @@ namespace ap {
             }
             if (data.boxOffX != 0.f || data.boxOffY != 0.f) {
                 data.offsetKept = !offsetPending;
+                data.ignoreEnter = o->m_ignoreEnter || o->m_isDontEnter;
+                data.enterChannel = o->m_enterChannel;
                 if (offsetPending) {
                     // reading the hitbox above made the game keep this offset, a player coming by has to be the first to ask
                     o->m_boxOffsetCalculated = true;
@@ -619,6 +621,7 @@ namespace ap {
 #ifdef GEODE_IS_WINDOWS
         w.moveOptExported = true;
 #endif
+        w.enterExported = true;
         if (pl->m_parentGroupsDict) {
             int maxGroup = 0;
             for (short group : w.objGroups) maxGroup = std::max(maxGroup, static_cast<int>(group));
@@ -692,7 +695,7 @@ namespace ap {
                 R"(,"fixNegScale":{},"staticRotate":{},"trig":{},"winW":{},"winH":{},"endPortal":{},"kA23":{})"
                 R"(,"kA24":{},"unk322a":{},"testMode":{},"sortGroups":{},"startFlip":{},"startRev":{})"
                 R"(,"areaPar":true,"gdv":{},"startYVel":{},"startSpawnId":{},"startMirror":{},"startFree":{},"p2Spawn":{})"
-                R"(,"mopt":{}}})"
+                R"(,"mopt":{},"enter":{}}})"
                 "\n",
                 w.levelName, w.levelId, f32(w.length), w.objs.size(), f32(w.groundP1), f32(w.groundShip),
                 f32(w.minPortalY), f32(w.maxPortalY), w.platformer, f32(w.maxGameplayY), w.twoPlayer, w.gridSnapOff,
@@ -704,9 +707,9 @@ namespace ap {
                 w.startFlipped, w.startReverse, w.gdVersion, f32(w.startYVelocity), w.startSpawnGroupId, w.startMirror,
                 w.startFreeMode, w.p2SpawnGroup,
 #ifdef GEODE_IS_WINDOWS
-                true);
+                true, true);
 #else
-                false);
+                false, true);
 #endif
         {
             std::string parents;
@@ -864,6 +867,8 @@ namespace ap {
             if (ot.linkedGroup) extra += fmt::format(R"(,"lnk":{})", ot.linkedGroup);
             if (o.moveOpt) extra += R"(,"mopt":true)";
             if (o.offsetKept) extra += R"(,"boxk":true)";
+            if (o.ignoreEnter) extra += R"(,"noen":true)";
+            if (o.enterChannel != 0) extra += fmt::format(R"(,"ech":{})", o.enterChannel);
             if (o.endWaits) extra += R"(,"ew":true)";
             if (o.posOffX != 0.f || o.posOffY != 0.f) {
                 extra += fmt::format(R"(,"po":[{},{}])", f32(o.posOffX), f32(o.posOffY));

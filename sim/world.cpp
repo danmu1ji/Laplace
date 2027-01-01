@@ -334,6 +334,7 @@ namespace ap::sim {
             if (ob.moveOpt) moveOptObjs.push_back(static_cast<int>(i));
             if (ob.grpLen != 0) groupedObjs.push_back(static_cast<int>(i));
         }
+        markEnterTriggers();
     }
 
     // builds spatial cells, compact HotObj/BandHot collision records, and portal clusters (once after analyzeTriggers)
@@ -376,7 +377,7 @@ namespace ap::sim {
             bool const mayDyn = i < mayHaveDyn.size() && mayHaveDyn[i] != 0;
             bool const areaTgt = i < areaTarget.size() && areaTarget[i] != 0;
             if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && !o.hasObb && o.type != Decoration &&
-                (hasMirror || mayDyn || areaTgt || (i < scaleTarget.size() && scaleTarget[i]))) {
+                (hasMirror || mayDyn || areaTgt || (enterScales && hasEnterOffset(o)) || (i < scaleTarget.size() && scaleTarget[i]))) {
                 offsetVaries[i] = 1;
                 anyOffsetVaries = true;
             }
@@ -633,6 +634,35 @@ namespace ap::sim {
         std::sort(clusterPassX.begin(), clusterPassX.end());
     }
 
+    // finds the enter effects that matter: only objects with a hitbox off their centre keep something of how they were drawn
+    void World::markEnterTriggers() {
+        enterScales = false;
+        for (int i : trigObjs) objs[static_cast<size_t>(i)].enterTrigger = false;
+        if (!enterExported) return;
+        auto channelOf = [&](Obj const& o) {
+            auto const* ext = extOf(o);
+            return ext ? static_cast<int>(ext->num(344)) : 0;
+        };
+        std::array<bool, 101> scaled{};
+        bool any = false;
+        for (int i : trigObjs) {
+            Obj const& o = objs[static_cast<size_t>(i)];
+            int const channel = channelOf(o);
+            if ((o.id == ObjId::EnterScaleIn || o.id == ObjId::EnterScaleOut || o.id == ObjId::EnterScaleTrigger) && channel >= 0 && channel <= 100)
+                any = scaled[static_cast<size_t>(channel)] = true;
+        }
+        if (!any) return;
+        std::array<bool, 101> used{};
+        for (Obj const& o : objs)
+            if (hasEnterOffset(o) && scaled[static_cast<size_t>(o.enterChannel)]) enterScales = used[static_cast<size_t>(o.enterChannel)] = true;
+        if (!enterScales) return;
+        for (int i : trigObjs) {
+            Obj& o = objs[static_cast<size_t>(i)];
+            int const channel = channelOf(o);
+            o.enterTrigger = isEnterEffect(o.id) && channel >= 0 && channel <= 100 && used[static_cast<size_t>(channel)];
+        }
+    }
+
     // brings every object back to its start state and builds the grid, collision index and portal clusters
     void World::build() {
         buildStatic();
@@ -662,6 +692,11 @@ namespace ap::sim {
     }
 
     // object ids whose raw properties are kept
+    // enter and exit effects: how objects come in and leave at the edges of the screen
+    bool isEnterEffect(int id) {
+        return (id >= 22 && id <= 28) || (id >= 55 && id <= 59) || id == 1915 || (id >= 3017 && id <= 3021) || id == 3023;
+    }
+
     bool wantsExtProps(int id) {
         switch (id) {
         case 3607:
@@ -702,7 +737,7 @@ namespace ap::sim {
         case 287:
             return true;
         default:
-            return id >= 3006 && id <= 3017;
+            return (id >= 3006 && id <= 3017) || isEnterEffect(id);
         }
     }
 
@@ -1753,6 +1788,16 @@ namespace ap::sim {
                             if (!ok) return LineKind::Invalid;
                         } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
                         break;
+                    case kh("noen"):
+                        if (key == "noen") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.ignoreEnter = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
+                    case kh("ech"):
+                        if (key == "ech") { if (readOptNumber(p, end, d)) o.enterChannel = static_cast<short>(d); }
+                        else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
                     case kh("mopt"):
                         if (key == "mopt") {
                             if (readBoolOrFallback(p, end, b, ok)) o.moveOpt = b;
@@ -2021,6 +2066,7 @@ namespace ap::sim {
                 world.sortGroups = json.boolOr("sortGroups");
                 world.areaParExported = json.boolOr("areaPar");
                 world.moveOptExported = json.boolOr("mopt");
+                world.enterExported = json.boolOr("enter");
                 world.startX = static_cast<float>(json.numOr("startX", 0.0));
                 world.startY = static_cast<float>(json.numOr("startY", 105.0));
                 world.hasTriggerData = json.boolOr("trig", false) || json.intOr("trig") != 0;

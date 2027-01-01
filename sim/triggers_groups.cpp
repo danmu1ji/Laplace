@@ -830,7 +830,7 @@ namespace ap::sim {
             for (int idx : objs) {
                 Obj const& o = objAt(g, idx);
                 bool const anim = o.cls != 1 && o.id == ObjId::AnimatedObject && o.animOnTrigger;
-                if (!anim && (o.cls != 1 || !isSpawnableTrigger(o.id))) continue;
+                if (!anim && (o.cls != 1 || !isSpawnableTrigger(o))) continue;
                 float const posX = GObj{&o, &g, idx}.getPosition().x;
                 if (first) {
                     float const spawnDelay =
@@ -890,8 +890,8 @@ namespace ap::sim {
             if (o.cls != 1) return;
             if (trigGroupDisabled(g, o)) return;
             if (!o.multiTriggered && o.id != ObjId::TeleportTrigger && hasBeenActivated(g, idx)) return;
-            if (!o.spawnTriggered || !isSpawnableTrigger(o.id)) return;
-            if (!hasSimEffect(o.id)) return;
+            if (!o.spawnTriggered || !isSpawnableTrigger(o)) return;
+            if (!hasSimEffect(o)) return;
             triggerActivated(g, idx);
             if (o.id == ObjId::SpawnTrigger) {
                 if (delay != 0.0)

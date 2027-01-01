@@ -885,6 +885,9 @@ namespace ap::sim {
     void Game::reset() {
         objState.clear();
         offsetShift.clear();
+        drawnLarger.clear();
+        enterEffect.clear();
+        enterCustom.clear();
         objStateHashVal = 0;
         objStateHashValid = true;
         objCold.reset();
@@ -1433,6 +1436,7 @@ namespace ap::sim {
             }
         }
         if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1)) cameraUpdate(g, betweenSteps ? dt * 2.f : dt);
+        if (!g.drawnLarger.items.empty()) updateDrawnPortals(g);
         if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? std::max(g.cameraZoom, 0.4f) : 1.f))
             g.completed = true;
         if (g.mirrorT != 0.f && g.mirrorT != 1.f) {

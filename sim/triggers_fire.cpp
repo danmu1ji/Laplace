@@ -949,6 +949,10 @@ namespace ap::sim {
                 g.p2.gravityMod = trigOfObj(g, o).gravityValue;
             break;
         default:
+            if (o.enterTrigger) {
+                tl_sideEffect = true;
+                fireEnterEffect(g, idx);
+            }
             break;
         }
     }
@@ -983,7 +987,7 @@ namespace ap::sim {
                 it->second = stamp | (it->second & 1);
         }
         if (!o.touchTriggered) return;
-        if (!hasSimEffect(o.id)) return;
+        if (!hasSimEffect(o)) return;
         int const playerId = o.singlePTouch ? 0 : p.uniqueID;
         auto const key = std::make_pair(o.uid, playerId);
         bool const touching = g.activatedObjectIDs.count(key) != 0;

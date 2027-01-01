@@ -422,6 +422,7 @@ namespace ap::sim {
                     ObjDyn& d = dynEntry(g, idx);
                     sclPrev(g, d);
                     tfScaleNoCenter(d, rx, ry);
+                    scaledNow(g, idx);
                 }
                 return;
             }
@@ -496,6 +497,7 @@ namespace ap::sim {
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
                 if (tfObj(o, d, P, cx, cy, pdx, pdy, onlyMove, rotOff)) firstTurn(g, idx);
+                if (!onlyMove) scaledNow(g, idx);
                 if (isPO(g, idx)) {
                     d.secX = d.x;
                     d.secY = d.y;
@@ -1433,6 +1435,7 @@ namespace ap::sim {
                     ObjDyn& d = dynEntryP(g, idx);
                     sclPrev(g, d);
                     tfScaleNoCenter(d, rx, ry);
+                    scaledNow(g, idx);
                 }
                 return;
             }
@@ -1474,6 +1477,7 @@ namespace ap::sim {
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
                 if (tfObj(o, d, P, cx, cy, pdx, pdy, op.onlyMove, op.rotObj)) firstTurn(g, idx);
+                if (!op.onlyMove) scaledNow(g, idx);
                 d.secX = d.x;
                 d.secY = d.y;
             }

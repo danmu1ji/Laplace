@@ -285,6 +285,9 @@ namespace ap::sim {
         float boxOffX = 0;
         float boxOffY = 0;
         float radius = 0;
+        bool ignoreEnter = false;  // no enter effect at the edge of the screen (key 67)
+        bool enterTrigger = false;  // trigger of an enter effect that can change how a hitbox with an offset is drawn
+        short enterChannel = 0;
         bool offsetKept = false;  // the game already keeps boxOffX and boxOffY from an earlier attempt
 
         float obbHx = 0;
@@ -589,7 +592,14 @@ namespace ap::sim {
         }
     };
 
+    bool isEnterEffect(int id);
     bool wantsExtProps(int id);
+
+    // the hitbox offset of the object depends on how an enter effect draws it
+    inline bool hasEnterOffset(Obj const& o) {
+        return (o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && !o.hasObb && !o.ignoreEnter &&
+               o.type != Decoration && o.enterChannel >= 0 && o.enterChannel <= 100;
+    }
     ExtProps parseExtProps(std::string_view save);
     std::string formatExtProps(ExtProps const& props);
 
@@ -749,6 +759,8 @@ namespace ap::sim {
         bool reverseSync = false;
         bool areaParExported = false;
         bool moveOptExported = false;
+        bool enterExported = false;  // the export has the enter effect triggers and which objects use them
+        bool enterScales = false;    // some enter effect changes the drawn size of an object in offsetVaries
         bool sortGroups = false;
         bool fixRadiusCollision = false;
         bool fixNegativeScale = false;
@@ -1380,6 +1392,7 @@ namespace ap::sim {
 
         void build();
         void buildStatic();
+        void markEnterTriggers();
         void buildPostAnalysis();
 
         // object index of uid, or -1
