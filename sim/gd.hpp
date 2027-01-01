@@ -147,6 +147,9 @@ namespace ap::sim {
         }
     };
 
+    // Now: a trigger just did it, Unseen: not on the screen since, Stays: on the screen and past its edge
+    enum class DrawnLarger : uint8_t { Now, Unseen, Stays };
+
     struct ObjState {
         bool activated = false;
         bool activatedByPlayer1 = false;
@@ -201,7 +204,7 @@ namespace ap::sim {
         // The game works out where a hitbox sits next to its object once, the first time it needs the hitbox, and keeps it:
         // difference to the offset of the level start (World::offsetVaries only)
         FlatMap<int, Point> offsetShift;
-        FlatMap<int, bool> drawnLarger;    // portals a scale trigger left at 1.2 times their size, true once it did so this tick
+        FlatMap<int, DrawnLarger> drawnLarger;  // portals a scale trigger left at 1.2 times their size
         FlatMap<int, int> enterEffect;     // enter effect of a channel (World::enterScales only), see enterKey
         std::vector<int> enterCustom;      // running custom effects: trigger index * 2, + 1 for the right side
         mutable uint64_t objStateHashVal = 0;

@@ -654,12 +654,12 @@ namespace ap {
         w.buildStatic();
         sim::analyzeTriggers(w);
         w.buildPostAnalysis();
-        if (w.hasAreaEffects || !w.advDefs.empty()) {
+        if (w.hasAreaEffects || !w.advDefs.empty() || w.enterScales) {
             std::unordered_map<int, short> keep;
             size_t i = 0;
             for (auto* o : CCArrayExt<GameObject*>(pl->m_objects)) {
                 if (!o || o == pl->m_anticheatSpike) continue;
-                if (i < w.objs.size() && w.areaTarget[i] && w.objs[i].uid == o->m_uniqueID) {
+                if (i < w.objs.size() && (w.areaTarget[i] || w.offsetVaries[i]) && w.objs[i].uid == o->m_uniqueID) {
                     keep[o->m_uniqueID] = w.objs[i].areaRi;
                 }
                 ++i;
@@ -731,7 +731,7 @@ namespace ap {
                                 "\n",
                                 w.startPos.order, w.startPos.channel, w.startPos.resetCamera, f32(w.startPos.loadTime), path);
         }
-        if ((w.hasAreaEffects || !w.advDefs.empty()) && !w.areaRand.empty()) {
+        if ((w.hasAreaEffects || !w.advDefs.empty() || w.enterScales) && !w.areaRand.empty()) {
             std::string values;
             for (size_t k = 0; k < w.areaRand.size(); ++k) {
                 values += fmt::format("{}{}", k ? "," : "", f32(w.areaRand[k]));
@@ -893,7 +893,7 @@ namespace ap {
                                     f32(ot.dashSpeed), f32(ot.endBoost), f32(ot.maxDuration), o.allowCollide, o.stopSlide);
             extra += fmt::format(R"(,"sp":[{},{}])", f32(o.startX), f32(o.startY));
             if (size_t const index = static_cast<size_t>(&o - w.objs.data());
-                o.areaRi >= 0 && index < w.areaTarget.size() && w.areaTarget[index])
+                o.areaRi >= 0 && index < w.areaTarget.size() && (w.areaTarget[index] || w.offsetVaries[index]))
                 extra += fmt::format(R"(,"ri":{})", o.areaRi);
             if (o.material != 0) extra += fmt::format(R"(,"mat":{})", o.material);
             if (o.hasStartRS)

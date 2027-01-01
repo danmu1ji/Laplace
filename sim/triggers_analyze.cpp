@@ -2566,7 +2566,7 @@ namespace ap::sim {
                 if ((o.id == ObjId::StaticCameraTrigger || o.id == ObjId::EdgeCameraTrigger) && o.ext < 0)
                     camOld = true;
             }
-            if (w.hasAreaEffects) cam = true;
+            if (w.hasAreaEffects || w.enterScales) cam = true;
             if (camOld) cam = false;
             w.needsCamera = cam;
         }

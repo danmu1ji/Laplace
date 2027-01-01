@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include "gd.hpp"
 #include "triggers.hpp"
 #include "triggers_internal.hpp"
@@ -13,23 +14,39 @@ namespace ap::sim {
     namespace {
         constexpr float kEdgeZone = 70.f;      // width of the built-in effects
         constexpr float kRingScale = 1.2f;     // RingObject::setRScale(1), portals are rings too
-        constexpr float kVisibleMargin = 40.f;
         enum EnterKind { kPlain = 0, kScaleIn = 1, kScaleOut = 2, kCustom = 3 };
 
         int enterKey(int channel, bool right) { return channel * 2 + (right ? 1 : 0); }
 
-        int channelOf(World const& w, Obj const& trigger) {
+        int propOf(World const& w, Obj const& trigger, int key) {
             auto const* ext = w.extOf(trigger);
-            return ext ? static_cast<int>(ext->num(344)) : 0;
+            return ext ? static_cast<int>(ext->num(key)) : 0;
         }
 
+        int channelOf(World const& w, Obj const& trigger) { return propOf(w, trigger, 344); }
+
         struct Screen {
-            float left, width;
+            float left, width, bottom, height;
+
+            // the game only updates objects whose picture touches the screen (GJBaseGameLayer::preUpdateVisibility)
+            bool shows(Obj const& o, Point pos) const {
+                if (height <= 0.f) return true;
+                float halfW = (o.texW > 0.f ? o.texW : std::max(30.f, o.width)) * std::fabs(o.scaleX) * 0.5f;
+                float halfH = (o.texH > 0.f ? o.texH : std::max(30.f, o.height)) * std::fabs(o.scaleY) * 0.5f;
+                if (o.rotationAligned)
+                    std::swap(halfW, halfH);
+                else if (std::fmod(std::fabs(o.rotX), 180.f) != 0.f)
+                    halfW = halfH = std::hypot(halfW, halfH);
+                return pos.x + halfW >= left && pos.x - halfW <= left + width && pos.y + halfH >= bottom && pos.y - halfH <= bottom + height;
+            }
         };
 
+        // without a simulated camera: where it is when it follows the player, and no height
         Screen screenOf(Game const& g) {
-            float const width = (g.world->winW > 0.f ? g.world->winW : 569.f) / std::max(g.cameraZoom, 0.1f);
-            return {g.cam.on ? g.cam.px : g.p1.x - width * 0.5f + 75.f, width};
+            float const zoom = std::max(g.cameraZoom, 0.1f);
+            float const winW = g.world->winW > 0.f ? g.world->winW : 569.f;
+            if (!g.cam.on) return {g.p1.x - (winW * 0.5f - 75.f) / zoom, winW / zoom, 0.f, 0.f};
+            return {g.cam.px, winW / zoom, g.cam.py, (g.world->winH > 0.f ? g.world->winH : 320.f) / zoom};
         }
 
         // 0 at the edge the object is closer to, 1 from kEdgeZone on
@@ -74,7 +91,7 @@ namespace ap::sim {
                 Obj const& trigger = w.objs[static_cast<size_t>(entry >> 1)];
                 if (((entry & 1) != 0) != right || channelOf(w, trigger) != channel) return false;
                 if (effect == 0) return true;
-                if (found || static_cast<int>(w.extOf(trigger)->num(225)) != effect) return false;
+                if (found || propOf(w, trigger, 225) != effect) return false;
                 return found = true;
             });
         }
@@ -84,16 +101,18 @@ namespace ap::sim {
         Obj const& o = *object.o;
         bool const portal = o.type == TeleportPortal && object.trig();
         if (portal && trigAreaOff(g, object.index)) return {kRingScale, kRingScale};
-        bool const* larger = portal ? g.drawnLarger.find(object.index) : nullptr;
-        if (larger && *larger) return {kRingScale, kRingScale};
+        DrawnLarger const* larger = portal ? g.drawnLarger.find(object.index) : nullptr;
+        if (larger && *larger == DrawnLarger::Now) return {kRingScale, kRingScale};
         if (!o.ignoreEnter && !g.enterEffect.items.empty()) {
             Screen const screen = screenOf(g);
-            float const x = object.getPosition().x;
+            Point const pos = object.getPosition();
+            float const x = pos.x;
             bool const right = x > screen.left + screen.width * 0.5f;
+            bool const shown = screen.shows(o, pos);
             int const* kind = g.enterEffect.find(enterKey(o.enterChannel, right));
-            if (kind && *kind == kCustom) return customScale(g, o, screen, x, right);
+            if (shown && kind && *kind == kCustom) return customScale(g, o, screen, x, right);
             float const share = edgeShare(screen, x, right);
-            if (share < 1.f) {
+            if (shown && share < 1.f) {
                 float const scale = !kind || *kind == kPlain ? 1.f : *kind == kScaleIn ? share : (1.f - share) * 0.75f + 1.f;
                 return {scale, scale};
             }
@@ -104,9 +123,8 @@ namespace ap::sim {
     void fireEnterEffect(Game& g, int idx) {
         World const& w = *g.world;
         Obj const& o = w.objs[static_cast<size_t>(idx)];
-        auto const* ext = w.extOf(o);
-        int const sides = ext ? static_cast<int>(ext->num(217)) : 0;  // 0 both, 1 enter (right), 2 exit (left)
-        int const effect = ext ? static_cast<int>(ext->num(225)) : 0;
+        int const sides = propOf(w, o, 217);  // 0 both, 1 enter (right), 2 exit (left)
+        int const effect = propOf(w, o, 225);
         int const channel = channelOf(w, o);
         for (bool right : {true, false}) {
             if (sides != 0 && sides != (right ? 1 : 2)) continue;
@@ -118,8 +136,18 @@ namespace ap::sim {
                     }))
                     g.enterEffect[key] = kPlain;
             } else if (o.id >= 3017) {
-                if (effect > 0) stopCustom(g, channel, right, effect);
                 g.enterEffect[key] = kCustom;
+                if (effect > 0) {
+                    auto const running = std::find_if(g.enterCustom.begin(), g.enterCustom.end(), [&](int entry) {
+                        Obj const& other = w.objs[static_cast<size_t>(entry >> 1)];
+                        return ((entry & 1) != 0) == right && channelOf(w, other) == channel && propOf(w, other, 225) == effect;
+                    });
+                    if (running != g.enterCustom.end()) {
+                        // the same kind goes on with the settings it started with
+                        if (w.objs[static_cast<size_t>(*running >> 1)].id == o.id) continue;
+                        g.enterCustom.erase(running);
+                    }
+                }
                 g.enterCustom.push_back(idx * 2 + (right ? 1 : 0));
             } else {
                 stopCustom(g, channel, right, 0);
@@ -132,7 +160,7 @@ namespace ap::sim {
         World const& w = *g.world;
         if (!w.anyOffsetVaries || !w.offsetVaries[static_cast<size_t>(idx)] || w.objs[static_cast<size_t>(idx)].type != TeleportPortal || g.offsetShift.find(idx)) return;
         trigMarkSideEffect();
-        g.drawnLarger[idx] = true;
+        g.drawnLarger[idx] = DrawnLarger::Now;
     }
 
     void updateDrawnPortals(Game& g) {
@@ -140,17 +168,22 @@ namespace ap::sim {
         float const step = std::fabs(g.p1.x - g.p1.lastX) * 2.f;  // the edge effect ends two ticks after the edge zone
         auto& items = g.drawnLarger.items;
         std::erase_if(items, [&](auto& entry) {
-            entry.second = false;
+            DrawnLarger const before = std::exchange(entry.second, DrawnLarger::Stays);
             GObj const object = g.obj(entry.first);
             Obj const& o = *object.o;
-            float const x = object.getRealPosition().x;
+            Point const pos = object.getRealPosition();
+            float const x = pos.x;
             bool const right = x > screen.left + screen.width * 0.5f;
-            if (o.ignoreEnter) return x > screen.left + screen.width + kVisibleMargin;
+            if (!screen.shows(o, pos)) {
+                entry.second = DrawnLarger::Unseen;
+                return false;
+            }
+            if (o.ignoreEnter) return before == DrawnLarger::Unseen;
             int const* kind = g.enterEffect.find(enterKey(o.enterChannel, right));
             if (kind && *kind == kCustom) return true;
             return edgeShare(screen, right ? x + step : x - step, right) < 1.f;
         });
         g.drawnLarger.bloom.clear();
-        for (auto const& entry : items) g.drawnLarger.bloom.set(FlatMap<int, bool>::bloomHash(entry.first));
+        for (auto const& entry : items) g.drawnLarger.bloom.set(FlatMap<int, DrawnLarger>::bloomHash(entry.first));
     }
 }
