@@ -1093,6 +1093,10 @@ namespace ap::sim {
 
         std::vector<char> mayHaveDyn;
         std::vector<char> scaleTarget;
+        // objects whose hitbox is off their centre and that a mirror portal or a trigger can turn, flip or scale
+        std::vector<char> offsetVaries;
+        std::vector<std::vector<std::vector<int>>> offsetCells;
+        bool anyOffsetVaries = false;
         bool pPossible = true;
         alignas(8) mutable bool pBorn = false;
 

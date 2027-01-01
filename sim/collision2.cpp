@@ -495,8 +495,19 @@ namespace ap::sim {
         return true;
     }
 
+    static OBB objectObbAtStartOffset(GObj o);
+
     // oriented box of an object (rotated, scaled, moved or sideways)
     OBB objectObb(GObj o) {
+        OBB box = objectObbAtStartOffset(o);
+        Point const shift = o.offsetShift();
+        if (shift.x == 0.f && shift.y == 0.f) return box;
+        for (auto& corner : box.corner) corner = Point{corner.x + shift.x, corner.y + shift.y};
+        box.finish();
+        return box;
+    }
+
+    static OBB objectObbAtStartOffset(GObj o) {
         if (o.g && o.g->rotOvN) {
             if (auto* rotOv = o.g->rotOvFind(o.index)) {
                 if (o.o->obbGen) {
@@ -512,7 +523,7 @@ namespace ap::sim {
                 }
                 int const savedCount = o.g->rotOvN;
                 o.g->rotOvN = 0;
-                OBB box = objectObb(o);
+                OBB box = objectObbAtStartOffset(o);
                 Point const basePos = o.getRealPosition();
                 o.g->rotOvN = savedCount;
                 (void)rotOv;
@@ -689,6 +700,49 @@ namespace ap::sim {
     static bool cameraZoomChanging(Game const& g) { return g.cameraZoom != g.targetCameraZoom; }
 
     void collisionCheckObjects(Game& g, Player& player, std::vector<int> const& objects, float dt);
+
+    // First time a player is close enough for the game to look at the hitbox: its offset is taken as the object is drawn
+    // now (GameObject::getBoxOffset keeps the first result), flipped by a mirror portal, scaled or turned by triggers.
+    static void keepBoxOffset(Game& g, Player const& player, int idx) {
+        if (g.offsetShift.find(idx)) return;
+        GObj const object = g.obj(idx);
+        if (object.disabled() || hasBeenActivatedByPlayer(player, object)) return;
+        Obj const& o = *object.o;
+        float scaleX = o.scaleX;
+        float scaleY = o.scaleY;
+        if (object.trig()) trigScaleAbs(g, idx, scaleX, scaleY);
+        float const rot = object.nodeRotX();
+        bool const flipX = object.flipXEff() != o.flipX;
+        bool const flipY = object.flipYEff() != o.flipY;
+        Point shift{0.f, 0.f};
+        if ((scaleX != o.scaleX || scaleY != o.scaleY || rot != o.rotX || flipX || flipY) && o.scaleX != 0.f && o.scaleY != 0.f) {
+            float const from = o.rotX * 0.017453292f;
+            float const to = rot * 0.017453292f;
+            float localX = (o.boxOffX * gcos(from) - o.boxOffY * gsin(from)) * (scaleX / o.scaleX);
+            float localY = (o.boxOffX * gsin(from) + o.boxOffY * gcos(from)) * (scaleY / o.scaleY);
+            if (flipX) localX = -localX;
+            if (flipY) localY = -localY;
+            shift.x = localX * gcos(to) + localY * gsin(to) - o.boxOffX;
+            shift.y = localY * gcos(to) - localX * gsin(to) - o.boxOffY;
+        }
+        if (g.offsetShift.items.size() >= 64 && g.world->canPruneBehind) {
+            float const behind = std::min(g.p1.x, g.isDualMode ? g.p2.x : g.p1.x) - 400.f;
+            auto& items = g.offsetShift.items;
+            std::erase_if(items, [&](auto const& e) {
+                Obj const& old = g.world->objs[static_cast<size_t>(e.first)];
+                return !old.movable && old.rect.x + old.rect.w < behind;
+            });
+            g.offsetShift.bloom.clear();
+            for (auto const& e : items) g.offsetShift.bloom.set(FlatMap<int, Point>::bloomHash(e.first));
+        }
+        g.offsetShift[idx] = shift;
+    }
+
+    static void keepBoxOffsets(Game& g, Player const& player, std::vector<int> const& objects) {
+        if (!g.world->anyOffsetVaries) return;
+        for (int idx : objects)
+            if (g.world->offsetVaries[static_cast<size_t>(idx)]) keepBoxOffset(g, player, idx);
+    }
     static int collisionCheckObjectsWin(Game& g, Player& player, std::vector<int> const& objects, float dt, float winLo,
                                         float winHi, size_t from = 0, float winXLo = -1e30f, float winXHi = 1e30f);
     // moving decoration entries seen by the filter
@@ -1654,9 +1708,16 @@ namespace ap::sim {
                             else
                                 tl_merged.push_back(tl_dyn[dynPos++]);
                         }
+                        keepBoxOffsets(g, player, tl_merged);
                         collisionCheckObjects(g, player, tl_merged, dt);
                     } else if (tl_dyn.empty()) {
                         if (staticList && !staticList->empty()) {
+                            if (overridden)
+                                keepBoxOffsets(g, player, *staticList);
+                            else if (static_cast<size_t>(cx) < g.world->offsetCells.size() &&
+                                     static_cast<size_t>(cy) < g.world->offsetCells[static_cast<size_t>(cx)].size()) {
+                                for (int idx : g.world->offsetCells[static_cast<size_t>(cx)][static_cast<size_t>(cy)]) keepBoxOffset(g, player, idx);
+                            }
                             World::CellIndex const* index = nullptr;
                             if (!overridden) {
                                 if (static_cast<size_t>(cx) < g.world->cellIndex.size() &&
@@ -1694,6 +1755,7 @@ namespace ap::sim {
                             else
                                 tl_merged.push_back(tl_dyn[dynPos++]);
                         }
+                        keepBoxOffsets(g, player, tl_merged);
                         collisionCheckObjects(g, player, tl_merged, dt);
                     }
                 }

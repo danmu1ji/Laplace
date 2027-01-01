@@ -350,6 +350,10 @@ namespace ap::sim {
         cells.clear();
         extended.clear();
         checkedItems.assign(10000, 0);
+        bool const hasMirror = std::any_of(objs.begin(), objs.end(), [](Obj const& o) { return o.type == InverseMirrorPortal || o.type == NormalMirrorPortal; });
+        offsetVaries.assign(objs.size(), 0);
+        offsetCells.clear();
+        anyOffsetVaries = false;
         hotObjs.resize(objs.size());
         hotObbs.clear();
         hotObbs.reserve(std::min<size_t>(objs.size(), 16384));
@@ -371,6 +375,11 @@ namespace ap::sim {
             }
             bool const mayDyn = i < mayHaveDyn.size() && mayHaveDyn[i] != 0;
             bool const areaTgt = i < areaTarget.size() && areaTarget[i] != 0;
+            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && o.type != Decoration &&
+                (hasMirror || mayDyn || areaTgt || (i < scaleTarget.size() && scaleTarget[i]))) {
+                offsetVaries[i] = 1;
+                anyOffsetVaries = true;
+            }
             bool const dynTl = useTimeline && i < timeline->dynOf.size() && timeline->dynOf[i] >= 0;
             int obbIdx = -1;
             if (o.hasObb && o.type != Decoration) {
@@ -401,6 +410,7 @@ namespace ap::sim {
             ho.idx = static_cast<int>(i);
             ho.obbIdx = obbIdx;
             ho.flags = buildHotFlags(o, mayDyn, areaTgt, dynTl);
+            if (offsetVaries[i]) ho.flags = (ho.flags & ~HF_SimpleStatic) | HF_WideBand;
             ho.type = static_cast<uint16_t>(o.type);
             ho.cls = static_cast<uint8_t>(o.cls);
             ho.slopeDir = static_cast<uint8_t>(o.slopeDir);
@@ -420,6 +430,12 @@ namespace ap::sim {
             auto& column = cells[static_cast<size_t>(cx)];
             if (column.size() <= static_cast<size_t>(cy)) column.resize(static_cast<size_t>(cy) + 1);
             column[static_cast<size_t>(cy)].push_back(static_cast<int>(i));
+            if (offsetVaries[i]) {
+                if (offsetCells.size() <= static_cast<size_t>(cx)) offsetCells.resize(static_cast<size_t>(cx) + 1);
+                auto& offsetColumn = offsetCells[static_cast<size_t>(cx)];
+                if (offsetColumn.size() <= static_cast<size_t>(cy)) offsetColumn.resize(static_cast<size_t>(cy) + 1);
+                offsetColumn[static_cast<size_t>(cy)].push_back(static_cast<int>(i));
+            }
         }
         canPruneBehind = !platformer;
         if (canPruneBehind) {

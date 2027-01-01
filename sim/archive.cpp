@@ -128,7 +128,7 @@ namespace ap::sim {
         // rough size of a state, the shared parts are split between their owners
         size_t bytesOf(Game const& g) {
             auto size = [](auto const& v) { return v.capacity() * sizeof(v[0]); };
-            size_t n = sizeof(Game) + size(g.objState.items) + size(g.triggeredIDs.items) + size(g.activatedObjectIDs.items) +
+            size_t n = sizeof(Game) + size(g.objState.items) + size(g.offsetShift.items) + size(g.triggeredIDs.items) + size(g.activatedObjectIDs.items) +
                        size(g.trig.yHist) + size(g.trig.afRing) + size(g.trig.afRingH) + size(g.trig.collided.items);
             if (!g.trig.on) return n;
             if (g.trig.h) {

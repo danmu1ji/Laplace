@@ -884,6 +884,7 @@ namespace ap::sim {
     // resets the game to the level start
     void Game::reset() {
         objState.clear();
+        offsetShift.clear();
         objStateHashVal = 0;
         objStateHashValid = true;
         objCold.reset();

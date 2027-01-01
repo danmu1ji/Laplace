@@ -143,6 +143,12 @@ namespace ap::sim {
                 x.p1Btn != y.p1Btn || x.p2Btn != y.p2Btn ||
                 x.reversedChannels.hash() != y.reversedChannels.hash())
                 return false;
+            if (x.offsetShift.items.size() != y.offsetShift.items.size()) return false;
+            for (size_t i = 0; i < x.offsetShift.items.size(); ++i) {
+                auto const& a = x.offsetShift.items[i];
+                auto const& b = y.offsetShift.items[i];
+                if (a.first != b.first || a.second.x != b.second.x || a.second.y != b.second.y) return false;
+            }
             if (x.osSize() != y.osSize() || x.triggeredIDs.size() != y.triggeredIDs.size()) return false;
             for (auto const& e : x.objState.items) {
                 ObjState const* s = y.osFind(e.first);
