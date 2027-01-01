@@ -43,6 +43,8 @@ namespace ap::platform {
         uint64_t& stateAt(uintptr_t rva) { return *reinterpret_cast<uint64_t*>(geode::base::get() + rva); }
 
         // the bindings name these members; this keeps their places checked against what was found in the game's code
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
         static_assert(offsetof(PlayLayer, m_randomSeed) == 0x33e0);
         static_assert(offsetof(GJBaseGameLayer, m_gameState) + offsetof(GJGameState, m_commandIndex) == 0x3e0);
         static_assert(offsetof(GJBaseGameLayer, m_processedAreaObjects) == 0xe60);
@@ -56,6 +58,7 @@ namespace ap::platform {
         static_assert(offsetof(EnhancedGameObject, m_unk540) == 0x560);
         static_assert(offsetof(EnhancedGameObject, m_unk544) == 0x564);
         static_assert(offsetof(EnhancedGameObject, m_visible) == 0x570);
+#pragma clang diagnostic pop
     }
 
     uint64_t rngState() { return stateAt(kFastRandState); }
