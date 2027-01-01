@@ -39,6 +39,7 @@ namespace ap::sim {
         p.isUpsideDown = flip;
         playerGameEvent(flip ? 10 : 11);
         p.lastFlipTime = p.totalTime;
+        p.obbDirty = true;  // updatePlayerScale: a size portal taken earlier in this tick now counts for the turned box too
         p.collidedBottomMaxY = 0;
         p.collidedTopMinY = 0;
         p.unkA29 = false;
