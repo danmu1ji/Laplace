@@ -36,6 +36,7 @@ namespace ap::ui {
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 
 using namespace geode::prelude;
@@ -256,6 +257,56 @@ namespace ap::ui {
             }
         };
 
+        class NumberEditPopup : public Window {
+            TextInput* m_input = nullptr;
+            std::function<void(double)> m_onApply;
+
+            void apply() {
+                std::string const text = m_input ? m_input->getString() : std::string{};
+                char* end = nullptr;
+                double const parsed = std::strtod(text.c_str(), &end);
+                if (end == text.c_str() || !std::isfinite(parsed)) {
+                    Notification::create("Laplace: enter a valid number", NotificationIcon::Warning)->show();
+                    return;
+                }
+                if (m_onApply) m_onApply(parsed);
+                onClose(nullptr);
+            }
+
+            bool initEdit(char const* title, double current, double min, double max, bool isFloat, std::function<void(double)> onApply) {
+                if (!initWindow(310.f, 176.f, title)) return false;
+                m_onApply = std::move(onApply);
+                auto* hint = textArea(fmt::format("{:g} to {:g}{}", min, max, isFloat ? " (decimals ok)" : ""), .62f, 270.f, kGray);
+                m_mainLayer->addChildAtPosition(hint, Anchor::Top, ccp(0.f, -44.f));
+                std::string const start = fmt::format("{:g}", current);
+                m_input = TextInput::create(220.f, start, "bigFont.fnt");
+                m_input->setCommonFilter(isFloat ? CommonFilter::UFloat : CommonFilter::Uint);
+                m_input->setNumericMode(true);
+                m_input->setMaxCharCount(10);
+                m_input->setString(start);
+                m_input->setEnterCallback([this](std::string const&) { apply(); });
+                m_mainLayer->addChildAtPosition(m_input, Anchor::Center, ccp(0.f, -2.f));
+                m_buttonMenu->addChildAtPosition(bigButton("Cancel", 104.f, "GJ_button_04.png", [this] { onClose(nullptr); }), Anchor::Bottom, ccp(-58.f, 30.f));
+                m_buttonMenu->addChildAtPosition(bigButton("OK", 104.f, "GJ_button_01.png", [this] { apply(); }), Anchor::Bottom, ccp(58.f, 30.f));
+                return true;
+            }
+
+        public:
+            static void openFor(char const* title, double current, double min, double max, bool isFloat, std::function<void(double)> onApply) {
+                auto* popup = new NumberEditPopup();
+                if (!popup->initEdit(title, current, min, max, isFloat, std::move(onApply))) {
+                    delete popup;
+                    return;
+                }
+                popup->autorelease();
+                popup->show();
+                handleTouchPriority(popup, true);
+                geode::queueInMainThread([input = Ref(popup->m_input)] {
+                    if (input && input->getParent()) input->focus();
+                });
+            }
+        };
+
         class TouchSettings : public ListWindow {
             struct Toggle {
                 char const* key;
@@ -294,7 +345,10 @@ namespace ap::ui {
             }
 
             void showValues() {
-                for (auto const& number : m_numbers) number.value->setString(fmt::format("{:g}", read(number)).c_str());
+                for (auto const& number : m_numbers) {
+                    number.value->setString(fmt::format("{:g}", read(number)).c_str());
+                    number.value->setScale(std::min(.45f, 56.f / std::max(1.f, number.value->getContentSize().width)));
+                }
                 for (size_t i = 0; i < m_toggles.size(); ++i) m_toggles[i]->toggle(Mod::get()->getSettingValue<bool>(kToggles[i].key));
                 m_corner->setString(kStatusCorners[Settings::get().statusCorner]);
                 m_corner->setScale(std::min(.4f, 90.f / std::max(1.f, m_corner->getContentSize().width)));
@@ -310,12 +364,23 @@ namespace ap::ui {
                 m_tpsNote->setScale(std::min(.5f, (m_width - 20.f) / std::max(1.f, m_tpsNote->getContentSize().width)));
             }
 
-            void step(size_t index, double by) {
+            void setNumber(size_t index, double raw) {
                 auto const& number = m_numbers[index];
-                double const value = std::clamp(read(number) + by, number.min, number.max);
+                double const value = std::clamp(raw, number.min, number.max);
                 if (number.isFloat) Mod::get()->setSettingValue<double>(number.key, value);
                 else Mod::get()->setSettingValue<int64_t>(number.key, std::llround(value));
+                Settings::get().reload();
                 showValues();
+            }
+
+            void step(size_t index, double by) { setNumber(index, read(m_numbers[index]) + by); }
+
+            void editNumber(size_t index) {
+                auto const& number = m_numbers[index];
+                NumberEditPopup::openFor(number.name, read(number), number.min, number.max, number.isFloat,
+                                         [self = Ref(this), index](double value) {
+                                             if (self->getParent()) self->setNumber(index, value);
+                                         });
             }
 
             bool initSettings() {
@@ -353,9 +418,14 @@ namespace ap::ui {
                     auto* name = rowName(number.name, y, m_width - (number.info ? 222.f : 185.f));
                     if (number.info) rowInfo(name, number.info);
                     rowButton("-", 44.f, m_width - 142.f, y, "GJ_button_04.png", [this, i] { step(i, -m_numbers[i].step); });
+                    auto* valueBox = panel(66.f, 36.f, 110);
                     number.value = label("", .45f);
-                    number.value->setPosition({m_width - 84.f, y});
-                    m_rows->addChild(number.value);
+                    number.value->setPosition({33.f, 18.f});
+                    valueBox->addChild(number.value);
+                    auto* valueBtn = CCMenuItemExt::createSpriteExtra(valueBox, [this, i](CCMenuItemSpriteExtra*) { editNumber(i); });
+                    valueBtn->m_scaleMultiplier = 1.05f;
+                    valueBtn->setPosition({m_width - 84.f, y});
+                    m_rows->addChild(valueBtn);
                     rowButton("+", 44.f, m_width - 26.f, y, "GJ_button_04.png", [this, i] { step(i, m_numbers[i].step); });
                 }
                 float const cornerY = nextRow();

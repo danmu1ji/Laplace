@@ -774,15 +774,14 @@ namespace ap::sim {
                 if (x.died || y.died || x.completed != y.completed) return false;
                 if (x.p1.y != y.p1.y || x.p2.y != y.p2.y) return false;
                 if (x.completed) return true;
-                if (t >= size ? sameAngle(x.p1, y.p1) && sameAngle(x.p2, y.p2)
-                              : x.p1.rotation == y.p1.rotation && x.p2.rotation == y.p2.rotation) {
+                if (sameAngle(x.p1, y.p1) && sameAngle(x.p2, y.p2)) {
                     trigFillHashes(x);
                     trigFillHashes(y);
                     if (samePhys(x, y)) return true;
                 }
                 if (t >= end) {
                     // the angle of a wave takes longer
-                    if (end >= longest || !x.p1.isDart) return false;
+                    if (end >= longest || (!x.p1.isDart && !(x.isDualMode && x.p2.isDart))) return false;
                     end = longest;
                 }
                 stepTick(x, plan[static_cast<size_t>(t)]);
@@ -1082,14 +1081,13 @@ namespace ap::sim {
             int const size = static_cast<int>(plan.size());
             int const stride = std::max(1, static_cast<int>(std::lround(tps / 240.0)));
             int const reach = std::max(8, static_cast<int>(std::lround(tps * 0.25)));
-            int const shortRun = std::max(2, static_cast<int>(std::lround(tps * 0.15)));
             int const settle = std::max(8, static_cast<int>(std::lround(tps * 0.9)));
             int moved = 0;
             auto late = [&] { return isSet(cancel) || std::chrono::steady_clock::now() > deadline; };
             for (int bit = 0; bit < (start.twoPlayerMode ? 2 : 1); ++bit) {
                 WaveSmoother w;
                 w.mask = static_cast<uint8_t>(1u << bit);
-                for (int sweep = 0; sweep < 3 && !late(); ++sweep) {
+                for (int sweep = 0; sweep < 5 && !late(); ++sweep) {
                     int const movedBefore = moved;
                     std::vector<int> edges;
                     for (int t = std::max(1, first); t < size; ++t)
@@ -1097,37 +1095,55 @@ namespace ap::sim {
                     Game cur = start;
                     int curTick = 0;
                     for (size_t k = 0; k + 1 < edges.size() && !late(); ++k) {
-                        stage.part(sweep / 3.0, (sweep + 1) / 3.0).at(edges[k], size);
+                        stage.part(sweep / 5.0, (sweep + 1) / 5.0).at(edges[k], size);
                         int const a = edges[k];
                         int const b = edges[k + 1];
                         int const before = k ? edges[k - 1] : first;
                         int const after = k + 2 < edges.size() ? edges[k + 2] : size;
-                        // the lines around it may get shorter, but not short
-                        int const lo = std::max({-reach, before - a + std::max(minGap, std::min(a - before, shortRun)), curTick - a, 1 - a});
-                        int const hi = std::min({reach, after - b - std::max(minGap, std::min(after - b, shortRun)), size - b - 2});
-                        if (hi - lo < 2 || lo > 0 || hi < 0) continue;
+                        int const prevLen = a - before;
+                        int const nextLen = after - b;
+                        int const keepFloor = std::max(1, static_cast<int>(std::lround(tps * 0.03)));
+                        // tight-corridor legs can still slide without erasing their neighbors
+                        int const keepPrev = std::max(1, std::min(prevLen / 2, keepFloor));
+                        int const keepNext = std::max(1, std::min(nextLen / 2, keepFloor));
+                        int lo = std::max({-reach, before - a + keepPrev, curTick - a, 1 - a});
+                        int hi = std::min({reach, after - b - keepNext, size - b - 2});
+                        if (hi - lo < 1 || lo > 0 || hi < 0) continue;
                         for (; curTick < a + lo && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
                         if (cur.died || cur.completed) break;
-                        if (!w.flying(cur)) continue;
+                        // if a + lo sits before a wave portal, advance lo to where wave flight starts
+                        while (lo < 0 && !w.flying(cur) && !cur.died && !cur.completed) {
+                            stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                            ++curTick;
+                            ++lo;
+                        }
+                        if (cur.died || cur.completed || !w.flying(cur) || hi - lo < 1) continue;
                         bool const on = (plan[static_cast<size_t>(a)] & w.mask) != 0;
-                        bool const clean = std::none_of(plan.begin() + a + lo, plan.begin() + b + hi + 1, [](uint8_t v) { return swiftOf(v) != 0; });
-                        if (!clean) continue;
                         auto play = [&](Game& g, int t, bool hold) {
                             uint8_t const v = plan[static_cast<size_t>(t)];
                             stepTick(g, static_cast<uint8_t>(hold ? (v | w.mask) : (v & ~w.mask)));
                             return !g.died && !g.completed && w.flying(g);
                         };
-                        // the plan after the line, at every tick a moved line may end
+                        // the plan after the line, at every tick a moved line may end; shrink hi if a mode portal ends wave flight
                         std::vector<Game> ref;
                         {
                             Game g = cur;
                             bool ok = true;
-                            for (int t = a + lo; t <= b + hi && ok; ++t) {
-                                ok = play(g, t, (plan[static_cast<size_t>(t)] & w.mask) != 0);
+                            for (int t = a + lo; t <= b + hi; ++t) {
+                                if (!play(g, t, (plan[static_cast<size_t>(t)] & w.mask) != 0)) {
+                                    if (t > b) {
+                                        hi = t - 1 - b;
+                                        break;
+                                    }
+                                    ok = false;
+                                    break;
+                                }
                                 if (t >= b) ref.push_back(g);
                             }
-                            if (!ok) continue;
+                            if (!ok || hi < 0 || hi - lo < 1) continue;
                         }
+                        bool const clean = std::none_of(plan.begin() + a + lo, plan.begin() + b + hi + 1, [](uint8_t v) { return swiftOf(v) != 0; });
+                        if (!clean) continue;
                         // the line before, going on to where the moved line starts
                         std::vector<std::optional<Game>> at(static_cast<size_t>(hi - lo + 1));
                         {
@@ -1149,9 +1165,12 @@ namespace ap::sim {
                         int from = 0;
                         int to = 0;
                         while (from - stride >= lo && slide(from - stride)) from -= stride;
+                        while (from - 1 >= lo && slide(from - 1)) --from;
                         while (to + stride <= hi && slide(to + stride)) to += stride;
-                        int const middle = (from + to) / 2;
-                        if (std::abs(middle) < std::max(stride, (to - from) / 12)) continue;
+                        while (to + 1 <= hi && slide(to + 1)) ++to;
+                        int const sum = from + to;
+                        int const middle = (sum >= 0 ? sum : sum - 1) / 2;
+                        if (middle == 0 || (to - from >= 12 && std::abs(middle) < (to - from) / 12)) continue;
                         // rounding may leave the height a hair off: a neighbour will do as well
                         int const spread = std::min(std::abs(middle) - 1, 6 * stride);
                         for (int n = 0; n <= 2 * spread; ++n) {
@@ -1423,6 +1442,9 @@ namespace ap::sim {
             return std::max(1, static_cast<int>(std::llround(static_cast<double>(t240) * tpsScale)));
         };
         int const recHorizon = scaleTicks(std::max(16, opt.recoveryHorizon));
+        int const maxShiftScaled = scaleTicks(std::max(1, opt.maxShift));
+        int const settleScaled = scaleTicks(std::max(1, opt.settle));
+        int const maxHorizonScaled = scaleTicks(std::max(1, opt.maxHorizon));
 
         Walk walk;
         RobustReport& rep = walk.rep;
@@ -1516,17 +1538,19 @@ namespace ap::sim {
                 }
             }
 
-            int lo = -opt.maxShift;
-            int hi = opt.maxShift;
+            int lo = -maxShiftScaled;
+            int hi = maxShiftScaled;
             if (press) {
+                int const gapPrev = std::min(opt.minPressGap, std::max(1, seg.a - prevStart));
+                int const gapNext = std::min(opt.minPressGap, std::max(1, nextStart - seg.a));
                 lo = std::max(lo, prevEnd + 1 - seg.a);
-                lo = std::max(lo, prevStart + opt.minPressGap - seg.a);
+                lo = std::max(lo, prevStart + gapPrev - seg.a);
                 if (opt.recoverySafe) {
-                    hi = std::min(hi, nextStart - std::max(1, opt.minPressGap) - seg.a);
+                    hi = std::min(hi, nextStart - std::max(1, gapNext) - seg.a);
                     hi = std::min(hi, planSize - 2 - seg.a);
                 } else {
                     hi = std::min(hi, seg.b - 1 - seg.a);
-                    hi = std::min(hi, nextStart - opt.minPressGap - seg.a);
+                    hi = std::min(hi, nextStart - gapNext - seg.a);
                 }
             } else {
                 lo = std::max(lo, seg.a + 1 - seg.b);
@@ -1545,7 +1569,7 @@ namespace ap::sim {
                 if (otherPos > pos + hi) nextEdge = std::min(nextEdge, otherPos);
             }
             int const lastTouched = pos + hi;
-            int compareTick = std::min(lastTouched + opt.settle, pos + opt.maxHorizon);
+            int compareTick = std::min(lastTouched + settleScaled, pos + maxHorizonScaled);
             if (nextEdge < 1000000) compareTick = std::min(compareTick, nextEdge);
             compareTick = std::min(compareTick, planSize);
             bool const canExact = compareTick > lastTouched;
