@@ -801,7 +801,7 @@ namespace ap::sim {
             break;
         }
         case 3022:
-            teleportPlayer(g, GObj{&o, &g, idx}, g.p1);
+            teleportPlayer(g, GObj{&o, &g, idx}, g.p1, remapForActivation(g, idx, trigOfObj(g, o).targetGroup));
             break;
         case 1917:
             if (!g.p1.isPlatformer) doReversePlayer(g, g.p1, !g.p1.isGoingLeft);

@@ -281,17 +281,19 @@ namespace ap::sim {
     }
 
     // teleport portals, orbs and triggers: position, gravity, then velocity redirect or static force
-    void teleportPlayer(Game& g, GObj object, Player& p) {
+    // remappedGroup: target group after the remap of the spawn that fired a teleport trigger, -1 = the object's own
+    void teleportPlayer(Game& g, GObj object, Player& p, int remappedGroup) {
         p.wasTeleported = true;
         ++p.tpCount;
         int const id = object.o->id;
         ObjTrig const& ot = g.world->trigOf(*object.o);
+        int const targetGroup = remappedGroup >= 0 ? remappedGroup : ot.targetGroup;
         GObj target = ot.tpOrange ? g.objByUid(ot.tpOrange) : GObj{};
         float yOffset = ot.tpYOffset;
         if (target) yOffset = target.o->startY - object.o->startY;
         bool teleported = false;
-        if (!target && ot.targetGroup > 0) {
-            auto const& group = g.world->allOfGroup(ot.targetGroup);
+        if (!target && targetGroup > 0) {
+            auto const& group = g.world->allOfGroup(targetGroup);
             if (group.size() == 1)
                 target = g.obj(group[0]);
             else if (group.size() > 1 && g.world->tpRngKnown) {
