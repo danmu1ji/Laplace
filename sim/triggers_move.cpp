@@ -1883,9 +1883,11 @@ namespace ap::sim {
     }
 
     namespace trigger_impl {
-        // eased value of v (0..1), interpolated in the buffer like getEasedAreaValue
+        // eased value of v (0..1), interpolated in the buffer like getEasedAreaValue; ease out (3) and the bounces (7, 8, 9)
+        // have no buffer in the game (generateEnterEasingBuffer returns -2) and are computed exactly
         float areaEase(float v, int type, float rate) {
             if (type == 0) return v;
+            if (type == 3 || (type >= 7 && type <= 9)) return easedValue(v, type, rate);
             static thread_local KeySlotTable<7> easeIdx;
             static thread_local bool easeInit = false;
             if (!easeInit) {
