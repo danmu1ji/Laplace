@@ -1214,6 +1214,11 @@ namespace {
                 renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
                 return true;
             }
+            if ((!std::strcmp(a, "--render-hitbox-trail-interval") || !std::strcmp(a, "--render-trail-interval")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
+                return true;
+            }
             if ((!std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc) {
                 renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
                 return true;
@@ -2619,6 +2624,9 @@ namespace {
             else if ((!std::strcmp(argv[i], "--render-hitbox-trail-freq") || !std::strcmp(argv[i], "--render-trail-freq")) && i + 1 < argc) {
                 renderOpt.hitboxTrail = true;
                 renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if ((!std::strcmp(argv[i], "--render-hitbox-trail-interval") || !std::strcmp(argv[i], "--render-trail-interval")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
             } else if ((!std::strcmp(argv[i], "--render-player-thickness") || !std::strcmp(argv[i], "--render-hitbox-thickness") || !std::strcmp(argv[i], "--render-player-hitbox-thickness")) && i + 1 < argc)
                 renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
             else if (!std::strcmp(argv[i], "--render-fps") && i + 1 < argc)
@@ -2823,6 +2831,9 @@ namespace {
             else if ((!std::strcmp(a, "--hitbox-trail-freq") || !std::strcmp(a, "--trail-freq") || !std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
                 opt.hitboxTrail = true;
                 opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if ((!std::strcmp(a, "--hitbox-trail-interval") || !std::strcmp(a, "--trail-interval") || !std::strcmp(a, "--render-hitbox-trail-interval")) && i + 1 < argc) {
+                opt.hitboxTrail = true;
+                opt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
             } else if ((!std::strcmp(a, "--player-thickness") || !std::strcmp(a, "--hitbox-thickness") || !std::strcmp(a, "--player-hitbox-thickness") ||
                         !std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc)
                 opt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));

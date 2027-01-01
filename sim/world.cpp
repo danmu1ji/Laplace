@@ -2280,6 +2280,7 @@ namespace ap::sim {
 
         constexpr size_t kParallelThreshold = 2u * 1024u * 1024u;
         size_t nChunks = 1;
+#if !defined(__EMSCRIPTEN__)
         if (fileSize > kParallelThreshold) {
             unsigned hw = std::thread::hardware_concurrency();
 #if defined(__linux__)
@@ -2292,6 +2293,7 @@ namespace ap::sim {
 #endif
             nChunks = std::min<size_t>(8, std::max<size_t>(1, hw ? hw : 1));
         }
+#endif
 
         std::vector<LoadChunk> chunks(nChunks);
         char const* mapped = nullptr;

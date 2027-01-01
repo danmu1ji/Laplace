@@ -2,6 +2,7 @@
 // can move gameplay objects.
 
 #include "triggers_internal.hpp"
+#include <iterator>
 
 namespace ap::sim {
     namespace trigger_impl {

@@ -40,6 +40,7 @@ namespace ap::render {
         int ghostFreq = 80;          // image: draw player 3-hitbox ghost once per N ticks (min 1, default 80)
         bool hitboxTrail = false;    // video: keep stamped player 3-hitboxes drawn behind the player (default off)
         int hitboxTrailFreq = 1;     // video: stamp hitbox trail once per N ticks when enabled (min 1, default 1)
+        double hitboxTrailInterval = 0.0;  // video/preview: when > 0, stamp hitbox trail every S seconds of sim time (TPS-independent, e.g. 0.05)
         double playerHitboxThickness = 3.0;  // player 3-hitbox stroke thickness in pixels (default 3px)
         int fps = 60;
         double speed = 1.0;          // video playback speed multiplier
@@ -168,6 +169,17 @@ namespace ap::render {
                     rgb[i] = c.r;
                     rgb[i + 1] = c.g;
                     rgb[i + 2] = c.b;
+                }
+            }
+
+            void copyToRgba(uint8_t* dst) const {
+                size_t const nPix = static_cast<size_t>(w) * static_cast<size_t>(h);
+                uint8_t const* src = rgb.data();
+                for (size_t i = 0; i < nPix; ++i, src += 3, dst += 4) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                    dst[3] = 255;
                 }
             }
 
@@ -1169,7 +1181,8 @@ namespace ap::render {
         inline void drawVideoHudBars(Canvas& cv, int topH, int botY, int botH, sim::Game const& g, sim::World const& w,
                                      int tick, double tps, uint8_t btn, bool tap1, bool tap2,
                                      std::string_view swift1, std::string_view swift2,
-                                     bool showHitboxes, bool showInputs, bool hitboxTrail, int trailFreq) {
+                                     bool showHitboxes, bool showInputs, bool hitboxTrail, int trailFreq,
+                                     double trailIntervalSec = 0.0) {
             cv.resetClip();
             int const s1 = std::max(1, topH / 34);  // 1 at 720p, 2 at 1080p/1440p, 4 at 2160p, 9 at 4320p
             int const pad = 8 * s1;
@@ -1279,6 +1292,8 @@ namespace ap::render {
                 std::snprintf(rightNote, sizeof rightNote, "DEAD (UID %d) AT TICK %d", g.killerUid, tick);
             else if (g.completed)
                 std::snprintf(rightNote, sizeof rightNote, "LEVEL COMPLETE");
+            else if (showHitboxes && hitboxTrail && trailIntervalSec > 0.0)
+                std::snprintf(rightNote, sizeof rightNote, "HITBOX TRAIL: %.2fS", trailIntervalSec);
             else if (showHitboxes && hitboxTrail)
                 std::snprintf(rightNote, sizeof rightNote, "HITBOX TRAIL: 1/%d TICK%s", trailFreq, trailFreq == 1 ? "" : "S");
             else
@@ -2205,9 +2220,18 @@ namespace ap::render {
         std::vector<HitboxStamp> trailP1;
         std::vector<HitboxStamp> trailP2;
         int const stampFromTick = std::max(0, startTick - static_cast<int>(tps * 2.5));
+        bool const useTimeTrail = (opt.hitboxTrailInterval > 0.0);
+        double nextTrailTime = std::floor((static_cast<double>(stampFromTick) / tps) / std::max(1e-6, opt.hitboxTrailInterval)) * opt.hitboxTrailInterval;
+        if (!useTimeTrail) nextTrailTime = 0.0;
         auto recordStampIfDue = [&](int t, sim::Game const& gs) {
             if (!opt.showHitboxes || !opt.hitboxTrail || t < stampFromTick) return;
-            if ((t % trailFreq) != 0) return;
+            if (useTimeTrail) {
+                double const curTime = static_cast<double>(t) / tps;
+                if (curTime + 1e-9 < nextTrailTime) return;
+                while (nextTrailTime <= curTime + 1e-9) nextTrailTime += opt.hitboxTrailInterval;
+            } else {
+                if ((t % trailFreq) != 0) return;
+            }
             trailP1.push_back(makeStamp(t, gs.p1));
             if (gs.isDualMode) trailP2.push_back(makeStamp(t, gs.p2));
         };
@@ -2255,7 +2279,7 @@ namespace ap::render {
         int framesWritten = 0;
         double nextTickD = static_cast<double>(startTick);
         int const tailHoldFrames = (endTick == static_cast<int>(allX1.size()) - 1) ? static_cast<int>(fps * 0.6) : 0;
-        uint8_t const trailAlpha = trailFreq == 1 ? 58 : (trailFreq <= 4 ? 95 : (trailFreq <= 12 ? 140 : 185));
+        uint8_t const trailAlpha = useTimeTrail ? 145 : (trailFreq == 1 ? 58 : (trailFreq <= 4 ? 95 : (trailFreq <= 12 ? 140 : 185)));
 
         auto renderOneFrame = [&](int tickNow, uint8_t btnNow, bool tap1, bool tap2) {
             cv.resetClip();
@@ -2427,7 +2451,7 @@ namespace ap::render {
                 std::string_view const sw2 = (tickNow - lastSwiftTick[1] <= swiftHudPersistTicks)
                                                  ? std::string_view(lastSwiftSeq[1]) : std::string_view{};
                 drawVideoHudBars(cv, topH, topH + gameH, botH, g, w, tickNow, tps, btnNow, tap1, tap2, sw1, sw2,
-                                 opt.showHitboxes, opt.showInputs, opt.hitboxTrail, trailFreq);
+                                 opt.showHitboxes, opt.showInputs, opt.hitboxTrail, trailFreq, opt.hitboxTrailInterval);
             }
 
             std::fwrite(cv.rgb.data(), 1, cv.rgb.size(), pipe);
