@@ -6,7 +6,7 @@
 #include <cstring>
 
 namespace ap::sim {
-#if defined(_WIN32) || defined(AP_SIM_CRT_TRIG)
+#if defined(_WIN32) || defined(__ANDROID__) || defined(AP_SIM_CRT_TRIG)
     // sin of the game (calls the same sinf)
     inline float gsin(float x) { return ::sinf(x); }
     // cos of the game (calls the same cosf)
