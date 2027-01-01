@@ -330,6 +330,7 @@ namespace ap::sim {
         float spikeY = 0.f;
 
         bool noclip = false;
+        uint8_t ghost = 0;  // this player (1 or 2) is not killed: the archive search plans the other one first
         bool playerDied = false;
         float startX = 0;
         float startY = 105.f;
@@ -534,6 +535,7 @@ namespace ap::sim {
             spikeX = src.spikeX;
             spikeY = src.spikeY;
             noclip = src.noclip;
+            ghost = src.ghost;
             playerDied = src.playerDied;
             startX = src.startX;
             startY = src.startY;

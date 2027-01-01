@@ -17,6 +17,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ap::sim {
@@ -153,7 +154,14 @@ namespace ap::sim {
             Game g;
             PressMeters meters;
             int away = 0;  // ticks outside the level
+            uint64_t phase = 0;  // where and when the last speed change was met: states with the same one have the same x at every tick
+            uint64_t phaseBefore = 0;
         };
+
+        uint64_t phaseOf(Game const& g) {
+            auto place = [](float x) { return static_cast<uint64_t>(std::lround(x * 50.f)); };
+            return mix(mix(static_cast<uint64_t>(g.tick), place(g.p1.x)), g.isDualMode ? place(g.p2.x) : 0) | 1;
+        }
 
         struct Stored {
             State node;
@@ -179,6 +187,17 @@ namespace ap::sim {
             size_t nNext = 0;
             size_t parent = 0;  // next state to expand
             bool anyInside = false;
+            // Two players with a button each: one is planned alone first, while nothing kills the other, and then the other
+            // one is searched along that plan. Gaps that both must pass at the same time are found one after the other.
+            enum class Stage : uint8_t { Both, Lead, Follow } stage = Stage::Both;
+            int lead = 0;     // player planned first, 1 or 2
+            int idle = 0;     // what the other one does meanwhile: 0 nothing, 1 holds, n: changes every n - 1 ticks
+            int from = 0;     // tick of the root
+            int until = 0;    // tick the plan should get to
+            State root;
+            SegPtr rootSeg;
+            std::vector<uint8_t> plan;
+            std::vector<uint8_t> owner;  // see TollMap::owners
             std::vector<SegPtr> base;             // path to each state of the last layer passed
             std::vector<std::vector<Step>> hist;  // steps since then
             std::vector<Step> steps;
@@ -220,6 +239,8 @@ namespace ap::sim {
         bool checkMenus = false;
         float endZoneX = std::numeric_limits<float>::infinity();
         LevelPresence presence;
+        LaneMap lane;
+        TollMap tolls;
         SwiftRules rules;
         SwiftTable swifts;
         std::vector<std::array<float, 3>> closed;  // teleports not to take
@@ -252,6 +273,8 @@ namespace ap::sim {
             if (world && !world->platformer) {
                 checkMenus = !world->menus.empty() || !world->ldmTouch.empty();
                 presence.build(*world);
+                if (opt.keepLane) lane.build(*world);
+                if (opt.payTolls) tolls.build(*world);
                 float const endX = endActivationX(*world);
                 endZoneX = (std::isfinite(endX) ? endX : world->length - 300.f) - 900.f;
             }
@@ -287,10 +310,19 @@ namespace ap::sim {
             Stored s{node, std::move(seg), key, 0};
             s.bytes = bytesOf(s.node.g) + sizeof(Stored) - sizeof(Game) + sizeof(Seg) + (s.seg ? s.seg->acts.capacity() : 0);
             storedBytes += s.bytes;
+            notePhase(layer, s.node.phase);
+            if (s.node.phaseBefore != 0) fronts[s.node.phaseBefore].over = true;
             if (states.size() < kLayerRoom || !w)
                 states.push_back(std::move(s));
             else {
-                Stored& old = states[w->random() % states.size()];
+                // from the phase with the most of them, so that none is crowded out
+                auto count = [&](uint64_t phase) { return std::count_if(states.begin(), states.end(), [&](Stored const& o) { return o.node.phase == phase; }); };
+                size_t drop = w->random() % states.size();
+                for (int i = 0; i < 3; ++i) {
+                    size_t const other = w->random() % states.size();
+                    if (count(states[other].node.phase) > count(states[drop].node.phase)) drop = other;
+                }
+                Stored& old = states[drop];
                 storedBytes -= old.bytes;
                 old = std::move(s);
             }
@@ -322,6 +354,39 @@ namespace ap::sim {
             return std::min(want, std::max<size_t>(64, room));
         }
 
+        // Some gaps can only be passed when a tick falls on the right place, so the stored states of each phase (see
+        // State::phase) get their own share of the floods, from where that phase got to.
+        struct Front {
+            int layer = 0;
+            int tries = 0;  // floods since it got further
+            bool over = false;  // met the next speed change
+        };
+        static constexpr int kPhaseLayers = 80;  // a phase this far behind the wall is given up
+        std::unordered_map<uint64_t, Front> fronts;
+
+        void notePhase(size_t layer, uint64_t phase) {
+            Front& f = fronts[phase];
+            if (static_cast<int>(layer) <= f.layer) return;
+            f.layer = static_cast<int>(layer);
+            f.tries = 0;
+        }
+
+        // a phase to go on with, 0 when there is no choice
+        uint64_t pickPhase(Worker& w, int wall) {
+            uint64_t pick = 0;
+            int least = std::numeric_limits<int>::max();
+            int count = 0;
+            for (auto const& [phase, f] : fronts) {
+                if (phase == 0 || f.over || f.layer < wall - kPhaseLayers) continue;
+                ++count;
+                int const rank = f.tries * 4 + static_cast<int>(w.random() % 8);
+                if (rank >= least) continue;
+                least = rank;
+                pick = phase;
+            }
+            return count > 1 ? pick : 0;
+        }
+
         // The tick a speed change is met decides where the player is at every later tick, no input in between can shift
         // it again. Goes back over `count` changes of the stored states, to one second before the last of them.
         int beforeSpeedChange(int layer, int count) const {
@@ -333,6 +398,33 @@ namespace ap::sim {
                 speed = s;
             }
             return layer - static_cast<int>(1.0 / kLayerSeconds);
+        }
+
+        // back to the root of a flood that plans one player first
+        static void restart(Flood& f) {
+            f.cur[0] = f.root;
+            f.nCur = 1;
+            f.nNext = f.parent = 0;
+            f.base.assign(1, f.rootSeg);
+            f.hist.clear();
+            f.steps.clear();
+            f.cells.clear();
+            f.seen.clear();
+            f.anyInside = false;
+            f.tick = f.from;
+        }
+
+        // the way of one of the states the lead got to becomes the plan
+        void follow(Worker& w) {
+            Flood& f = w.flood;
+            f.plan = f.pathTo(w.random() % f.nCur).second;
+            f.stage = Flood::Stage::Follow;
+            restart(f);
+        }
+
+        static uint8_t idleBits(Flood const& f) {
+            bool const down = f.idle < 2 ? f.idle == 1 : (f.tick / (f.idle - 1)) % 2 == 0;
+            return down ? static_cast<uint8_t>(3 - f.lead) : 0;
         }
 
         // restarts from a layer before the wall, further back each time nothing new was reached
@@ -352,6 +444,18 @@ namespace ap::sim {
             else
                 w.back = w.back > wall ? 1 : w.back * 2;
             layer = std::max(0, layer);
+            uint64_t phase = w.tries % 3 == 1 ? pickPhase(w, wall) : 0;
+            auto has = [&](int l) {
+                auto const& all = layers[static_cast<size_t>(l)];
+                return std::any_of(all.begin(), all.end(), [&](Stored const& s) { return s.node.phase == phase; });
+            };
+            if (phase != 0) {
+                Front& front = fronts[phase];
+                int const back = 1 << std::min(5, ++front.tries / 2);
+                layer = std::clamp(front.layer - static_cast<int>(w.random() % static_cast<uint64_t>(back + 1)), 0, wall);
+                while (layer < front.layer && !has(layer)) ++layer;
+                if (!has(layer)) phase = 0;
+            }
             while (layer > 0 && layers[static_cast<size_t>(layer)].empty()) --layer;
             auto const& roots = layers[static_cast<size_t>(layer)];
             f.tick = layer * layerTicks;
@@ -360,14 +464,30 @@ namespace ap::sim {
             f.nCur = f.nNext = f.parent = 0;
             size_t bytes = 0;
             for (Stored const& s : roots) {
+                if (phase != 0 && s.node.phase != phase) continue;
                 if (f.cur.size() <= f.nCur) f.cur.emplace_back();
                 f.cur[f.nCur++] = s.node;
                 f.base.push_back(s.seg);
                 bytes += s.bytes;
             }
-            f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], bytes / std::max<size_t>(1, roots.size()));
+            f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], bytes / std::max<size_t>(1, f.nCur));
             f.swifts = rules.on && w.random() % 2 == 0;
             f.active = true;
+            f.stage = Flood::Stage::Both;
+            if (Game const& g = f.cur[0].g; g.twoPlayerMode && g.isDualMode && w.random() % 4 != 0) {
+                size_t const i = w.random() % f.nCur;
+                f.root = f.cur[i];
+                f.rootSeg = f.base[i];
+                f.stage = Flood::Stage::Lead;
+                f.lead = 1 + static_cast<int>(w.random() % 2);
+                f.idle = static_cast<int>(w.random() % 10);
+                f.from = f.tick;
+                f.until = (std::max(layer, phase != 0 ? fronts[phase].layer : wall) + 1 + static_cast<int>(w.random() % 8)) * layerTicks;
+                f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], f.root.g.trig.on ? bytesOf(f.root.g) : sizeof(Stored));
+                tolls.owners(f.root.g, f.owner);
+                restart(f);
+                f.cur[0].g.ghost = static_cast<uint8_t>(3 - f.lead);
+            }
             if (workers.size() > 1) {
                 for (size_t i = 0; i < f.nCur; ++i) trigLocalize(f.cur[i].g, w.local);
                 trigLocalFlush(w.local);
@@ -417,6 +537,37 @@ namespace ap::sim {
                 offerSwifts(g, two, clicksCount, swifts, rules, p.meters, tick, [](int, bool) { return true; },
                             [&](uint8_t b) { acts[n++] = b; });
             }
+            bool const leads = f.stage == Flood::Stage::Lead;
+            if (leads) {
+                uint8_t const other = static_cast<uint8_t>(3 - f.lead);
+                uint8_t const idle = idleBits(f);
+                int kept = 0;
+                for (int a = 0; a < n; ++a) {
+                    SwiftSeq const* const s = swiftOf(acts[a]);
+                    if (s && !(f.lead == 1 ? s->p2 : s->p1).empty()) continue;
+                    uint8_t const b = static_cast<uint8_t>((acts[a] & ~other) | idle);
+                    if (std::find(acts, acts + kept, b) == acts + kept) acts[kept++] = b;
+                }
+                n = kept;
+            } else if (size_t const at = static_cast<size_t>(f.tick - f.from); f.stage == Flood::Stage::Follow && at < f.plan.size()) {
+                uint8_t const planned = f.plan[at];
+                uint8_t const other = static_cast<uint8_t>(3 - f.lead);
+                if (swiftOf(planned)) {
+                    acts[0] = static_cast<uint8_t>(planned & ~other);
+                    acts[1] = static_cast<uint8_t>(planned | other);
+                    n = 2;
+                } else {
+                    n = static_cast<int>(std::remove_if(acts, acts + n, [&](uint8_t b) {
+                        if ((b ^ planned) & f.lead) return true;
+                        SwiftSeq const* const s = swiftOf(b);
+                        return s && !(f.lead == 1 ? s->p1 : s->p2).empty();
+                    }) - acts);
+                }
+            }
+            auto const lost = [&](Game const& c) {
+                if (leads) return lane.left(f.lead == 1 ? c.p1 : c.p2) || tolls.missedBy(c, f.lead, f.owner);
+                return lane.left(c) || tolls.missed(c);
+            };
             bool const look = (f.tick + 1) % kAwayStride == 0;
             for (int a = 0; a < n; ++a) {
                 if (f.next.size() <= f.nNext) f.next.emplace_back();
@@ -427,10 +578,13 @@ namespace ap::sim {
                     c = p;
                 float const x = c.g.p1.x;
                 float const y = c.g.p1.y;
+                float const speed = c.g.p1.playerSpeed;
+                float const speed2 = c.g.p2.playerSpeed;
                 stepTick(c.g, acts[a]);
-                if (c.g.died || c.g.p1.x < x - kBackJump) continue;
+                if (c.g.died || c.g.p1.x < x - kBackJump || (!c.g.completed && lost(c.g))) continue;
                 if (std::any_of(closed.begin(), closed.end(), [&](auto const& t) { return takesTeleport(t, x, y, c.g.p1.y); })) continue;
                 if (checkMenus && (look || c.g.completed) && menuViolation(c.g)) continue;
+                if (c.g.completed && leads) continue;  // the other player's turn: the plan ends here
                 if (c.g.completed) {
                     offerBest(f, f.parent, &acts[a], true);
                     return false;
@@ -438,8 +592,9 @@ namespace ap::sim {
                 Cell const cell = cellOf(c.g);
                 int& known = f.seen[exactKey(c.g, cell)];
                 if (known++) continue;
+                if (c.g.p1.playerSpeed != speed || (two && c.g.p2.playerSpeed != speed2)) c.phaseBefore = std::exchange(c.phase, phaseOf(c.g));
                 noteTick(c.meters, tick, held, acts[a], rules);
-                if (look) c.away = awayAfter(c.g, c.away);
+                if (look && !leads) c.away = awayAfter(c.g, c.away);
                 if (c.away > awayMaxTicks) continue;
                 f.anyInside = f.anyInside || c.away < awayTicks;
                 f.steps.push_back(Step{static_cast<uint32_t>(f.parent), acts[a]});
@@ -538,6 +693,10 @@ namespace ap::sim {
                         return;
                     }
                 }
+                if (f.stage == Flood::Stage::Lead && (f.nNext == 0 || f.tick >= f.until)) {
+                    follow(w);
+                    continue;
+                }
                 if (f.nNext == 0) {
                     offerBest(f);
                     f.active = false;
@@ -552,7 +711,7 @@ namespace ap::sim {
                 f.parent = 0;
                 f.anyInside = false;
                 ++f.tick;
-                if (f.tick % layerTicks == 0) passLayer(w);
+                if (f.tick % layerTicks == 0 && f.stage != Flood::Stage::Lead) passLayer(w);
             }
         }
 
@@ -614,8 +773,13 @@ namespace ap::sim {
         int tick = 0;
         for (uint8_t b : inputs) {
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
+            float const speed = n.g.p1.playerSpeed;
+            float const speed2 = n.g.p2.playerSpeed;
             stepTick(n.g, b);
-            if (n.g.died) break;
+            if (n.g.died || (!n.g.completed && (m.lane.left(n.g) || m.tolls.missed(n.g)))) break;
+            if (n.g.p1.playerSpeed != speed || (n.g.isDualMode && n.g.p2.playerSpeed != speed2)) {
+                n.phaseBefore = std::exchange(n.phase, phaseOf(n.g));
+            }
             if ((tick + 1) % kAwayStride == 0) n.away = m.awayAfter(n.g, n.away);
             acts.push_back(b);
             ++tick;
@@ -672,17 +836,42 @@ namespace ap::sim {
         return m.verified;
     }
 
+    std::vector<int> ArchiveSearch::openPhases() const {
+        Impl const& m = *m_impl;
+        std::lock_guard<std::mutex> lock(m.mx);
+        int const wall = static_cast<int>(m.layers.size()) - 1;
+        std::vector<int> out;
+        for (auto const& [phase, f] : m.fronts)
+            if (phase != 0 && !f.over && f.layer >= wall - Impl::kPhaseLayers) out.push_back(f.layer);
+        std::sort(out.rbegin(), out.rend());
+        return out;
+    }
+
     std::vector<std::vector<uint8_t>> ArchiveSearch::routes(size_t max) const {
         Impl const& m = *m_impl;
         std::lock_guard<std::mutex> lock(m.mx);
         std::vector<std::vector<uint8_t>> out;
         std::unordered_set<Seg const*> covered;  // states on the way of a route already taken
+        auto take = [&](Stored const& s) {
+            out.push_back(inputsOf(s.seg.get()));
+            for (Seg const* up = s.seg.get(); up && covered.insert(up).second;) up = up->up.get();
+        };
+        // the furthest first, then one of each phase still being followed
+        if (max > 0 && m.layers.size() > 1 && !m.layers.back().empty()) take(m.layers.back().front());
+        for (auto const& [phase, f] : m.fronts) {
+            if (out.size() >= max) break;
+            if (phase == 0 || f.over || f.layer + Impl::kPhaseLayers < static_cast<int>(m.layers.size())) continue;
+            for (Stored const& s : m.layers[static_cast<size_t>(f.layer)])
+                if (s.node.phase == phase && !covered.count(s.seg.get())) {
+                    take(s);
+                    break;
+                }
+        }
         for (size_t l = m.layers.size(); l-- > 1 && out.size() < max;)
             for (Stored const& s : m.layers[l]) {
                 if (out.size() >= max) break;
                 if (covered.count(s.seg.get())) continue;
-                out.push_back(inputsOf(s.seg.get()));
-                for (Seg const* up = s.seg.get(); up && covered.insert(up).second;) up = up->up.get();
+                take(s);
             }
         return out;
     }

@@ -25,6 +25,8 @@ namespace ap::sim {
         size_t memoryMb = 2048;
         uint64_t seed = 1;
         SwiftLimits swift;
+        bool payTolls = true;
+        bool keepLane = true;  // as in SearchOptions
         int maxCps = 0;  // presses in any second with a swift in it, 0: no limit
         std::function<void()> threadInit;
     };
@@ -51,6 +53,8 @@ namespace ap::sim {
         // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none)
         ArchiveResult run(double seconds, std::atomic<bool> const* cancel = nullptr,
                           std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0);
+        // layers reached by each way to meet the last speed changes that is still being followed, see Impl::Front
+        std::vector<int> openPhases() const;
         // up to `max` distinct routes to stored states, furthest first: enough to rebuild the archive with addRoute
         std::vector<std::vector<uint8_t>> routes(size_t max) const;
 

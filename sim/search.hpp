@@ -91,6 +91,8 @@ namespace ap::sim {
         int escapeCost = 0;
         int escapeGrace = 60;
         int escapeRoofCost = 3;
+        bool payTolls = true;  // takes every orb of a set that only together opens a gate
+        bool keepLane = true;  // two player duals: nobody flies far above or below the orbs and portals
         int adaptBeamK = 4;
         int adaptBeamMin = 40;
         bool speedSepGround = true;

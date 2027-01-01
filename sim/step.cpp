@@ -597,7 +597,7 @@ namespace ap::sim {
 
     // kills the player, unless noclip
     void destroyPlayer(Game& g, Player& p, GObj object) {
-        if (g.noclip) return;
+        if (g.noclip || (g.ghost != 0 && g.ghost == (&p == &g.p2 ? 2 : 1))) return;
         if (g.p1.isLocked) return;
         if (g.playerDied) return;
         g.playerDied = true;

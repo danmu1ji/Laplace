@@ -568,6 +568,14 @@ namespace ap::sim {
                 (escapeKill > 0 || opt.escapeCost > 0) && !c.game->died && !c.game->isPlatformer && !c.inEndZone && !dual2P;
         bool const roofOn = opt.escapeRoofCost > 0 && !c.game->died && !c.game->isPlatformer && !c.inEndZone && !dual2P;
         if (!c.game->died && !c.game->isPlatformer && !c.inEndZone) c.cSpan.tpNote(*c.game);
+        if (dual2P && opt.keepLane && currentRung <= 2 && !c.game->died && !c.inEndZone && cues.lane.left(*c.game)) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
+        if (opt.payTolls && !c.game->died && !c.game->completed && cues.tolls.missed(*c.game)) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
         int const escSide = (escOn || roofOn) ? escapeSide(*c.game, c.cSpan) : 0;
         if (escOn) c.cSpan.escStep(escSide == 2 || (escSide == 1 && opt.escapeRoof), 0);
         if (escOn && opt.escapeCost > 0 && c.cSpan.esc > 2 * escapeGrace) c.escCostNow = opt.escapeCost;

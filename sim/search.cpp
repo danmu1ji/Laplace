@@ -240,6 +240,8 @@ namespace ap::sim {
             if (opt.extentCost > 0) buildExtent(*start.world, cues.extent, 105.f);
 
             if (opt.pruneVoid && !start.world->platformer) buildVoidHull(*start.world, cues.voidHull);
+            if (opt.payTolls && !start.world->platformer) cues.tolls.build(*start.world);
+            if (opt.keepLane && !start.world->platformer) cues.lane.build(*start.world);
             if (opt.awayKill > 0 && !start.world->platformer && !start.world->twoPlayer)
                 cues.presence.build(*start.world);
             if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.humanClicks) &&
