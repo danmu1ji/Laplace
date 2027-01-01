@@ -54,7 +54,7 @@ namespace ap::sim::trigger_impl {
     }
 
     // true once the level has a player part (thread safe read)
-    inline bool pBornOf(World const& w) { return std::atomic_ref<bool>(w.pBorn).load(std::memory_order_acquire); }
+    inline bool pBornOf(World const& w) { return w.pBorn.load(); }
 
     // player groups / objects of g, or nullptr
     inline PSet const* psetOf(Game const& g) {

@@ -1477,7 +1477,7 @@ namespace ap::sim {
         for (int oi : start.world->trigObjs) {
             Obj const& o = start.world->objs[static_cast<size_t>(oi)];
             if (isTargetOnDeathUid(info, o.uid)) {
-                targets.push_back(TargetTrig{o.x, o.y, o.touchTriggered});
+                targets.push_back(TargetTrig{o.x, o.y, o.touchTriggered != 0});
             }
         }
 
