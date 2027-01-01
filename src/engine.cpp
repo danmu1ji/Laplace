@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 using namespace geode::prelude;
 
@@ -70,13 +71,22 @@ namespace ap {
     // seed of the current attempt, written in the recordings
     uint64_t Engine::attemptSeed(PlayLayer* pl) { return s_rngAligned ? kSeed : resetSeed(pl); }
 
+    void Engine::seedRunningReset() {
+        if (!s_seedNextReset) return;
+        s_seedNextReset = false;
+        s_resetSeeded = true;
+        seedRng(kSeed);
+    }
+
     // puts the rng where the simulator has it after its reset: kSeed plus the reset's draws
     void Engine::alignRngAfterReset(PlayLayer* pl) {
         s_rngAligned = false;
+        s_seedNextReset = false;
+        bool const seeded = std::exchange(s_resetSeeded, false);
         if (!pl) return;
         auto lcg = [](uint64_t state) { return state * sim::Game::kRandMul + sim::Game::kRandInc; };
         uint64_t const current = rng();
-        uint64_t state = resetSeed(pl);
+        uint64_t state = seeded ? kSeed : resetSeed(pl);
         int draws = 0;
         while (static_cast<uint32_t>(state) != static_cast<uint32_t>(current) && draws < 1000000) {
             state = lcg(state);

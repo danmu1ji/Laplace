@@ -29,6 +29,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/UILayer.hpp>
 
 #include <algorithm>
 #include "paths.hpp"
@@ -337,6 +338,7 @@ void resetLevel() {
         auto* statsManager = GameStatsManager::sharedState();
         int const totalAttempts = statsManager->getStat("2");
         int const levelAttempts = m_level ? static_cast<int>(m_level->m_attempts.value()) : 0;
+        Engine::s_seedNextReset = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
         PlayLayer::resetLevel();
         if (engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live)
             Engine::alignRngAfterReset(this);
@@ -366,6 +368,7 @@ void resetLevel() {
     auto* safeStatsManager = GameStatsManager::sharedState();
     int const safeTotalAttempts = safeStatsManager->getStat("2");
     int const safeLevelAttempts = m_level ? static_cast<int>(m_level->m_attempts.value()) : 0;
+    Engine::s_seedNextReset = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
     PlayLayer::resetLevel();
     bool const controlled = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
     safeNewAttempt(this, controlled || engine.active());
@@ -908,3 +911,12 @@ $on_game(Loaded) {
         if (down && !repeat) ap::ui::toggleMenu();
     });
 }
+
+// resetLevel picks a random seed and shows the menu right after it: the earliest point where the seed can be replaced,
+// before the random triggers that fire inside the reset draw from it
+class $modify(APUILayer, UILayer) {
+    void toggleMenuVisibility(bool visible) {
+        Engine::seedRunningReset();
+        UILayer::toggleMenuVisibility(visible);
+    }
+};

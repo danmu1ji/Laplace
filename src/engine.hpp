@@ -113,6 +113,10 @@ namespace ap {
         static uint64_t resetSeed(PlayLayer* pl);
         static void alignRngAfterReset(PlayLayer* pl);
         static uint64_t attemptSeed(PlayLayer* pl);
+        // gives the reset that is running the simulator's seed, if s_seedNextReset asked for it
+        static void seedRunningReset();
+        static inline bool s_seedNextReset = false;
+        static inline bool s_resetSeeded = false;
         static inline bool s_rngAligned = false;
         static inline int s_simResetDraws = -1;
         static inline double s_simResetTotalTime = 0.0;
