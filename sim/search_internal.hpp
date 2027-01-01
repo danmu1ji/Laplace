@@ -1,6 +1,7 @@
 // Types, level maps and helpers shared by the search files (search*.cpp), and the SearchRun class whose stages they define. Only those files include it; the rest of the simulator goes through search.hpp.
 
 #pragma once
+#include "thread.hpp"
 #include "search.hpp"
 #include "swift.hpp"
 #include "triggers.hpp"
@@ -2024,7 +2025,7 @@ namespace ap::sim::search_impl {
         int m_T;
         uint32_t m_spinIters = 2048u;
         std::function<void()> m_init;
-        std::vector<std::thread> m_workers;
+        std::vector<Thread> m_workers;
         std::mutex m_mx;
         std::vector<std::condition_variable> m_cvs;
         std::condition_variable m_done;

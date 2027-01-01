@@ -102,7 +102,7 @@ namespace ap {
         Log::printf("long search: started, {} threads, {} MB, {:g} TPS", options.threads, options.memoryMb, m_world->tps);
         m_cancel = false;
         m_running = true;
-        m_thread = std::thread([this, options = std::move(options)]() mutable {
+        m_thread = sim::Thread([this, options = std::move(options)]() mutable {
             platform::lowerThreadPriority();
             auto result = sim::runCampaign(m_start, options, &m_cancel);
             if (!result.started && !m_cancel.load()) {

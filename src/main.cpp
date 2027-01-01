@@ -544,8 +544,14 @@ namespace {
 
 class $modify(APPlayerObject, PlayerObject){
 // dash start: the game sets the icon rotation to 0 here, so save it first
+#ifdef GEODE_IS_IOS
+// updateDashArt is part of this function there
+void startDashing(DashRingObject* ring){
+    PlayerObject::startDashing(ring);
+#else
 void updateDashArt(){
     PlayerObject::updateDashArt();
+#endif
     if (m_isDashing && dashIconMode(this)) {
         if (auto* slot = dashArtOf(this, true)) {
             slot->step = Engine::get().curStep();

@@ -1,6 +1,7 @@
 // Declaration of the SimPlanner, which runs the search and plays its path live.
 
 #pragma once
+#include "../sim/thread.hpp"
 #include "../sim/gd.hpp"
 #include "../sim/search.hpp"
 #include "engine.hpp"
@@ -112,7 +113,7 @@ namespace ap {
 
         std::atomic<Phase> m_phase{Phase::Idle};
 
-        std::thread m_thread;
+        sim::Thread m_thread;
         std::atomic<bool> m_cancel{false};
         std::atomic<bool> m_threadDone{false};
 
@@ -217,7 +218,7 @@ namespace ap {
         void updatePath(std::vector<uint8_t> const& inputs);
         void publishPlan(std::vector<uint8_t> const& inputs, bool definitive);
 
-        std::thread m_obsThread;
+        sim::Thread m_obsThread;
         std::mutex m_obsMx;
         std::condition_variable m_obsCv;
         std::vector<uint8_t> m_obsInputs;

@@ -112,7 +112,7 @@ namespace ap::ui {
                     return Ok();
                 };
                 (void)add(saveDir() / "laplace.log", "laplace.log");
-                for (char const* folder : {"path-check", "recordings", "levels"}) {
+                for (char const* folder : {"path-check", "recordings", "levels", "macros"}) {
                     std::vector<std::filesystem::path> files;
                     for (std::filesystem::directory_iterator it(saveDir() / folder, error), end; !error && it != end; it.increment(error))
                         if (it->is_regular_file()) files.push_back(it->path());

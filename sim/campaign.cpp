@@ -1,5 +1,6 @@
 // Long search: which search runs next, from where and with which settings, the routes kept, and the checkpoint file.
 
+#include "thread.hpp"
 #include "campaign.hpp"
 #include "swift.hpp"
 
@@ -739,7 +740,7 @@ namespace ap::sim {
                 std::mutex m_mx;
                 std::condition_variable m_wake;
                 bool m_stop = false;
-                std::thread m_thread;
+                Thread m_thread;
             };
         };
     }

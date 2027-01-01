@@ -2,6 +2,7 @@
 
 #include <string_view>
 #include <cstdio>
+#include "thread.hpp"
 #include "world.hpp"
 #include <cstdlib>
 #include "timeline.hpp"
@@ -2263,7 +2264,7 @@ namespace ap::sim {
                     prevEnd = chunks[c].end;
                 }
                 while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
-                std::vector<std::thread> threads;
+                std::vector<Thread> threads;
                 threads.reserve(chunks.size() - 1);
                 for (size_t c = 1; c < chunks.size(); ++c)
                     threads.emplace_back([mapped, &ch = chunks[c]] { parseChunkBuffer(mapped, ch); });
@@ -2309,7 +2310,7 @@ namespace ap::sim {
             file.close();
             // Drop empty trailing chunks if any split landed on EOF.
             while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
-            std::vector<std::thread> threads;
+            std::vector<Thread> threads;
             threads.reserve(chunks.size() - 1);
             for (size_t c = 1; c < chunks.size(); ++c)
                 threads.emplace_back([&path, &ch = chunks[c]] { parseChunkStream(path, ch); });

@@ -13,6 +13,7 @@ add_library(${PROJECT_NAME} SHARED
     src/long_search.cpp
     src/path_check.cpp
     src/platform/android.cpp
+    src/platform/apple.cpp
     src/platform/windows.cpp
     src/player_state.cpp
     src/macro.cpp

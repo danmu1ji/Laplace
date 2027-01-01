@@ -1,5 +1,6 @@
 // Self-check of the simulator: see path_check.hpp.
 
+#include "../sim/thread.hpp"
 #include "path_check.hpp"
 
 #include "engine.hpp"
@@ -147,7 +148,7 @@ namespace ap {
         job->levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
         job->how = how;
         job->tps = Settings::get().effectiveTps();
-        std::thread([job] {
+        sim::Thread([job] {
             platform::lowerThreadPriority();
             compare(*job);
             s_comparing = false;

@@ -359,7 +359,7 @@ namespace ap {
         int draws = -1;
         double resetTotalTime = 0.0;
         if (m_hasWorld) {
-            std::thread([this, &draws, &resetTotalTime] {
+            sim::Thread([this, &draws, &resetTotalTime] {
                 sim::Game const g = freshGame();
                 draws = g.resetDraws();
                 resetTotalTime = g.time2;
@@ -613,7 +613,7 @@ namespace ap {
         if (m_world) m_world->attempts = pl->m_attempts + 1;
         setStatus("Laplace: searching (simulator)...");
         Log::print("offline search: simulator, whole level.");
-        m_thread = std::thread([this] { offlineThread(); });
+        m_thread = sim::Thread([this] { offlineThread(); });
         return true;
     }
 
@@ -757,7 +757,7 @@ namespace ap {
         m_world->attempts = m_liveAttempts;
         pl->m_attempts = m_liveAttempts;
         startObserver();
-        m_thread = std::thread([this] { liveThread(); });
+        m_thread = sim::Thread([this] { liveThread(); });
         return true;
     }
 
@@ -1041,7 +1041,7 @@ namespace ap {
             m_obsNew = false;
             m_obsInputs.clear();
         }
-        m_obsThread = std::thread([this] { observerThread(); });
+        m_obsThread = sim::Thread([this] { observerThread(); });
     }
 
     // stops the observer thread and waits for it

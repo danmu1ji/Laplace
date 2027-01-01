@@ -1,5 +1,6 @@
 // Measures how much each press of a path can move in time and centers it in its window.
 
+#include "thread.hpp"
 #include "robust.hpp"
 
 #include <algorithm>
@@ -625,7 +626,7 @@ namespace ap::sim {
 
         private:
             std::atomic<bool> const* m_cancel;
-            std::vector<std::thread> m_workers;
+            std::vector<Thread> m_workers;
             std::mutex m_mx;
             std::condition_variable m_wake;
             std::condition_variable m_done;
