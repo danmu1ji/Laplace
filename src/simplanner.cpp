@@ -66,6 +66,15 @@ namespace ap {
             return plan;
         }
 
+        // widest beam: 16 times the normal one, less where that would not fit into half of the free memory
+        int widestBeam(int beamWidth) {
+            int const wanted = std::max(beamWidth * 16, 6000);
+            size_t const freeMb = platform::kTouch ? platform::freeMemoryMb() : 0;
+            if (freeMb == 0) return wanted;
+            constexpr size_t kStateKb = 48;  // a state with its share of the history
+            return std::clamp(static_cast<int>(freeMb * 1024 / 2 / kStateKb), std::min(wanted, beamWidth * 4), wanted);
+        }
+
         std::string choicesText(std::vector<int> const& choices) {
             std::string text;
             for (int choice : choices) text += (text.empty() ? "" : ", ") + std::to_string(choice);
@@ -616,7 +625,7 @@ namespace ap {
         sim::SearchOptions options;
         options.threadInit = platform::lowerThreadPriority;
         options.beamWidth = settings.beamWidth;
-        options.maxBeamWidth = std::max(settings.beamWidth * 16, 6000);
+        options.maxBeamWidth = widestBeam(settings.beamWidth);
         options.tps = tps;
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;
@@ -1175,7 +1184,7 @@ namespace ap {
                 m_frontierTick = 0;
                 sim::SearchOptions options;
                 options.beamWidth = settings.beamWidth * beamMul;
-                options.maxBeamWidth = std::max(options.beamWidth * 16, 6000);
+                options.maxBeamWidth = widestBeam(options.beamWidth);
                 options.tps = tps;
                 options.humanClicks = settings.humanClicks;
                 options.centerClicks = settings.centerClicks;

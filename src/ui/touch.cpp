@@ -29,6 +29,7 @@ namespace ap::ui {
 #include "../tps_bypass.hpp"
 
 #include <Geode/loader/Dirs.hpp>
+#include <Geode/modify/AppDelegate.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -42,6 +43,15 @@ using namespace geode::prelude;
 namespace ap::ui {
 
     namespace {
+        // shows a window; the buttons inside its scrolling list must get their touches before the window does
+        template <class Popup>
+        void open() {
+            auto* popup = Popup::create();
+            if (!popup) return;
+            popup->show();
+            handleTouchPriority(popup, true);
+        }
+
         constexpr float kButtonHeight = 42.f;
         constexpr float kRowHeight = 44.f;
 
@@ -217,7 +227,7 @@ namespace ap::ui {
             struct Toggle {
                 char const* key;
                 char const* name;
-                void (*info)() = nullptr;
+                void (*info)();
             };
             struct Number {
                 char const* key;
@@ -228,17 +238,17 @@ namespace ap::ui {
                 CCLabelBMFont* value = nullptr;
             };
             static constexpr Toggle kToggles[] = {
-                {"overlay", "Show the path"},
-                {"show-status", "Show the bot info"},
-                {"safe-mode", "Safe mode"},
+                {"overlay", "Show the path", nullptr},
+                {"show-status", "Show the bot info", nullptr},
+                {"safe-mode", "Safe mode", nullptr},
                 {"anti-secret-way", "Anti-secret-way", showAntiSecretInfo},
-                {"human-clicks", "Human clicks"},
-                {"center-clicks", "Center clicks"},
+                {"human-clicks", "Human clicks", nullptr},
+                {"center-clicks", "Center clicks", nullptr},
                 {"swift-clicks", "Swift clicks", showSwiftInfo},
-                {"fast-search", "Fastest search (warmer phone)"},
-                {"auto-reset", "Auto reset (live)"},
-                {"save-on-death", "Save my run on death"},
-                {"tps-bypass", "TPS Bypass"},
+                {"fast-search", "Fastest search (warmer phone)", nullptr},
+                {"auto-reset", "Auto reset (live)", nullptr},
+                {"save-on-death", "Save my run on death", nullptr},
+                {"tps-bypass", "TPS Bypass", nullptr},
             };
             std::vector<Number> m_numbers;
             std::vector<CCMenuItemToggler*> m_toggles;
@@ -509,10 +519,10 @@ namespace ap::ui {
                     {"Stop", "GJ_button_06.png", [this] { stopEverything(); refresh(0.f); }},
                     {"Play", green, inLevel([] { if (!actions::playing()) actions::play(); })},
                     {"Export", gray, [] { actions::exportMacro(); }},
-                    {"Load", gray, [] { if (auto* popup = TouchMacros::create()) popup->show(); }},
-                    {"Long search", gray, [] { if (auto* popup = TouchLongSearch::create()) popup->show(); }},
-                    {"Settings", gray, [] { if (auto* popup = TouchSettings::create()) popup->show(); }},
-                    {"More", gray, [] { if (auto* popup = TouchMore::create()) popup->show(); }},
+                    {"Load", gray, [] { open<TouchMacros>(); }},
+                    {"Long search", gray, [] { open<TouchLongSearch>(); }},
+                    {"Settings", gray, [] { open<TouchSettings>(); }},
+                    {"More", gray, [] { open<TouchMore>(); }},
                 };
                 for (size_t i = 0; i < std::size(entries); ++i) {
                     float const x = (static_cast<float>(i % 3) - 1.f) * 128.f;
@@ -549,19 +559,13 @@ namespace ap::ui {
                 setContentSize({kSize, kSize});
                 setAnchorPoint({.5f, .5f});
                 setID("menu-button"_spr);
-                auto* circle = CCSprite::createWithSpriteFrameName("GJ_button_02.png");
-                if (!circle) circle = CCSprite::create("GJ_button_02.png");
-                if (circle) {
-                    circle->setScale((kSize - 6.f) / std::max(1.f, circle->getContentSize().width));
-                    circle->setPosition({kSize / 2.f, kSize / 2.f});
-                    circle->setOpacity(110);
-                    addChild(circle);
-                }
                 auto* letter = CCLabelBMFont::create("L", "goldFont.fnt");
-                letter->setScale(.7f);
-                letter->setOpacity(150);
-                letter->setPosition({kSize / 2.f, kSize / 2.f + 1.f});
-                addChild(letter);
+                auto* circle = CircleButtonSprite::create(letter, CircleBaseColor::Green, CircleBaseSize::Medium);
+                circle->setScale((kSize - 4.f) / std::max(1.f, circle->getContentSize().width));
+                circle->setPosition({kSize / 2.f, kSize / 2.f});
+                circle->setOpacity(120);
+                letter->setOpacity(160);
+                addChild(circle);
                 return true;
             }
 
@@ -632,7 +636,7 @@ namespace ap::ui {
                 auto const win = CCDirector::sharedDirector()->getWinSize();
                 CCPoint at{0.f, win.height - 60.f};
                 if (Mod::get()->getSavedValue<bool>("button-placed", false))
-                    at = {static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 0.0)) * win.width,
+                    at = CCPoint{static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 0.0)) * win.width,
                           static_cast<float>(Mod::get()->getSavedValue<double>("button-y", 0.8)) * win.height};
                 setPosition(inside(at));
             }
@@ -640,7 +644,7 @@ namespace ap::ui {
     }
 
     void showTouchMenu() {
-        if (auto* popup = TouchMenu::create()) popup->show();
+        open<TouchMenu>();
     }
 
     void addFloatingButton(PlayLayer* pl) {
@@ -649,6 +653,29 @@ namespace ap::ui {
     }
 
 }
+
+// Another app is in front: the system may end the game at any time there and slows its threads down, so the long search
+// stops, which saves it, and goes on when the game is back.
+class $modify(APTouchAppDelegate, AppDelegate) {
+    static inline bool s_resumeSearch = false;
+
+    void applicationDidEnterBackground() {
+        if (ap::LongSearch::get().running()) {
+            s_resumeSearch = true;
+            ap::LongSearch::get().stop();
+            ap::Log::print("long search: saved, the game is in the background");
+        }
+        AppDelegate::applicationDidEnterBackground();
+    }
+
+    void applicationWillEnterForeground() {
+        AppDelegate::applicationWillEnterForeground();
+        if (!s_resumeSearch) return;
+        s_resumeSearch = false;
+        std::string why;
+        if (auto* pl = PlayLayer::get(); pl && !ap::LongSearch::get().start(pl, why) && !why.empty()) ap::Log::printf("long search: {}", why);
+    }
+};
 
 class $modify(APTouchPauseLayer, PauseLayer) {
     // entry in the pause menu: with the other round buttons on the left, or at the left edge
