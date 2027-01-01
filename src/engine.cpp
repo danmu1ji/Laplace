@@ -1,7 +1,7 @@
 // Engine that plays the real game step by step: single steps, level snapshots and restores, macro playback, rng and start-state alignment with the simulator.
 
 #include "engine.hpp"
-#include "offsets.hpp"
+#include "platform/platform.hpp"
 #include "../sim/swift.hpp"
 #include "log.hpp"
 #include "settings.hpp"
@@ -28,45 +28,18 @@ namespace ap {
         return instance;
     }
 
-#ifdef GEODE_IS_WINDOWS
-    // reads the game's rng state
-    uint64_t Engine::rng() { return *reinterpret_cast<uint64_t*>(geode::base::get() + offsets::kFastRandState); }
+    // reads and sets the game's rng state
+    uint64_t Engine::rng() { return platform::rngState(); }
+    void Engine::seedRng(uint64_t seed) { platform::setRngState(seed); }
 
-    // sets the game's rng state
-    void Engine::seedRng(uint64_t seed) {
-        *reinterpret_cast<uint64_t*>(geode::base::get() + offsets::kFastRandState) = seed;
-    }
-
-    // reads the teleport rng state
-    uint64_t Engine::tpRng() { return *reinterpret_cast<uint64_t*>(geode::base::get() + offsets::kTeleportRandState); }
-
-    // sets the teleport rng state
+    // reads and sets the teleport rng state, does nothing where the game has no state of its own for it
+    uint64_t Engine::tpRng() { return platform::teleportRngState(); }
     void Engine::seedTpRng(uint64_t seed) {
-        *reinterpret_cast<uint64_t*>(geode::base::get() + offsets::kTeleportRandState) = seed;
+        if (platform::teleportRng() == platform::TeleportRng::Separate) platform::setTeleportRngState(seed);
     }
-#else
-    // reads the game's rng state (other platforms)
-    uint64_t Engine::rng() { return GameToolbox::getfast_srand(); }
 
-    // sets the game's rng state (other platforms)
-    void Engine::seedRng(uint64_t seed) { GameToolbox::fast_srand(seed); }
-
-    // teleport rng state, 0 on other platforms
-    uint64_t Engine::tpRng() { return 0; }
-
-    // does nothing on other platforms
-    void Engine::seedTpRng(uint64_t) {}
-#endif
-
-#ifdef GEODE_IS_WINDOWS
-    // seed picked by the last resetLevel (PlayLayer::m_randomSeed)
-    uint64_t Engine::resetSeed(PlayLayer* pl) {
-        return pl ? *reinterpret_cast<uint64_t const*>(reinterpret_cast<uintptr_t>(pl) + offsets::kPlayLayerRandomSeed) : 0;
-    }
-#else
-    // 0 on other platforms
-    uint64_t Engine::resetSeed(PlayLayer*) { return 0; }
-#endif
+    // seed picked by the last resetLevel
+    uint64_t Engine::resetSeed(PlayLayer* pl) { return pl ? pl->m_randomSeed : 0; }
 
     // seed of the current attempt, written in the recordings
     uint64_t Engine::attemptSeed(PlayLayer* pl) { return s_rngAligned ? kSeed : resetSeed(pl); }
@@ -230,8 +203,13 @@ namespace ap {
     // moves the script position to the current tick
     void Engine::resyncScript() {
         m_scriptIdx = 0;
+        m_scriptHeld = 0;
         if (!m_script) return;
-        while (m_scriptIdx < m_script->size() && (*m_script)[m_scriptIdx].step < m_curStep) ++m_scriptIdx;
+        while (m_scriptIdx < m_script->size() && (*m_script)[m_scriptIdx].step < m_curStep) {
+            auto const& toggle = (*m_script)[m_scriptIdx++];
+            uint8_t const bit = toggle.p2 ? 2 : 1;
+            m_scriptHeld = toggle.down ? static_cast<uint8_t>(m_scriptHeld | bit) : static_cast<uint8_t>(m_scriptHeld & ~bit);
+        }
     }
 
     // snapshot of the current game state
@@ -479,13 +457,20 @@ namespace ap {
         if (!m_script) return;
         layer->m_queuedButtons.clear();
         auto const& script = *m_script;
+        std::vector<sim::InputEvent> events;
         while (m_scriptIdx < script.size() && script[m_scriptIdx].step < m_curStep) ++m_scriptIdx;
         while (m_scriptIdx < script.size() && script[m_scriptIdx].step == m_curStep) {
             bool flip = false;
             if (auto* pl = PlayLayer::get(); pl && pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode)
                 flip = GameManager::sharedState()->getGameVariable("0010");
             layer->queueButton(1, script[m_scriptIdx].down, script[m_scriptIdx].p2 != flip, 0.0);
+            events.push_back({0, script[m_scriptIdx].down, script[m_scriptIdx].p2});
             ++m_scriptIdx;
+        }
+        m_scriptButtons = events.empty() ? static_cast<uint8_t>(m_scriptHeld) : sim::tickButtons(events.data(), events.size(), m_scriptHeld);
+        for (auto const& e : events) {
+            uint8_t const bit = e.p2 ? 2 : 1;
+            m_scriptHeld = e.down ? static_cast<uint8_t>(m_scriptHeld | bit) : static_cast<uint8_t>(m_scriptHeld & ~bit);
         }
     }
 

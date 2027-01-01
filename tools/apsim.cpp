@@ -5734,11 +5734,12 @@ namespace {
         opt.maxSeconds = 30.0;
         stop = false;
         {
-            std::jthread const stopper([&] {
+            std::thread stopper([&] {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 stop = true;
             });
             r = runCampaign(startWalled, opt, &stop);
+            stopper.join();
         }
         check("stop : the interrupted run's route is kept", r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
         opt.file = file;

@@ -297,8 +297,9 @@ namespace ap::sim {
             if (group.size() == 1)
                 target = g.obj(group[0]);
             else if (group.size() > 1 && g.world->tpRngKnown) {
-                g.tpRng = Game::rngNext(g.tpRng);
-                float random = static_cast<float>((g.tpRng >> 16) & 0x7fffu) / 32767.f;
+                auto& state = g.world->tpRngShared ? g.rng : g.tpRng;
+                state = Game::rngNext(state);
+                float random = static_cast<float>((state >> 16) & 0x7fffu) / 32767.f;
                 if (random == 1.f) random = 0.f;
                 size_t const pick = static_cast<size_t>(
                         static_cast<int>(static_cast<float>(static_cast<int>(group.size())) * random));

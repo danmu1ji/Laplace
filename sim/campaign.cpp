@@ -1,5 +1,6 @@
 // Long search: which search runs next, from where and with which settings, the routes kept, and the checkpoint file.
 
+#include "thread.hpp"
 #include "campaign.hpp"
 #include "swift.hpp"
 
@@ -301,7 +302,7 @@ namespace ap::sim {
                 result.started = true;
                 result.alreadyComplete = m_routes.front().completed;
                 {
-                    std::jthread const helper([this](std::stop_token stop) { watch(stop); });
+                    Watcher const helper(*this);
                     while (!m_routes.front().completed && !stopped()) slice();
                 }
                 save();
@@ -699,26 +700,48 @@ namespace ap::sim {
                 m_saveError = std::move(error);
             }
 
-            // reports the progress and writes the checkpoints
-            void watch(std::stop_token stop) {
+            // reports the progress and writes the checkpoints, until stop is set
+            void watch(std::mutex& mx, std::condition_variable& wake, bool const& stop) {
                 if (m_opt.threadInit) m_opt.threadInit();
-                std::mutex mx;
-                std::condition_variable_any wake;
                 double saved = session();
                 double told = saved;
-                while (!stop.stop_requested()) {
-                    std::unique_lock<std::mutex> lock(mx);
-                    wake.wait_for(lock, stop, std::chrono::milliseconds(100), [] { return false; });
-                    if (stop.stop_requested()) break;
+                std::unique_lock<std::mutex> lock(mx);
+                while (!wake.wait_for(lock, std::chrono::milliseconds(100), [&] { return stop; })) {
+                    lock.unlock();
                     if (cancelled()) m_archiveStop = true;
-                    if (session() - told < 1.0) continue;
-                    told += 1.0;
-                    if (m_opt.progress) m_opt.progress(status());
-                    if (session() - saved < m_opt.saveSeconds) continue;
-                    save();
-                    saved = session();
+                    if (session() - told >= 1.0) {
+                        told += 1.0;
+                        if (m_opt.progress) m_opt.progress(status());
+                        if (session() - saved >= m_opt.saveSeconds) {
+                            save();
+                            saved = session();
+                        }
+                    }
+                    lock.lock();
                 }
             }
+
+            // runs watch on its own thread while it lives (std::jthread is missing in the NDK's and Apple's libc++)
+            class Watcher {
+            public:
+                explicit Watcher(Campaign& campaign) : m_thread([this, &campaign] { campaign.watch(m_mx, m_wake, m_stop); }) {}
+                ~Watcher() {
+                    {
+                        std::lock_guard<std::mutex> const lock(m_mx);
+                        m_stop = true;
+                    }
+                    m_wake.notify_all();
+                    m_thread.join();
+                }
+                Watcher(Watcher const&) = delete;
+                Watcher& operator=(Watcher const&) = delete;
+
+            private:
+                std::mutex m_mx;
+                std::condition_variable m_wake;
+                bool m_stop = false;
+                Thread m_thread;
+            };
         };
     }
 

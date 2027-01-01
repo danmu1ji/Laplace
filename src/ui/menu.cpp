@@ -2,11 +2,15 @@
 
 #include "menu.hpp"
 
+#include "common.hpp"
+#include "touch.hpp"
+
 #include "../actions.hpp"
 #include "../input_recorder.hpp"
 #include "../long_search.hpp"
 #include "../simplanner.hpp"
 #include "../overlay.hpp"
+#include "../platform/platform.hpp"
 #include "../settings.hpp"
 #include "../tps_bypass.hpp"
 
@@ -30,150 +34,7 @@ namespace ap::ui {
 
     namespace {
 
-        constexpr ccColor4B kWhite{255, 255, 255, 255};
-        constexpr ccColor4B kGray{200, 200, 200, 255};
-        constexpr ccColor4B kRed{255, 120, 120, 255};
-
-        class Window;
-        std::vector<Window*> s_windows;
         bool s_capturing = false;
-        bool s_pausedByMenu = false;
-
-        // presses resume on the pause layer
-        void resumeLevel() {
-            auto* pl = PlayLayer::get();
-            if (!pl || !pl->m_isPaused) return;
-            if (auto* scene = CCDirector::sharedDirector()->getRunningScene()) {
-                for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
-                    if (auto* pause = typeinfo_cast<PauseLayer*>(child)) {
-                        pause->onResume(nullptr);
-                        return;
-                    }
-                }
-            }
-        }
-
-        class Window : public geode::Popup {
-        protected:
-            // popup with a title, added to s_windows
-            bool initWindow(float width, float height, char const* title) {
-                if (!Popup::init(width, height)) return false;
-                this->setTitle(title);
-                s_windows.push_back(this);
-                return true;
-            }
-
-            // removes this window from s_windows
-            void forget() { s_windows.erase(std::remove(s_windows.begin(), s_windows.end(), this), s_windows.end()); }
-
-            // forgets the window when it is destroyed
-            ~Window() override { forget(); }
-
-        public:
-            // shows the current key names again, after the keys changed
-            virtual void refreshKeys() {}
-            // syncs menu checkboxes after settings changed in another popup
-            virtual void refreshSettings() {}
-
-            // resumes the level after the last window if the menu paused it
-            void onClose(CCObject* sender) override {
-                forget();
-                Popup::onClose(sender);
-                if (s_windows.empty() && s_pausedByMenu) {
-                    s_pausedByMenu = false;
-                    geode::queueInMainThread([] { resumeLevel(); });
-                }
-            }
-        };
-
-        // closes every window, top first (on a copy, onClose edits the list)
-        void closeAll() {
-            auto copy = s_windows;
-            for (auto it = copy.rbegin(); it != copy.rend(); ++it) (*it)->onClose(nullptr);
-        }
-
-        // button sprite with a text in the game's style
-        ButtonSprite* buttonSprite(char const* text, char const* background = "GJ_button_01.png", float scale = .8f) {
-            auto* sprite = ButtonSprite::create(text, "goldFont.fnt", background, .8f);
-            sprite->setScale(scale);
-            return sprite;
-        }
-
-        // centered chatFont text
-        SimpleTextArea* textArea(std::string const& text, float scale, float width, ccColor4B color = kWhite) {
-            auto* area = SimpleTextArea::create(text, "chatFont.fnt", scale, width);
-            area->setAlignment(kCCTextAlignmentCenter);
-            area->setAnchorPoint({.5f, .5f});
-            area->setColor(color);
-            return area;
-        }
-
-        // bigFont label
-        CCLabelBMFont* label(std::string const& text, float scale, ccColor3B color = {255, 255, 255}) {
-            auto* result = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-            result->setScale(scale);
-            result->setColor(color);
-            return result;
-        }
-
-        // pauses the level under the menu
-        void pauseLevel() {
-            auto* pl = PlayLayer::get();
-            if (!pl || pl->m_isPaused || pl->m_hasCompletedLevel || pl->m_levelEndAnimationStarted) return;
-            pl->pauseGame(false);
-            s_pausedByMenu = true;
-        }
-
-        // macros folder in the save dir
-        std::filesystem::path macrosDir() { return ap::saveDir() / "macros"; }
-
-        // what the Anti-secret-way checkbox does, shown by its (i) button
-        void showAntiSecretInfo() {
-            FLAlertLayer::create(
-                nullptr, "Anti-secret-way",
-                "Makes the bot follow the level as the creator meant it:\n"
-                "- <cy>takes every speed and game mode portal</c>\n"
-                "- <cy>flies between two saws</c>, not around them, unless there is clearly more room around\n"
-                "- <cy>never squeezes through a row of spikes</c>\n"
-                "- in two player parts, <cy>one player in each path</c> when there are two\n\n"
-                "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
-                "OK", nullptr, 360.f)->show();
-        }
-
-        // what the Swift clicks checkbox does, shown by its (i) button
-        void showSwiftInfo() {
-            FLAlertLayer::create(
-                nullptr, "Swift clicks",
-                "Lets the bot press and release <cy>several times inside one tick</c>.\n\n"
-                "Some levels can't be beaten without it. The bot only does it where it finds "
-                "<cy>no other way through</c>.\n\n"
-                "Off: at most one press or release per tick. Some levels then have no path.",
-                "OK", nullptr, 360.f)->show();
-        }
-
-        // what the Max presses per tick row does, shown by its (i) button
-        void showMaxPressesInfo() {
-            FLAlertLayer::create(
-                nullptr, "Max presses per tick",
-                "The most times the bot may press <cy>inside one tick</c> (1 to 5). "
-                "Only used when <cy>Swift clicks</c> is on.\n\n"
-                "Two or more only help where orbs overlap. "
-                "<co>Max clicks per second</c> still applies.",
-                "OK", nullptr, 360.f)->show();
-        }
-
-        // what the long search does, shown by its (i) button
-        void showLongSearchInfo() {
-            FLAlertLayer::create(
-                nullptr, "Long search",
-                "For levels the normal search can't finish.\n\n"
-                "The bot keeps looking for a way through, <cy>for hours if needed</c>, while you keep playing. "
-                "When it is stuck it goes further back and tries other ways.\n\n"
-                "Progress is <cg>saved</c>: stop it or close the game, then start it again on the same level to go on. "
-                "The finished route becomes the current macro.\n\n"
-                "It uses most of the processor, and <co>some levels may never be solved</c>.",
-                "OK", nullptr, 380.f)->show();
-        }
 
         class SettingsPopup : public Window {
             struct NumberRow {
@@ -377,7 +238,7 @@ namespace ap::ui {
                 bool const on = !static_cast<CCMenuItemToggler*>(sender)->isToggled();
                 Mod::get()->setSettingValue<bool>(kToggleKeys[i], on);
                 Settings::get().reload();
-                for (auto* w : s_windows) w->refreshSettings();
+                for (auto* w : windows()) w->refreshSettings();
                 refreshTpsNote();
             }
 
@@ -397,7 +258,7 @@ namespace ap::ui {
                 m_corner->setString(kStatusCorners[Settings::get().statusCorner]);
                 for (size_t i = 0; i < m_toggles.size(); ++i)
                     m_toggles[i]->toggle(Mod::get()->getSettingValue<bool>(kToggleKeys[i]));
-                for (auto* w : s_windows) w->refreshSettings();
+                for (auto* w : windows()) w->refreshSettings();
                 refreshTpsNote();
                 Notification::create("Laplace: settings reset to defaults", NotificationIcon::Success)
                         ->show();
@@ -556,7 +417,7 @@ namespace ap::ui {
                 m_capture = -1;
                 s_capturing = false;
                 Window::onClose(sender);
-                for (auto* window : s_windows) window->refreshKeys();
+                for (auto* window : windows()) window->refreshKeys();
             }
         };
 
@@ -584,7 +445,7 @@ namespace ap::ui {
             // page arrows, info line and open folder button
             bool initMacros() {
                 if (!initWindow(380.f, 270.f, "Load a macro")) return false;
-                scan();
+                m_files = macroFiles();
 
                 if (auto* prevSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_03_001.png")) {
                     prevSpr->setScale(.6f);
@@ -614,43 +475,6 @@ namespace ap::ui {
                 return true;
             }
 
-            // lists the gdr files, newest first
-            void scan() {
-                m_files.clear();
-                std::error_code error;
-                auto const dir = macrosDir();
-                if (!std::filesystem::is_directory(dir, error)) return;
-                std::filesystem::directory_iterator it(dir, error), end;
-                for (; !error && it != end; it.increment(error)) {
-                    std::error_code fileError;
-                    if (!it->is_regular_file(fileError)) continue;
-                    auto const name = ap::pathText(it->path().filename());
-                    if (name.ends_with(".gdr.json") || name.ends_with(".gdr") || name.ends_with(".json")) {
-                        m_files.push_back(it->path());
-                    }
-                }
-                std::sort(m_files.begin(), m_files.end(), [](auto const& a, auto const& b) {
-                    std::error_code errorA;
-                    std::error_code errorB;
-                    return std::filesystem::last_write_time(a, errorA) > std::filesystem::last_write_time(b, errorB);
-                });
-            }
-
-            // file name without extension, spaces instead of _, cut to 34 characters
-            static std::string displayName(std::filesystem::path const& path) {
-                std::string name = ap::pathText(path.filename());
-                for (char const* suffix : {".gdr.json", ".gdr", ".json"}) {
-                    std::string_view const extension = suffix;
-                    if (name.size() > extension.size() && name.ends_with(extension)) {
-                        name.resize(name.size() - extension.size());
-                        break;
-                    }
-                }
-                std::replace(name.begin(), name.end(), '_', ' ');
-                if (name.size() > 34) name = name.substr(0, 33) + "...";
-                return name;
-            }
-
             // rebuilds the rows of the current page
             void build() {
                 for (auto* node : m_rowNodes) node->removeFromParent();
@@ -669,7 +493,7 @@ namespace ap::ui {
                     int const index = m_page * kPerPage + k;
                     if (index >= static_cast<int>(m_files.size())) break;
                     float const y = 62.f - 30.f * static_cast<float>(k);
-                    auto* name = CCLabelBMFont::create(displayName(m_files[static_cast<size_t>(index)]).c_str(), "chatFont.fnt");
+                    auto* name = CCLabelBMFont::create(macroDisplayName(m_files[static_cast<size_t>(index)]).c_str(), "chatFont.fnt");
                     name->setScale(.7f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-160.f, y));
@@ -770,15 +594,6 @@ namespace ap::ui {
 
         // opens a web page from the menu
         void openLink(char const* url) { geode::utils::web::openLinkInBrowser(url); }
-
-        // dark rounded box behind a section of the menu (darker for the boxes inside a section)
-        CCScale9Sprite* panel(float width, float height, GLubyte opacity = 70) {
-            auto* box = CCScale9Sprite::create("square02_small.png");
-            box->setContentSize({width, height});
-            box->setColor({0, 0, 0});
-            box->setOpacity(opacity);
-            return box;
-        }
 
         // button of a fixed width, so the two buttons of a section fill it
         ButtonSprite* wideButton(char const* text, char const* background) {
@@ -910,7 +725,7 @@ namespace ap::ui {
                 caption->setColor({232, 199, 156});
                 caption->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(caption, Anchor::Center, right + ccp(-88.f, 72.f));
-                auto* current = textArea(macroText(), .48f, 176.f, {255, 233, 194, 255});
+                auto* current = textArea(currentMacroText(), .48f, 176.f, {255, 233, 194, 255});
                 m_mainLayer->addChildAtPosition(current, Anchor::Center, right + ccp(0.f, 51.f));
                 addCheck(Record, "Record my inputs", InputRecorder::get().enabled(), right + ccp(-80.f, 20.f));
                 float const playEnd = addCheck(Play, "Play", actions::playing(), right + ccp(-80.f, 0.f));
@@ -968,15 +783,6 @@ namespace ap::ui {
                 if (auto* pl = PlayLayer::get(); pl && pl->m_level)
                     return fmt::format("Level: {}", std::string(pl->m_level->m_levelName));
                 return "Open a level to use the bot.";
-            }
-
-            // ticks and presses of the current macro
-            static std::string macroText() {
-                auto const& macro = SimPlanner::get().macro();
-                if (macro.empty()) return "None yet: run the bot, record your inputs or load one.";
-                int const ticks = macro.toggles.back().step + 1;
-                double const tps = macro.tps > 0.0 ? macro.tps : 240.0;
-                return fmt::format("{} ticks ({:.1f} s), {} inputs", ticks, ticks / tps, macro.inputCount());
             }
 
             // toggles an option from its checkbox (the state flips after this callback)
@@ -1060,17 +866,21 @@ namespace ap::ui {
     }
 
     // true if a menu window is open
-    bool menuOpen() { return !s_windows.empty(); }
+    bool menuOpen() { return !windows().empty(); }
 
     // closes the top window, or opens the menu and pauses the level
     void toggleMenu() {
         if (s_capturing) return;
-        if (!s_windows.empty()) {
-            s_windows.back()->onClose(nullptr);
+        if (!windows().empty()) {
+            windows().back()->onClose(nullptr);
             return;
         }
         pauseLevel();
-        if (auto* popup = MenuPopup::create()) popup->show();
+        if constexpr (platform::kTouch) {
+            showTouchMenu();
+        } else if (auto* popup = MenuPopup::create()) {
+            popup->show();
+        }
     }
 
 }

@@ -967,7 +967,7 @@ namespace ap::sim {
             PSet const* prev = T.r().M().pset.get();
             if (prev && prev->sig == pset->sig) return;
             World const& w = *g.world;
-            std::atomic_ref<bool>(w.pBorn).store(true, std::memory_order_release);
+            w.pBorn.set();
             TrigMotion& HM = T.wm().Mw();
             HM.pset = pset;
             T.h->anyMotion = true;

@@ -52,7 +52,10 @@ namespace ap {
     enum class Action { Menu, Live, Edit, Offline, Play, Export, Record, Count };
     char const* actionSettingKey(Action a);
     char const* actionLabel(Action a);
+    // the key of an action, or the name of its button on a phone
     std::string keyName(Action a);
+    // same for stopping it
+    std::string stopName(Action a);
     void refreshKeyNames();
 
     void resetSettingsToDefaults();

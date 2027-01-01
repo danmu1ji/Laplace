@@ -2,6 +2,7 @@
 
 #include "overlay.hpp"
 
+#include "platform/platform.hpp"
 #include "settings.hpp"
 
 #include <algorithm>
@@ -46,8 +47,15 @@ namespace ap {
         bool const bottom = settings.statusCorner >= 2;
         s_label->setAnchorPoint({right ? 1.f : 0.f, bottom ? 0.f : 1.f});
         s_label->setAlignment(right ? kCCTextAlignmentRight : kCCTextAlignmentLeft);
-        float const x = right ? winSize.width - (bottom ? 6.f : 44.f) : 6.f;
-        float const y = bottom ? 4.f : winSize.height - 4.f;
+        float x = right ? winSize.width - (bottom ? 6.f : 44.f) : 6.f;
+        float y = bottom ? 4.f : winSize.height - 4.f;
+        if constexpr (platform::kTouch) {
+            // phones: larger, and clear of camera holes and round corners
+            auto const safe = geode::utils::getSafeAreaRect();
+            x = right ? std::min(x, safe.getMaxX() - 6.f) : std::max(x, safe.getMinX() + 6.f);
+            y = bottom ? std::max(y, safe.getMinY() + 4.f) : std::min(y, safe.getMaxY() - 4.f);
+            s_label->setScale(0.65f);
+        }
         s_label->setPosition({x, y});
         s_label->setVisible(settings.showStatus && s_label->getString() && *s_label->getString());
     }
