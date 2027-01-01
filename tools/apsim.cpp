@@ -109,6 +109,48 @@ namespace {
         return false;
     }
 
+    // --seed N and --seed-mode tick|reset of the commands that play a macro. False when one is wrong: says why.
+    bool parseMacroSeed(int argc, char** argv, ap::render::MacroSeed& out) {
+        using Seed = ap::render::MacroSeed;
+        bool hasSeed = false;
+        bool hasMode = false;
+        Seed::Mode mode = Seed::EveryTick;
+        for (int i = 2; i < argc; ++i) {
+            bool const isSeed = !std::strcmp(argv[i], "--seed");
+            if (!isSeed && std::strcmp(argv[i], "--seed-mode")) continue;
+            char const* const text = i + 1 < argc ? argv[++i] : "";
+            if (isSeed) {
+                uint64_t value = 0;
+                bool ok = *text != 0;
+                for (char const* c = text; ok && *c; ++c) {
+                    ok = *c >= '0' && *c <= '9';
+                    if (ok) value = value * 10 + static_cast<uint64_t>(*c - '0');
+                    if (value > 0xffffffffull) ok = false;
+                }
+                if (!ok) {
+                    std::fprintf(stderr, "--seed : \"%s\" is not a whole number from 0 to 4294967295\n", text);
+                    return false;
+                }
+                out.value = static_cast<uint32_t>(value);
+                hasSeed = true;
+            } else {
+                hasMode = true;
+                if (!std::strcmp(text, "tick")) mode = Seed::EveryTick;
+                else if (!std::strcmp(text, "reset")) mode = Seed::OnReset;
+                else {
+                    std::fprintf(stderr, "--seed-mode : \"%s\" is not tick or reset\n", text);
+                    return false;
+                }
+            }
+        }
+        if (hasMode && !hasSeed) {
+            std::fprintf(stderr, "--seed-mode needs --seed N\n");
+            return false;
+        }
+        if (hasSeed) out.mode = mode;
+        return true;
+    }
+
     // fresh game on a loaded level, copies the level settings then resets
     void setupGame(Game& g, World const& w) {
         g.world = &w;
@@ -2515,9 +2557,11 @@ namespace {
     // "apsim replay": plays a macro and prints the player state on the chosen ticks
     int cmdReplay(int argc, char** argv) {
         if (argc < 4) {
-            std::fprintf(stderr, "usage: apsim replay <level.objects.jsonl> <macro.txt> [--rec recording.jsonl] [--from T] [--to T] [--then 0|1 N] [--trace T] [--noclip]\n");
+            std::fprintf(stderr, "usage: apsim replay <level.objects.jsonl> <macro.txt> [--rec recording.jsonl] [--from T] [--to T] [--then 0|1 N] [--trace T] [--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -2653,12 +2697,18 @@ namespace {
         Game g;
         setupGame(g, w);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
+        seed.afterReset(g);
+        renderOpt.seed = seed;
         Game renderStart = g;
         if (hasSetup) {
             Game gSetup;
             setupGame(gSetup, w);
+            seed.afterReset(gSetup);
             size_t si = 0;
-            for (; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) stepTick(gSetup, setupPlan[si]);
+            for (; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                seed.beforeTick(gSetup);
+                stepTick(gSetup, setupPlan[si]);
+            }
             CarryOverState const co = captureCarryOver(gSetup, true);
             std::printf("setup replay : tick %zu dead=%d (uid %d) complete=%d ; carry-over items :", si,
                         gSetup.died, gSetup.killerUid, gSetup.completed);
@@ -2670,6 +2720,7 @@ namespace {
             }
             std::printf(" (attempt %d)\n", co.attempts);
             resetGameWithCarryOver(g, co);
+            seed.afterReset(g);
             renderStart = g;
         }
         auto show = [&](int t, uint8_t b) {
@@ -2719,6 +2770,7 @@ namespace {
         for (; i < plan.size() && !g.died && !g.completed; ++i) {
             uint8_t const b = plan[i];
             g_trace = (static_cast<int>(i) == traceTick);
+            seed.beforeTick(g);
             if (static_cast<int>(i) == halfTick) {
                 uint8_t const prev =
                         static_cast<uint8_t>(i > 0 ? plan[i - 1] & 3 : 0);
@@ -2743,6 +2795,7 @@ namespace {
         if (thenBtn >= 0) {
             for (int k = 0; k < thenN && !g.died && !g.completed; ++k) {
                 g_trace = (g.tick == traceTick);
+                seed.beforeTick(g);
                 stepTick(g, thenBtn != 0);
                 g_trace = false;
                 show(g.tick - 1, thenBtn != 0);
@@ -2763,9 +2816,11 @@ namespace {
                          "[--ppb N | --ppc N] [--split] [--ghost-freq N] [--res 720|1080|1440|2160|4320] "
                          "[--hitbox-trail [N] | --hitbox-trail-freq N] [--player-thickness N] [--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
                          "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--inputs|--no-inputs] [--hud|--no-hud] "
-                         "[--no-ghosts] [--noclip] [--seed N] [--rec recording.jsonl]\n");
+                         "[--no-ghosts] [--noclip] [--seed N [--seed-mode tick|reset]] [--rec recording.jsonl]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -2776,8 +2831,6 @@ namespace {
         std::string routePath;
         double tpsArg = -1.0;
         int legacyCadence = 0;
-        bool hasSeed = false;
-        uint32_t seedArg = 0;
         Recording rec;
         Timeline tl;
         ap::render::RenderOptions opt;
@@ -2793,10 +2846,7 @@ namespace {
                 tpsArg = std::atof(argv[++i]);
             else if (!std::strcmp(a, "--cadence") && i + 1 < argc)
                 legacyCadence = std::max(1, std::atoi(argv[++i]));
-            else if (!std::strcmp(a, "--seed") && i + 1 < argc) {
-                seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
-                hasSeed = true;
-            } else if (!std::strcmp(a, "--rec") && i + 1 < argc) {
+            else if (!std::strcmp(a, "--rec") && i + 1 < argc) {
                 if (!loadRecording(argv[++i], rec, &err)) {
                     std::fprintf(stderr, "recording : %s\n", err.c_str());
                     return 1;
@@ -2876,10 +2926,8 @@ namespace {
         if (tpsArg > 0.0) w.setTps(tpsArg);
         Game g;
         setupGame(g, w);
-        if (hasSeed) {
-            g.rngSeed = seedArg;
-            g.reset();
-        }
+        seed.afterReset(g);
+        opt.seed = seed;
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
 
         std::vector<uint8_t> plan;
@@ -2895,9 +2943,12 @@ namespace {
                 if (auto const* setup = root.get("setup"); setup && setup->kind == ap::jsonl::Value::Object) {
                     std::vector<uint8_t> const setupPlan = routeOfGdr(setup->get("inputs"), setup->intOr("ticks", 0));
                     Game gSetup = g;
-                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si)
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                        seed.beforeTick(gSetup);
                         stepTick(gSetup, setupPlan[si]);
+                    }
                     resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                    seed.afterReset(g);
                 }
                 plan = routeOfGdr(root.get("inputs"), root.intOr("ticks", 0));
             } else {
@@ -2905,9 +2956,12 @@ namespace {
                 if (std::ifstream(routePath + ".setup").good()) {
                     std::vector<uint8_t> const setupPlan = readRoute(routePath + ".setup");
                     Game gSetup = g;
-                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si)
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                        seed.beforeTick(gSetup);
                         stepTick(gSetup, setupPlan[si]);
+                    }
                     resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                    seed.afterReset(g);
                 }
             }
         }
@@ -3069,9 +3123,11 @@ namespace {
     // "apsim pathmap": plays a macro and writes the player path and nearby objects as jsonl (for tools/pathmap.py)
     int cmdPathMap(int argc, char** argv) {
         if (argc < 5) {
-            std::fprintf(stderr, "usage: apsim pathmap <level> <macro.txt> <out.jsonl> [--every N] [--noclip]\n");
+            std::fprintf(stderr, "usage: apsim pathmap <level> <macro.txt> <out.jsonl> [--every N] [--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -3086,6 +3142,7 @@ namespace {
             if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::max(1, std::atoi(argv[++i]));
         Game g;
         setupGame(g, w);
+        seed.afterReset(g);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
         std::FILE* f = std::fopen(argv[4], "w");
         if (!f) return 1;
@@ -3133,6 +3190,7 @@ namespace {
         sample();
         for (size_t i = 0; i < plan.size() && !g.died && !g.completed; ++i) {
             uint8_t const b = plan[i];
+            seed.beforeTick(g);
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f,%d]}\n", g.tick - 1, g.p1.x, g.p1.y, b & 1,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize, g.isDualMode ? 1 : 0);
@@ -3152,9 +3210,11 @@ namespace {
         if (argc < 6) {
             std::fprintf(stderr,
                          "usage: apsim snap <level> <macro.txt> <tick|-1> <out.jsonl> [--win W] [--then 0|1 N] "
-                         "[--noclip]\n");
+                         "[--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -3185,9 +3245,11 @@ namespace {
         }
         Game g;
         setupGame(g, w);
+        seed.afterReset(g);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
         std::FILE* f = std::fopen(argv[5], "w");
         auto step = [&](uint8_t b) {
+            seed.beforeTick(g);
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f]}\n", g.tick - 1, g.p1.x, g.p1.y, b ? 1 : 0,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize);
@@ -6081,10 +6143,18 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: apsim test|verify|solve|campaign|replay|render|bench|synth ...\n");
-        return 2;
+    bool const wantsHelp = argc >= 2 && (!std::strcmp(argv[1], "--help") || !std::strcmp(argv[1], "-h") || !std::strcmp(argv[1], "help"));
+    if (argc < 2 || wantsHelp) {
+        std::fprintf(wantsHelp ? stdout : stderr,
+                     "usage: apsim test|verify|solve|campaign|replay|render|pathmap|snap|bench|synth ...\n"
+                     "apsim <command> --help lists the options of a command.\n\n"
+                     "replay, render, pathmap, snap: play a macro that needs a random seed\n"
+                     "  --seed N                whole number from 0 to 4294967295\n"
+                     "  --seed-mode tick|reset  tick (default): set before every tick, like a bot's constant seed; reset: set once after the level resets\n"
+                     "solve --seed N is the seed before the level resets, campaign --seed N the seed of the search itself.\n");
+        return wantsHelp ? 0 : 2;
     }
+    if (argc == 3 && !std::strcmp(argv[2], "--help")) argc = 2;  // every command without arguments prints its usage
     ap::sim::g_rngLogFrom = ap::sim::debugOptions().rngLogFrom;
     ap::sim::g_rngLogTo = ap::sim::debugOptions().rngLogTo;
     if (!std::strcmp(argv[1], "verify")) return cmdVerify(argc, argv);

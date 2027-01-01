@@ -24,6 +24,20 @@
 
 namespace ap::render {
 
+    // the random seed a bot sets while a macro plays: on every tick, or once after the level resets
+    struct MacroSeed {
+        enum Mode { None, EveryTick, OnReset };
+        Mode mode = None;
+        uint32_t value = 0;
+
+        void afterReset(sim::Game& g) const {
+            if (mode != None) g.rng = value;
+        }
+        void beforeTick(sim::Game& g) const {
+            if (mode == EveryTick) g.rng = value;
+        }
+    };
+
     struct RenderOptions {
         std::string imagePath;
         std::string videoPath;
@@ -52,6 +66,7 @@ namespace ap::render {
         bool showHud = true;         // when true, canvas stretches vertically (16:10 for video; top+bottom bands for image) so no UI covers gameplay
         bool showModeBounds = true;
         bool showMovingGhosts = true;
+        MacroSeed seed;              // the caller has done afterReset on the start state
     };
 
     struct Color {
@@ -1450,6 +1465,7 @@ namespace ap::render {
                     endedDead = g.died;
                     break;
                 }
+                opt.seed.beforeTick(g);
                 sim::stepTick(g, b);
             }
         }
@@ -2188,6 +2204,7 @@ namespace ap::render {
                 prevH2 = g.isDualMode ? h2 : false;
 
                 if (g.died || g.completed || t == maxT) break;
+                opt.seed.beforeTick(g);
                 sim::stepTick(g, b);
             }
         }
@@ -2284,6 +2301,7 @@ namespace ap::render {
             uint8_t const b = t < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(t)] : 0;
             noteInputTick(t, b, g.isDualMode, dummyTap1, dummyTap2);
             recordStampIfDue(t, g);
+            opt.seed.beforeTick(g);
             sim::stepTick(g, b);
         }
         recordStampIfDue(startTick, g);
@@ -2482,6 +2500,7 @@ namespace ap::render {
             while (curTick < targetTick && !g.died && !g.completed) {
                 uint8_t const b = curTick < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(curTick)] : 0;
                 noteInputTick(curTick, b, g.isDualMode, tap1, tap2);
+                opt.seed.beforeTick(g);
                 sim::stepTick(g, b);
                 ++curTick;
                 recordStampIfDue(curTick, g);
