@@ -334,7 +334,7 @@ namespace ap::sim {
                 float const rot = o.rotX + (entry ? entry->rotAcc : 0.f) + off->rot;
                 float const rotMod = std::fmod(std::fabs(rot), 90.f);
                 if (o.useOuterOb || (entry && entry->outerOb) || rotated) {
-                    return objectObb(const_cast<Game&>(g).obj(idx)).boundingRect();
+                    return objectObbAtStartOffset(const_cast<Game&>(g).obj(idx)).boundingRect();
                 }
                 float width = sclX * o.width * o.sws;
                 float height = sclY * o.height * o.shs;
@@ -357,7 +357,7 @@ namespace ap::sim {
                 float const rot = o.rotX + entry->rotAcc;
                 float const rotMod = std::fmod(std::fabs(rot), 90.f);
                 if (o.useOuterOb || entry->outerOb || entry->rotated) {
-                    return objectObb(const_cast<Game&>(g).obj(idx)).boundingRect();
+                    return objectObbAtStartOffset(const_cast<Game&>(g).obj(idx)).boundingRect();
                 }
                 float width = entry->sclX * o.width * o.sws;
                 float height = entry->sclY * o.height * o.shs;

@@ -495,8 +495,6 @@ namespace ap::sim {
         return true;
     }
 
-    static OBB objectObbAtStartOffset(GObj o);
-
     // oriented box of an object (rotated, scaled, moved or sideways)
     OBB objectObb(GObj o) {
         OBB box = objectObbAtStartOffset(o);
@@ -507,7 +505,7 @@ namespace ap::sim {
         return box;
     }
 
-    static OBB objectObbAtStartOffset(GObj o) {
+    OBB objectObbAtStartOffset(GObj o) {
         if (o.g && o.g->rotOvN) {
             if (auto* rotOv = o.g->rotOvFind(o.index)) {
                 if (o.o->obbGen) {
