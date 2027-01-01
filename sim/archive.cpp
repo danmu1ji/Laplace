@@ -36,6 +36,7 @@ namespace ap::sim {
         constexpr float kAwayReach = 300.f;
         constexpr float kBackJump = 6000.f;     // a teleport this far back loops
         constexpr int kMaxShift = 20;
+        constexpr float kOffPlan = 12.f;        // a planned player this far from the plan has lost it
 
         double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
@@ -197,6 +198,7 @@ namespace ap::sim {
             State root;
             SegPtr rootSeg;
             std::vector<uint8_t> plan;
+            std::vector<float> planY;    // the height of the lead after each tick of it
             std::vector<uint8_t> owner;  // see TollMap::owners
             std::vector<SegPtr> base;             // path to each state of the last layer passed
             std::vector<std::vector<Step>> hist;  // steps since then
@@ -226,6 +228,7 @@ namespace ap::sim {
             CountTable cellCount;
             std::vector<size_t> order;
             TrigLocalCtx local;
+            State spare;
 
             uint64_t random() { return KeyHash::splitmix(rng++); }
         };
@@ -379,7 +382,7 @@ namespace ap::sim {
             for (auto const& [phase, f] : fronts) {
                 if (phase == 0 || f.over || f.layer < wall - kPhaseLayers) continue;
                 ++count;
-                int const rank = f.tries * 4 + static_cast<int>(w.random() % 8);
+                int const rank = f.tries * 4 + (wall - f.layer) / 2 + static_cast<int>(w.random() % 8);
                 if (rank >= least) continue;
                 least = rank;
                 pick = phase;
@@ -419,8 +422,17 @@ namespace ap::sim {
             Flood& f = w.flood;
             f.plan = f.pathTo(w.random() % f.nCur).second;
             f.stage = Flood::Stage::Follow;
+            f.planY.clear();
+            Game g = f.root.g;
+            g.ghost = static_cast<uint8_t>(3 - f.lead);
+            for (uint8_t b : f.plan) {
+                stepTick(g, b);
+                f.planY.push_back(leader(f, g).y);
+            }
             restart(f);
         }
+
+        static Player const& leader(Flood const& f, Game const& g) { return f.lead == 1 ? g.p1 : g.p2; }
 
         static uint8_t idleBits(Flood const& f) {
             bool const down = f.idle < 2 ? f.idle == 1 : (f.tick / (f.idle - 1)) % 2 == 0;
@@ -439,12 +451,13 @@ namespace ap::sim {
             }
             int const wall = static_cast<int>(layers.size()) - 1;
             int layer = std::max(0, wall - static_cast<int>(w.random() % static_cast<uint64_t>(w.back + 1)));
-            if (++w.tries % 3 == 0)
+            ++w.tries;
+            if (w.tries > 3 && w.tries % 3 == 0)
                 layer = beforeSpeedChange(wall, 1 + (w.tries / 3 - 1) % 3) - static_cast<int>(w.random() % 8);
             else
                 w.back = w.back > wall ? 1 : w.back * 2;
             layer = std::max(0, layer);
-            uint64_t phase = w.tries % 3 == 1 ? pickPhase(w, wall) : 0;
+            uint64_t phase = w.tries > 3 && w.tries % 3 == 1 ? pickPhase(w, wall) : 0;
             auto has = [&](int l) {
                 auto const& all = layers[static_cast<size_t>(l)];
                 return std::any_of(all.begin(), all.end(), [&](Stored const& s) { return s.node.phase == phase; });
@@ -564,6 +577,7 @@ namespace ap::sim {
                     }) - acts);
                 }
             }
+            bool const follows = f.stage == Flood::Stage::Follow && static_cast<size_t>(f.tick - f.from) < f.plan.size();
             auto const lost = [&](Game const& c) {
                 if (leads) return lane.left(f.lead == 1 ? c.p1 : c.p2) || tolls.missedBy(c, f.lead, f.owner);
                 return lane.left(c) || tolls.missed(c);
@@ -572,7 +586,7 @@ namespace ap::sim {
             for (int a = 0; a < n; ++a) {
                 if (f.next.size() <= f.nNext) f.next.emplace_back();
                 State& c = f.next[f.nNext];
-                if (a + 1 == n)
+                if (a + 1 == n && !follows)
                     std::swap(c, p);
                 else
                     c = p;
@@ -581,6 +595,24 @@ namespace ap::sim {
                 float const speed = c.g.p1.playerSpeed;
                 float const speed2 = c.g.p2.playerSpeed;
                 stepTick(c.g, acts[a]);
+                if (follows) {
+                    // A portal the other one takes can turn the lead's gravity as well: then the other button keeps it on its way.
+                    float const aim = f.planY[static_cast<size_t>(f.tick - f.from)];
+                    auto const off = [&](Game const& c) { return c.died ? 1e9f : std::fabs(leader(f, c).y - aim); };
+                    float const planned = off(c.g);
+                    SwiftSeq const* const s = swiftOf(acts[a]);
+                    uint8_t const other = acts[a] ^ static_cast<uint8_t>(f.lead);
+                    if (planned > 0.01f && !(s && !(f.lead == 1 ? s->p1 : s->p2).empty()) &&
+                        (!(other & f.lead & ~held) || p.meters[static_cast<size_t>(f.lead - 1)].allows(tick, 1, false, rules))) {
+                        w.spare = p;
+                        stepTick(w.spare.g, other);
+                        if (off(w.spare.g) < planned) {
+                            std::swap(c, w.spare);
+                            acts[a] = other;
+                        }
+                    }
+                    if (off(c.g) > kOffPlan) continue;
+                }
                 if (c.g.died || c.g.p1.x < x - kBackJump || (!c.g.completed && lost(c.g))) continue;
                 if (std::any_of(closed.begin(), closed.end(), [&](auto const& t) { return takesTeleport(t, x, y, c.g.p1.y); })) continue;
                 if (checkMenus && (look || c.g.completed) && menuViolation(c.g)) continue;
