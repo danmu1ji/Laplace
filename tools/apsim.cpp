@@ -1214,6 +1214,10 @@ namespace {
                 renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
                 return true;
             }
+            if ((!std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc) {
+                renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
+                return true;
+            }
             if (!std::strcmp(a, "--render-fps") && i + 1 < argc) { renderOpt.fps = std::atoi(argv[++i]); return true; }
             if (!std::strcmp(a, "--render-speed") && i + 1 < argc) { renderOpt.speed = std::atof(argv[++i]); return true; }
             if (!std::strcmp(a, "--render-zoom") && i + 1 < argc) { renderOpt.zoom = std::atof(argv[++i]); return true; }
@@ -2615,7 +2619,8 @@ namespace {
             else if ((!std::strcmp(argv[i], "--render-hitbox-trail-freq") || !std::strcmp(argv[i], "--render-trail-freq")) && i + 1 < argc) {
                 renderOpt.hitboxTrail = true;
                 renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
-            }
+            } else if ((!std::strcmp(argv[i], "--render-player-thickness") || !std::strcmp(argv[i], "--render-hitbox-thickness") || !std::strcmp(argv[i], "--render-player-hitbox-thickness")) && i + 1 < argc)
+                renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
             else if (!std::strcmp(argv[i], "--render-fps") && i + 1 < argc)
                 renderOpt.fps = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--render-speed") && i + 1 < argc)
@@ -2748,7 +2753,7 @@ namespace {
                          "usage: apsim render <level.objects.jsonl> [--route macro.txt|macro.gdr.json] [--tps N] "
                          "[--image out.png] [--video out.mp4] [--from pct%%|tick] [--to pct%%|tick] "
                          "[--ppb N | --ppc N] [--split] [--ghost-freq N] [--res 720|1080|1440|2160|4320] "
-                         "[--hitbox-trail [N] | --hitbox-trail-freq N] [--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
+                         "[--hitbox-trail [N] | --hitbox-trail-freq N] [--player-thickness N] [--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
                          "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--inputs|--no-inputs] [--hud|--no-hud] "
                          "[--no-ghosts] [--noclip] [--seed N] [--rec recording.jsonl]\n");
             return 2;
@@ -2818,7 +2823,9 @@ namespace {
             else if ((!std::strcmp(a, "--hitbox-trail-freq") || !std::strcmp(a, "--trail-freq") || !std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
                 opt.hitboxTrail = true;
                 opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
-            }
+            } else if ((!std::strcmp(a, "--player-thickness") || !std::strcmp(a, "--hitbox-thickness") || !std::strcmp(a, "--player-hitbox-thickness") ||
+                        !std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc)
+                opt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
             else if ((!std::strcmp(a, "--fps") || !std::strcmp(a, "--render-fps")) && i + 1 < argc)
                 opt.fps = std::atoi(argv[++i]);
             else if ((!std::strcmp(a, "--speed") || !std::strcmp(a, "--render-speed")) && i + 1 < argc)

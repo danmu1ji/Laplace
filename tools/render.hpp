@@ -40,6 +40,7 @@ namespace ap::render {
         int ghostFreq = 80;          // image: draw player 3-hitbox ghost once per N ticks (min 1, default 80)
         bool hitboxTrail = false;    // video: keep stamped player 3-hitboxes drawn behind the player (default off)
         int hitboxTrailFreq = 1;     // video: stamp hitbox trail once per N ticks when enabled (min 1, default 1)
+        double playerHitboxThickness = 3.0;  // player 3-hitbox stroke thickness in pixels (default 3px)
         int fps = 60;
         double speed = 1.0;          // video playback speed multiplier
         double zoom = 1.0;           // zoom multiplier (1.0 = default)
@@ -222,6 +223,10 @@ namespace ap::render {
                 if (x0 > x1) std::swap(x0, x1);
                 if (y0 > y1) std::swap(y0, y1);
                 int const t = std::max(1, thick);
+                if (x1 - x0 + 1 <= 2 * t || y1 - y0 + 1 <= 2 * t) {
+                    fillRect(x0, y0, x1, y1, c);
+                    return;
+                }
                 fillRect(x0, y0, x1, y0 + t - 1, c);
                 fillRect(x0, y1 - t + 1, x1, y1, c);
                 fillRect(x0, y0 + t, x0 + t - 1, y1 - t, c);
@@ -985,7 +990,7 @@ namespace ap::render {
         //   2) Rotated Hazard OBB (playerObb)  -> Amber/Yellow
         //   3) Solid Inner Box (playerInner)   -> Cyan-Blue
         inline void drawPlayer3Hitboxes(Canvas& cv, View const& v, sim::Player const& p, char const* tag = nullptr,
-                                        float alphaScale = 1.f, float lineMul = 1.f) {
+                                        float alphaScale = 1.f, float lineMul = 1.f, float thicknessPx = 3.f) {
             sim::Rect const outer = sim::playerRect(p);
             sim::OBB const obb = makePlayerObb(p);
             sim::Rect const inner = sim::playerInnerRect(p);
@@ -993,7 +998,8 @@ namespace ap::render {
             auto sc = [&](uint8_t a) -> uint8_t {
                 return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(a * alphaScale)), 1, 255));
             };
-            int const thick = std::max(1, static_cast<int>(std::lround(2.f * lineMul)));
+            float const tF = std::max(0.5f, thicknessPx);
+            int const thick = std::max(1, static_cast<int>(std::lround(tF)));
 
             int const ox0 = static_cast<int>(std::lround(v.sx(outer.x)));
             int const oy0 = static_cast<int>(std::lround(v.sy(outer.y + outer.h)));
@@ -1004,7 +1010,7 @@ namespace ap::render {
 
             std::pair<float, float> poly[4];
             for (int i = 0; i < 4; ++i) poly[i] = {v.sx(obb.corner[i].x), v.sy(obb.corner[i].y)};
-            cv.strokePoly(poly, 4, {255, 198, 48, sc(245)}, 1.7f * lineMul);
+            cv.strokePoly(poly, 4, {255, 198, 48, sc(245)}, tF);
 
             int const ix0 = static_cast<int>(std::lround(v.sx(inner.x)));
             int const iy0 = static_cast<int>(std::lround(v.sy(inner.y + inner.h)));
@@ -1758,9 +1764,10 @@ namespace ap::render {
                         bool const sameSpot = sp.dual && std::hypot(sp.p1.x - sp.p2.x, sp.p1.y - sp.p2.y) < 12.f;
                         char const* t1 = (isEnd || step >= 60) ? (sameSpot ? "P1+P2" : (sp.dual ? "P1" : nullptr)) : nullptr;
                         float const aScale = isEnd ? 1.f : (stampAlpha / 255.f);
-                        drawPlayer3Hitboxes(cv, v, sp.p1, t1, aScale, lineMul);
+                        float const pThick = static_cast<float>(std::max(0.5, opt.playerHitboxThickness));
+                        drawPlayer3Hitboxes(cv, v, sp.p1, t1, aScale, lineMul, pThick);
                         if (sp.dual && !sameSpot)
-                            drawPlayer3Hitboxes(cv, v, sp.p2, (isEnd || step >= 60) ? "P2" : nullptr, aScale, lineMul);
+                            drawPlayer3Hitboxes(cv, v, sp.p2, (isEnd || step >= 60) ? "P2" : nullptr, aScale, lineMul, pThick);
                     } else {
                         drawHitboxStampFast(cv, v, makeStamp(sp.tick, sp.p1), stampAlpha);
                         if (sp.dual) drawHitboxStampFast(cv, v, makeStamp(sp.tick, sp.p2), stampAlpha);
@@ -2408,8 +2415,9 @@ namespace ap::render {
             // Live 3 player hitboxes on top
             if (opt.showHitboxes) {
                 bool const sameSpot = g.isDualMode && std::hypot(g.p1.x - g.p2.x, g.p1.y - g.p2.y) < 12.f;
-                drawPlayer3Hitboxes(cv, v, g.p1, sameSpot ? "P1+P2" : (g.isDualMode ? "P1" : nullptr), 1.f, resScale);
-                if (g.isDualMode && !sameSpot) drawPlayer3Hitboxes(cv, v, g.p2, "P2", 1.f, resScale);
+                float const pThick = static_cast<float>(std::max(0.5, opt.playerHitboxThickness));
+                drawPlayer3Hitboxes(cv, v, g.p1, sameSpot ? "P1+P2" : (g.isDualMode ? "P1" : nullptr), 1.f, resScale, pThick);
+                if (g.isDualMode && !sameSpot) drawPlayer3Hitboxes(cv, v, g.p2, "P2", 1.f, resScale, pThick);
             }
 
             // Dedicated top + bottom HUD bars (never overlapping the 16:9 gameplay viewport!)
