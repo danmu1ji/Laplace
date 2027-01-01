@@ -1317,8 +1317,10 @@ namespace ap::sim {
         g.obbGap = 1e9f;
         g.hazGap = 1e9f;
         g.rotAmb = false;
-        double const dSec = static_cast<double>(dt) / 60.0;
-        g.levelTime += static_cast<double>(static_cast<float>(dSec));
+        // the game adds the step as a double: (1/240) * time warp, never rounded to a float
+        double const dSec = (g.world && !betweenSteps) ? g.world->stepSec() * static_cast<double>(std::min(g.timeWarp, 1.f))
+                                                       : static_cast<double>(dt) / 60.0;
+        g.levelTime += dSec;
         g.time2 += dSec / static_cast<double>(g.timeWarp > 0.f ? g.timeWarp : 1.f);
         g.p1.totalTime = g.levelTime;
         g.p2.totalTime = g.levelTime;
