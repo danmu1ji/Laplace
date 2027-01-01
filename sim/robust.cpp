@@ -173,6 +173,18 @@ namespace ap::sim {
             return true;
         }
 
+        // one part of a longer job, as shares of the whole
+        struct Stage {
+            std::function<void(double)> const* report = nullptr;
+            double from = 0.0;
+            double to = 1.0;
+
+            void at(int tick, int size) const {
+                if (report && *report) (*report)(from + (to - from) * std::clamp(static_cast<double>(tick) / std::max(1, size), 0.0, 1.0));
+            }
+            Stage part(double a, double b) const { return {report, from + (to - from) * a, from + (to - from) * b}; }
+        };
+
         bool isSet(std::atomic<bool> const* flag) { return flag && flag->load(std::memory_order_relaxed); }
 
         // plays the plan from tick `from` to `to`, stops on death, level end or cancel
@@ -719,12 +731,37 @@ namespace ap::sim {
             return !g.died && samePhys(g, *rejoin);
         }
 
+        // like finishes for a change of the plan `old`, which finishes: settled as soon as both play the same again
+        bool finishesLike(Game const& cur, PortalTally const& tally, std::vector<uint8_t> const& plan, std::vector<uint8_t> const& old,
+                          int from, int wanted, int& portals, std::atomic<bool> const* cancel, Game const* rejoin) {
+            int const size = static_cast<int>(plan.size());
+            int const last = static_cast<int>(std::mismatch(plan.rbegin(), plan.rend(), old.rbegin()).first.base() - plan.begin());
+            double const tps = cur.world && cur.world->tps > 0.0 ? cur.world->tps : 240.0;
+            int const end = std::min(size, last + static_cast<int>(tps * 3.0));
+            Game x = cur;
+            Game y = cur;
+            for (int t = from; t < end && !isSet(cancel); ++t) {
+                stepTick(x, plan[static_cast<size_t>(t)]);
+                stepTick(y, old[static_cast<size_t>(t)]);
+                if (x.died) return false;
+                if (y.died || x.completed || y.completed) break;
+                if (t + 1 < last || x.p1.y != y.p1.y || x.p2.y != y.p2.y || x.p1.rotation != y.p1.rotation || x.p2.rotation != y.p2.rotation) continue;
+                trigFillHashes(x);
+                trigFillHashes(y);
+                if (!samePhys(x, y)) continue;
+                portals = wanted;
+                return true;
+            }
+            return finishes(cur, tally, plan, from, portals, cancel, rejoin);
+        }
+
         // true if both games become exactly the same within `ticks` ticks of the plan from `from` on: the drawn angle of a
         // wave, for one, takes some ticks to forget another way in
         bool meets(Game x, Game y, std::vector<uint8_t> const& plan, int from, int ticks) {
             double const tps = x.world && x.world->tps > 0.0 ? x.world->tps : 240.0;
             int const size = static_cast<int>(plan.size());
-            int const end = std::min(size, from + std::max(ticks, static_cast<int>(tps * 3.0)));
+            int end = std::min(size, from + ticks);
+            int const longest = std::min(size, from + std::max(ticks, static_cast<int>(tps * 3.0)));
             for (int t = from;; ++t) {
                 if (x.died || y.died || x.completed != y.completed) return false;
                 if (x.p1.y != y.p1.y || x.p2.y != y.p2.y) return false;
@@ -735,7 +772,11 @@ namespace ap::sim {
                     trigFillHashes(y);
                     if (samePhys(x, y)) return true;
                 }
-                if (t >= end) return false;
+                if (t >= end) {
+                    // the angle of a wave takes longer
+                    if (end >= longest || !x.p1.isDart) return false;
+                    end = longest;
+                }
                 stepTick(x, plan[static_cast<size_t>(t)]);
                 stepTick(y, plan[static_cast<size_t>(t)]);
             }
@@ -746,7 +787,7 @@ namespace ap::sim {
         // stays only if the state after them is exactly the old one, so the rest of the plan plays as before. A wave ends
         // up at the same height for every share, up to rounding, and one of the shares usually lands on it exactly.
         int absorbBlips(Game const& start, std::vector<uint8_t>& plan, int first, int shortTicks, int maxWindow,
-                        std::atomic<bool> const* cancel, std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) {
+                        std::atomic<bool> const* cancel, std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline, Stage const& stage, bool wavesOnly = false) {
             int const size = static_cast<int>(plan.size());
             int removed = 0;
             auto late = [&] { return isSet(cancel) || std::chrono::steady_clock::now() > deadline; };
@@ -772,8 +813,13 @@ namespace ap::sim {
                         ++k;
                         continue;
                     }
+                    stage.part(bit * 0.5, bit * 0.5 + 0.5).at(from, size);
                     for (; curTick < from && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
                     if (cur.died || cur.completed) break;
+                    if (wavesOnly && !(bit == 1 && cur.isDualMode ? cur.p2 : cur.p1).isDart) {
+                        ++k;
+                        continue;
+                    }
                     Game ref = cur;
                     for (int t = from; t < end && !ref.died && !ref.completed; ++t) stepTick(ref, plan[static_cast<size_t>(t)]);
                     if (ref.died || ref.completed) break;
@@ -948,7 +994,7 @@ namespace ap::sim {
         // smooths the wave stretches of `plan` around their short runs, from index `first` on
         int smoothWaves(Game const& start, std::vector<uint8_t>& plan, int first, double tps, int shortTicks,
                         std::atomic<bool> const* cancel,
-                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) {
+                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline, Stage const& stage) {
             int const size = static_cast<int>(plan.size());
             int const half = std::max(8, static_cast<int>(tps * 0.3));
             int const stride = std::max(1, static_cast<int>(std::lround(tps / 240.0)));
@@ -973,6 +1019,7 @@ namespace ap::sim {
                     }
                     if (a >= size || b >= size) break;
                     done = b;
+                    stage.at(a, size);
                     int from = std::max({curTick, first, 1, a - half / 2});
                     for (; curTick < from && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
                     if (cur.died || cur.completed) break;
@@ -1023,7 +1070,7 @@ namespace ap::sim {
         // slide. A line stays where it is unless the state after it is exactly the old one. Returns the lines moved.
         int centerLines(Game const& start, std::vector<uint8_t>& plan, int first, double tps, int minGap,
                         std::atomic<bool> const* cancel,
-                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline) {
+                        std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> deadline, Stage const& stage) {
             int const size = static_cast<int>(plan.size());
             int const stride = std::max(1, static_cast<int>(std::lround(tps / 240.0)));
             int const reach = std::max(8, static_cast<int>(std::lround(tps * 0.25)));
@@ -1042,6 +1089,7 @@ namespace ap::sim {
                     Game cur = start;
                     int curTick = 0;
                     for (size_t k = 0; k + 1 < edges.size() && !late(); ++k) {
+                        stage.part(sweep / 3.0, (sweep + 1) / 3.0).at(edges[k], size);
                         int const a = edges[k];
                         int const b = edges[k + 1];
                         int const before = k ? edges[k - 1] : first;
@@ -1122,18 +1170,23 @@ namespace ap::sim {
     }
 
     std::vector<uint8_t> tidyPlan(Game const& start, std::vector<uint8_t> const& inputs, double tps, int* removed,
-                                  std::atomic<bool> const* cancel, double budgetSeconds, Game const* rejoin) {
+                                  std::atomic<bool> const* cancel, double budgetSeconds, Game const* rejoin,
+                                  std::function<void(double)> const& progress) {
         if (removed) *removed = 0;
+        Stage const stage{&progress, 0.0, 1.0};
         std::vector<uint8_t> plan = inputs;
         int const size = static_cast<int>(plan.size());
         int const shortTicks = std::max(1, static_cast<int>(std::lround(0.15 * (tps > 0.0 ? tps : 240.0))));
         auto const deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(budgetSeconds);
         int wanted = 0;
         if (!finishes(start, {}, plan, 0, wanted, cancel, rejoin)) return inputs;
-        int absorbed = absorbBlips(start, plan, 0, shortTicks, shortTicks * 8, cancel, deadline);
+        int absorbed = absorbBlips(start, plan, 0, shortTicks, shortTicks * 8, cancel,
+                                   deadline - std::chrono::duration<double>(budgetSeconds * 0.4), stage.part(0.0, 0.25));
         // a turn that is not short may be needless too, where there is room
-        absorbed += absorbBlips(start, plan, 0, shortTicks * 5 / 2, shortTicks * 16, cancel, deadline);
-        int const smoothed = smoothWaves(start, plan, 0, tps, shortTicks, cancel, deadline);
+        absorbed += absorbBlips(start, plan, 0, shortTicks * 5 / 2, shortTicks * 16, cancel,
+                                std::min(deadline, deadline - std::chrono::duration<double>(budgetSeconds * 0.3)),
+                                stage.part(0.25, 0.35), true);
+        int const smoothed = smoothWaves(start, plan, 0, tps, shortTicks, cancel, deadline, stage.part(0.35, 0.7));
         if (removed) *removed += absorbed + smoothed;
 
         // a swift stays only where the plan needs it
@@ -1174,6 +1227,7 @@ namespace ap::sim {
             int curTick = 0;
             for (int a = nextEdge(1); a < size && !isSet(cancel);) {
                 if (std::chrono::steady_clock::now() > deadline) break;
+                stage.part(0.7 + bit * 0.15, 0.85 + bit * 0.15).at(a, size);
                 int const b = nextEdge(a + 1);
                 int const len = b - a;
                 if (b >= size || len > shortTicks) {
@@ -1204,7 +1258,7 @@ namespace ap::sim {
                     int portals = 0;
                     // the button held after the chunk must not change under what follows
                     if (rejoin && variant.back() != inputs.back()) continue;
-                    if (finishes(cur, tally, variant, curTick, portals, cancel, rejoin) && portals >= wanted) {
+                    if (finishesLike(cur, tally, variant, plan, curTick, wanted, portals, cancel, rejoin) && portals >= wanted) {
                         plan = std::move(variant);
                         if (removed) ++*removed;
                         kept = true;
@@ -1221,11 +1275,92 @@ namespace ap::sim {
         return plan;
     }
 
+    int lengthenTaps(Game const& start, std::vector<uint8_t>& plan, double tps, int minPressGap, std::atomic<bool> const* cancel) {
+        int const size = static_cast<int>(plan.size());
+        double const rate = tps > 0.0 ? tps : 240.0;
+        int const want = std::max(2, static_cast<int>(std::lround(rate * 0.07)));
+        int const settle = std::max(8, static_cast<int>(std::lround(rate * 0.5)));
+        int changed = 0;
+        for (int bit = 0; bit < 2; ++bit) {
+            uint8_t const mask = static_cast<uint8_t>(1u << bit);
+            auto held = [&](int t) { return (plan[static_cast<size_t>(t)] & mask) != 0; };
+            // a button let go for a moment only to press it again: let go earlier
+            {
+                Game cur = start;
+                int curTick = 0;
+                int press = 0;
+                for (int t = 1; t < size && !isSet(cancel); ++t) {
+                    if (held(t) && !held(t - 1)) press = t;
+                    if (held(t) || !held(t - 1)) continue;
+                    int next = t;
+                    while (next < size && !held(next)) ++next;
+                    int const first = std::max({curTick, next - want, press + std::min(want, (next - press) / 2)});
+                    if (next >= size || next - t >= want || first >= t) continue;
+                    for (; curTick < first && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                    if (cur.died || cur.completed) break;
+                    if (std::any_of(plan.begin() + first, plan.begin() + next + 1, [](uint8_t v) { return swiftOf(v) != 0; })) continue;
+                    Game same = cur;
+                    run(same, plan, first, next + 1, cancel);
+                    int const step = std::max(1, (t - first) / 6);
+                    for (int release = first; release < t; release += step) {
+                        Game earlier = cur;
+                        for (int k = first; k <= next; ++k) {
+                            uint8_t const v = plan[static_cast<size_t>(k)];
+                            stepTick(earlier, static_cast<uint8_t>(k >= release && k < t ? (v & ~mask) : v));
+                        }
+                        if (earlier.died || same.died || !meets(earlier, same, plan, next + 1, settle)) continue;
+                        for (int k = release; k < t; ++k) plan[static_cast<size_t>(k)] &= static_cast<uint8_t>(~mask);
+                        ++changed;
+                        break;
+                    }
+                    t = next - 1;
+                }
+            }
+            Game cur = start;
+            int curTick = 0;
+            for (int t = 0; t < size && !isSet(cancel);) {
+                if (!held(t)) {
+                    ++t;
+                    continue;
+                }
+                int release = t;
+                while (release < size && held(release)) ++release;
+                int next = release;
+                while (next < size && !held(next)) ++next;
+                int const press = t;
+                t = release;
+                // the button has to be up for a while before the next press
+                int const most = std::min(press + want, next < size ? next - std::max({1, minPressGap, want / 2}) : size - 1);
+                if (release - press >= want || most <= release) continue;
+                for (; curTick < release && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
+                if (cur.died || cur.completed) break;
+                if (std::any_of(plan.begin() + press, plan.begin() + most, [](uint8_t v) { return swiftOf(v) != 0; })) continue;
+                // as long as it can be: the longest hold that changes nothing afterwards
+                Game longer = cur;
+                Game same = cur;
+                int best = release;
+                for (int end = release; end < most; ++end) {
+                    uint8_t const v = plan[static_cast<size_t>(end)];
+                    stepTick(longer, static_cast<uint8_t>(v | mask));
+                    stepTick(same, v);
+                    if (longer.died || same.died || longer.completed || same.completed || longer.p1.y != same.p1.y || longer.p2.y != same.p2.y) break;
+                    if (((end + 1 - release) % std::max(1, want / 8) == 0 || end + 1 == most) && meets(longer, same, plan, end + 1, settle))
+                        best = end + 1;
+                }
+                if (best == release) continue;
+                for (int k = release; k < best; ++k) plan[static_cast<size_t>(k)] |= mask;
+                ++changed;
+                t = best;
+            }
+        }
+        return changed;
+    }
+
     int centerWaves(Game const& start, std::vector<uint8_t>& inputs, double tps, int minPressGap, double budgetSeconds,
-                    std::atomic<bool> const* cancel) {
+                    std::atomic<bool> const* cancel, std::function<void(double)> const& progress) {
         std::vector<uint8_t> plan = inputs;
         int const moved = centerLines(start, plan, 0, tps > 0.0 ? tps : 240.0, std::max(1, minPressGap), cancel,
-                                      std::chrono::steady_clock::now() + std::chrono::duration<double>(budgetSeconds));
+                                      std::chrono::steady_clock::now() + std::chrono::duration<double>(budgetSeconds), Stage{&progress, 0.0, 1.0});
         if (moved == 0 || isSet(cancel)) return 0;
         // the whole plan once more: it has to end as it did
         Game before = start;
@@ -1264,6 +1399,8 @@ namespace ap::sim {
             if (centered.size() == out.size() && centered.back() == tail.back() && !g.died && samePhys(g, end))
                 out = std::move(centered);
         }
+        lengthenTaps(from, out, tps, std::max(1, minPressGap), cancel);
+        if (out.back() != tail.back()) return;
         if (!isSet(cancel)) std::copy(out.begin(), out.end(), inputs.begin() + first);
     }
 

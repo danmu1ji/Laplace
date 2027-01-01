@@ -966,7 +966,7 @@ namespace ap::sim {
         report(0);
         if (opt.preferFewInputs && !(start.world && start.world->platformer)) {
             int removed = 0;
-            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel, 8.0);
+            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel, 12.0, nullptr, [&](double share) { report(static_cast<int>(share * 50.0)); });
             if (removed > 0) changed();
             if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
         }
@@ -982,9 +982,8 @@ namespace ap::sim {
             rOpt.threadInit = opt.threadInit;
             rOpt.waves = false;
             rOpt.budgetSeconds = 10.0;
-            rOpt.progress = [&](double share) { report(50 + static_cast<int>(share * 50.0)); };
-            report(30);
-            if (centerWaves(start, result.inputs, tps, rOpt.minPressGap, 10.0, cancel) > 0) changed();
+            rOpt.progress = [&](double share) { report(75 + static_cast<int>(share * 24.0)); };
+            if (centerWaves(start, result.inputs, tps, rOpt.minPressGap, 10.0, cancel, [&](double share) { report(50 + static_cast<int>(share * 25.0)); }) > 0) changed();
             RobustReport rep;
             std::vector<uint8_t> centered = robustifyPlan(start, result.inputs, rOpt, &rep, cancel);
             result.robustSegments = rep.segments;
@@ -1001,6 +1000,18 @@ namespace ap::sim {
                 (!withinSwiftRules(result.inputs, rules, held, true) || withinSwiftRules(centered, rules, held, true))) {
                 result.inputs = std::move(centered);
                 changed();
+            }
+        }
+        if (opt.preferFewInputs && !(start.world && start.world->platformer) && !(cancel && cancel->load())) {
+            // last, as nothing after it may shorten a tap again
+            std::vector<uint8_t> longer = result.inputs;
+            if (lengthenTaps(start, longer, tps, pressGapAt(opt, tps), cancel) > 0) {
+                Game g = start;
+                for (size_t t = 0; t < longer.size() && !g.died && !g.completed; ++t) stepTick(g, longer[t]);
+                if (g.completed && !g.died) {
+                    result.inputs = std::move(longer);
+                    changed();
+                }
             }
         }
     }
