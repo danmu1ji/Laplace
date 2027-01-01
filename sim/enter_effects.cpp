@@ -29,10 +29,14 @@ namespace ap::sim {
             float left, width, bottom, height;
 
             // the game only updates objects whose picture touches the screen (GJBaseGameLayer::preUpdateVisibility)
-            bool shows(Obj const& o, Point pos) const {
+            bool shows(Game const& g, GObj object, Point pos) const {
                 if (height <= 0.f) return true;
-                float halfW = (o.texW > 0.f ? o.texW : std::max(30.f, o.width)) * std::fabs(o.scaleX) * 0.5f;
-                float halfH = (o.texH > 0.f ? o.texH : std::max(30.f, o.height)) * std::fabs(o.scaleY) * 0.5f;
+                Obj const& o = *object.o;
+                float scaleX = o.scaleX;
+                float scaleY = o.scaleY;
+                if (object.trig()) trigScaleAbs(g, object.index, scaleX, scaleY);
+                float halfW = (o.texW > 0.f ? o.texW : std::max(30.f, o.width)) * std::fabs(scaleX) * 0.5f;
+                float halfH = (o.texH > 0.f ? o.texH : std::max(30.f, o.height)) * std::fabs(scaleY) * 0.5f;
                 if (o.rotationAligned)
                     std::swap(halfW, halfH);
                 else if (std::fmod(std::fabs(o.rotX), 180.f) != 0.f)
@@ -55,15 +59,15 @@ namespace ap::sim {
             return std::clamp(inside / kEdgeZone, 0.f, 1.f);
         }
 
-        Point customScale(Game const& g, Obj const& o, Screen const& screen, float x, bool right) {
+        Drawn customEffect(Game const& g, Obj const& o, Screen const& screen, float x, bool right) {
             World const& w = *g.world;
             auto randomOf = [&](int k) {
                 return o.areaRi >= 0 && static_cast<size_t>(o.areaRi + k) < w.areaRand.size() ? w.areaRand[static_cast<size_t>(o.areaRi + k)] : 0.f;
             };
-            Point scale{1.f, 1.f};
+            Drawn drawn;
             for (int entry : g.enterCustom) {
                 Obj const& trigger = w.objs[static_cast<size_t>(entry >> 1)];
-                if (((entry & 1) != 0) != right || trigger.id != ObjId::EnterScaleTrigger || channelOf(w, trigger) != o.enterChannel) continue;
+                if (((entry & 1) != 0) != right || (trigger.id != ObjId::EnterScaleTrigger && trigger.id != ObjId::EnterRotateTrigger) || channelOf(w, trigger) != o.enterChannel) continue;
                 auto const* ext = w.extOf(trigger);
                 if (!ext) continue;
                 auto num = [&](int key) { return static_cast<float>(ext->num(key)); };
@@ -72,15 +76,20 @@ namespace ap::sim {
                 float const distance = (x - (edge + whole(220)) + whole(221) * randomOf(1)) * (right ? -1.f : 1.f);
                 float const value = areaValueFromDist(distance, static_cast<int>(whole(223) * randomOf(0) + whole(222)), num(282));
                 if (!(value < 1.f)) continue;
+                float const rate = static_cast<float>(static_cast<int>(num(243) * 100.f)) / 100.f;
+                float const left = 1.f - areaEase(value, static_cast<int>(ext->num(242)), rate);
+                if (trigger.id == ObjId::EnterRotateTrigger) {
+                    if (drawn.turn == 0.f) drawn.turn = 1.f;  // the game's sum starts at one degree, not at 0
+                    drawn.turn += (randomOf(18) * num(271) + num(270)) * left;
+                    continue;
+                }
                 float const toX = randomOf(12) * num(234) + num(233);
                 float const toY = randomOf(13) * num(236) + num(235);
                 if (toX == 0.f && toY == 0.f) continue;
-                float const rate = static_cast<float>(static_cast<int>(num(243) * 100.f)) / 100.f;
-                float const left = 1.f - areaEase(value, static_cast<int>(ext->num(242)), rate);
-                scale.x *= (toX - 1.f) * left + 1.f;
-                scale.y *= (toY - 1.f) * left + 1.f;
+                drawn.scaleX *= (toX - 1.f) * left + 1.f;
+                drawn.scaleY *= (toY - 1.f) * left + 1.f;
             }
-            return scale;
+            return drawn;
         }
 
         void stopCustom(Game& g, int channel, bool right, int effect) {
@@ -97,7 +106,7 @@ namespace ap::sim {
         }
     }
 
-    Point drawnScale(Game const& g, GObj object) {
+    Drawn drawnNow(Game const& g, GObj object) {
         Obj const& o = *object.o;
         bool const portal = o.type == TeleportPortal && object.trig();
         if (portal && trigAreaOff(g, object.index)) return {kRingScale, kRingScale};
@@ -108,16 +117,16 @@ namespace ap::sim {
             Point const pos = object.getPosition();
             float const x = pos.x;
             bool const right = x > screen.left + screen.width * 0.5f;
-            bool const shown = screen.shows(o, pos);
+            bool const shown = screen.shows(g, object, pos);
             int const* kind = g.enterEffect.find(enterKey(o.enterChannel, right));
-            if (shown && kind && *kind == kCustom) return customScale(g, o, screen, x, right);
+            if (shown && kind && *kind == kCustom) return customEffect(g, o, screen, x, right);
             float const share = edgeShare(screen, x, right);
             if (shown && share < 1.f) {
                 float const scale = !kind || *kind == kPlain ? 1.f : *kind == kScaleIn ? share : (1.f - share) * 0.75f + 1.f;
                 return {scale, scale};
             }
         }
-        return larger ? Point{kRingScale, kRingScale} : Point{1.f, 1.f};
+        return larger ? Drawn{kRingScale, kRingScale} : Drawn{};
     }
 
     void fireEnterEffect(Game& g, int idx) {
@@ -130,11 +139,15 @@ namespace ap::sim {
             if (sides != 0 && sides != (right ? 1 : 2)) continue;
             int const key = enterKey(channel, right);
             if (o.id == ObjId::EnterStopTrigger) {
-                stopCustom(g, channel, right, effect);
-                if (std::none_of(g.enterCustom.begin(), g.enterCustom.end(), [&](int entry) {
+                // stops custom effects only, a built-in one goes on
+                auto const running = [&] {
+                    return std::any_of(g.enterCustom.begin(), g.enterCustom.end(), [&](int entry) {
                         return ((entry & 1) != 0) == right && channelOf(w, w.objs[static_cast<size_t>(entry >> 1)]) == channel;
-                    }))
-                    g.enterEffect[key] = kPlain;
+                    });
+                };
+                if (!running()) continue;
+                stopCustom(g, channel, right, effect);
+                if (!running()) g.enterEffect[key] = kPlain;
             } else if (o.id >= 3017) {
                 g.enterEffect[key] = kCustom;
                 if (effect > 0) {
@@ -174,7 +187,7 @@ namespace ap::sim {
             Point const pos = object.getRealPosition();
             float const x = pos.x;
             bool const right = x > screen.left + screen.width * 0.5f;
-            if (!screen.shows(o, pos)) {
+            if (!screen.shows(g, object, pos)) {
                 entry.second = DrawnLarger::Unseen;
                 return false;
             }

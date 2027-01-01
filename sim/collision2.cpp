@@ -709,10 +709,10 @@ namespace ap::sim {
         float scaleX = o.scaleX;
         float scaleY = o.scaleY;
         if (object.trig()) trigScaleAbs(g, idx, scaleX, scaleY);
-        Point const drawn = drawnScale(g, object);
-        scaleX *= drawn.x;
-        scaleY *= drawn.y;
-        float const rot = object.nodeRotX();
+        Drawn const drawn = drawnNow(g, object);
+        scaleX *= drawn.scaleX;
+        scaleY *= drawn.scaleY;
+        float const rot = object.nodeRotX() + drawn.turn;
         bool const flipX = object.flipXEff() != o.flipX;
         bool const flipY = object.flipYEff() != o.flipY;
         if ((scaleX == o.scaleX && scaleY == o.scaleY && rot == o.rotX && !flipX && !flipY) || o.scaleX == 0.f || o.scaleY == 0.f)

@@ -41,6 +41,7 @@ namespace ap::sim::ObjId {
     inline constexpr int TeleportTrigger = 3022;
     inline constexpr int EnterScaleIn = 27;
     inline constexpr int EnterScaleOut = 28;
+    inline constexpr int EnterRotateTrigger = 3018;
     inline constexpr int EnterScaleTrigger = 3019;
     inline constexpr int EnterStopTrigger = 3023;
     inline constexpr int KeyframeObject = 3032;

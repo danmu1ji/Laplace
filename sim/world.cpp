@@ -648,7 +648,7 @@ namespace ap::sim {
         for (int i : trigObjs) {
             Obj const& o = objs[static_cast<size_t>(i)];
             int const channel = channelOf(o);
-            if ((o.id == ObjId::EnterScaleIn || o.id == ObjId::EnterScaleOut || o.id == ObjId::EnterScaleTrigger) && channel >= 0 && channel <= 100)
+            if ((o.id == ObjId::EnterScaleIn || o.id == ObjId::EnterScaleOut || o.id == ObjId::EnterRotateTrigger || o.id == ObjId::EnterScaleTrigger) && channel >= 0 && channel <= 100)
                 any = scaled[static_cast<size_t>(channel)] = true;
         }
         if (!any) return;

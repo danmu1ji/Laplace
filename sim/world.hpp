@@ -760,7 +760,7 @@ namespace ap::sim {
         bool areaParExported = false;
         bool moveOptExported = false;
         bool enterExported = false;  // the export has the enter effect triggers and which objects use them
-        bool enterScales = false;    // some enter effect changes the drawn size of an object in offsetVaries
+        bool enterScales = false;    // some enter effect changes the drawn size or rotation of an object in offsetVaries
         bool sortGroups = false;
         bool fixRadiusCollision = false;
         bool fixNegativeScale = false;

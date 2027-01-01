@@ -672,8 +672,13 @@ namespace ap::sim {
     }
 
     Rect rotatedObjectRect(GObj const& o, Game::RotOv const& ov);
-    // how much larger or smaller than its scale the game drew the object when the last tick ended, or a trigger since
-    Point drawnScale(Game const& g, GObj object);
+    // how the game drew an object when the last tick ended, or a trigger since: factors on its scale, degrees on its rotation
+    struct Drawn {
+        float scaleX = 1.f;
+        float scaleY = 1.f;
+        float turn = 0.f;
+    };
+    Drawn drawnNow(Game const& g, GObj object);
 
     // current hitbox
     inline Rect GObj::getObjectRect() const {
