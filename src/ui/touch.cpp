@@ -8,7 +8,6 @@
 
 namespace ap::ui {
     void showTouchMenu() {}
-    void addFloatingButton(PlayLayer*) {}
 }
 
 #else
@@ -32,6 +31,7 @@ namespace ap::ui {
 #include <Geode/modify/AppDelegate.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
+#include <Geode/ui/Scrollbar.hpp>
 #include <Geode/ui/TextInput.hpp>
 
 #include <algorithm>
@@ -138,6 +138,31 @@ namespace ap::ui {
                                  "OK", nullptr, 380.f)->show();
         }
 
+        // CCMenu clipped to its ScrollLayer so off-screen rows never steal touches outside the list
+        class ClippedMenu : public CCMenu {
+            ScrollLayer* m_clip = nullptr;
+
+        public:
+            static ClippedMenu* create(ScrollLayer* clip) {
+                auto* menu = new ClippedMenu();
+                if (menu->init()) {
+                    menu->m_clip = clip;
+                    menu->autorelease();
+                    return menu;
+                }
+                delete menu;
+                return nullptr;
+            }
+
+            bool ccTouchBegan(CCTouch* touch, CCEvent* event) override {
+                if (m_clip) {
+                    auto const local = m_clip->convertToNodeSpace(touch->getLocation());
+                    if (!CCRect{CCPointZero, m_clip->getContentSize()}.containsPoint(local)) return false;
+                }
+                return CCMenu::ccTouchBegan(touch, event);
+            }
+        };
+
         // window whose content scrolls: rows of kRowHeight, added from top to bottom
         class ListWindow : public Window {
         protected:
@@ -151,21 +176,29 @@ namespace ap::ui {
                 float const width = std::min(430.f, win.width - 70.f);
                 float const height = win.height - 24.f;
                 if (!initWindow(width, height, title)) return false;
-                m_width = width - 30.f;
                 float const visible = height - 48.f - footer;
                 float const content = std::max(visible, kRowHeight * static_cast<float>(rows));
+                bool const scrollable = content > visible + 1.f;
+                float const barSpace = scrollable ? 14.f : 0.f;
+                m_width = width - 30.f - barSpace;
+                float const listX = -barSpace / 2.f;
+                float const listY = 12.f + footer + visible / 2.f;
                 auto* back = panel(m_width + 6.f, visible + 6.f);
-                m_mainLayer->addChildAtPosition(back, Anchor::Bottom, ccp(0.f, 12.f + footer + visible / 2.f));
+                m_mainLayer->addChildAtPosition(back, Anchor::Bottom, ccp(listX, listY));
                 m_list = ScrollLayer::create({m_width, visible});
-                m_list->setPosition({(width - m_width) / 2.f, 12.f + footer});
+                m_list->setStealingTouches(true);
                 m_list->m_contentLayer->setContentHeight(content);
-                m_rows = CCMenu::create();
+                m_rows = ClippedMenu::create(m_list);
                 m_rows->ignoreAnchorPointForPosition(false);
                 m_rows->setAnchorPoint({0.f, 0.f});
                 m_rows->setPosition({0.f, 0.f});
                 m_rows->setContentSize({m_width, content});
                 m_list->m_contentLayer->addChild(m_rows);
-                m_mainLayer->addChild(m_list);
+                m_mainLayer->addChildAtPosition(m_list, Anchor::Bottom, ccp(listX, listY));
+                if (scrollable) {
+                    auto* bar = Scrollbar::create(m_list);
+                    m_mainLayer->addChildAtPosition(bar, Anchor::Bottom, ccp(listX + m_width / 2.f + 10.f, listY));
+                }
                 m_list->scrollToTop();
                 return true;
             }
@@ -264,10 +297,12 @@ namespace ap::ui {
                 for (auto const& number : m_numbers) number.value->setString(fmt::format("{:g}", read(number)).c_str());
                 for (size_t i = 0; i < m_toggles.size(); ++i) m_toggles[i]->toggle(Mod::get()->getSettingValue<bool>(kToggles[i].key));
                 m_corner->setString(kStatusCorners[Settings::get().statusCorner]);
+                m_corner->setScale(std::min(.4f, 90.f / std::max(1.f, m_corner->getContentSize().width)));
                 showTpsNote();
             }
 
             void showTpsNote() {
+                if (!m_tpsNote) return;
                 std::string note;
                 if (std::string const& problem = platform::stepCountProblem(); !problem.empty()) note = "Not available: " + problem;
                 else if (tps_bypass::conflictDetected()) note = "Off: " + tps_bypass::conflictReason();
@@ -291,7 +326,9 @@ namespace ap::ui {
                     {"search-time-limit", "Offline time limit (s, 0: none)", 0, 3600, 30},
                     {"tps-value", "TPS", 10, 10000, 60, true},
                 };
-                if (!initList("Settings", static_cast<int>(std::size(kToggles) + m_numbers.size()) + 5)) return false;
+                bool const hasTpsNote = !platform::stepCountProblem().empty() || tps_bypass::conflictDetected();
+                int const totalRows = static_cast<int>(std::size(kToggles) + m_numbers.size()) + (hasTpsNote ? 3 : 2);
+                if (!initList("Settings", totalRows)) return false;
                 for (auto const& toggle : kToggles) {
                     float const y = nextRow();
                     auto* name = rowName(toggle.name, y, m_width - 110.f);
@@ -303,15 +340,17 @@ namespace ap::ui {
                         showTpsNote();
                     }));
                 }
-                float const noteY = nextRow();
-                m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
-                m_tpsNote->setColor({255, 180, 110});
-                m_tpsNote->setPosition({m_width / 2.f, noteY});
-                m_rows->addChild(m_tpsNote);
+                if (hasTpsNote) {
+                    float const noteY = nextRow();
+                    m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
+                    m_tpsNote->setColor({255, 180, 110});
+                    m_tpsNote->setPosition({m_width / 2.f, noteY});
+                    m_rows->addChild(m_tpsNote);
+                }
                 for (size_t i = 0; i < m_numbers.size(); ++i) {
                     auto& number = m_numbers[i];
                     float const y = nextRow();
-                    auto* name = rowName(number.name, y, m_width - 205.f);
+                    auto* name = rowName(number.name, y, m_width - (number.info ? 222.f : 185.f));
                     if (number.info) rowInfo(name, number.info);
                     rowButton("-", 44.f, m_width - 142.f, y, "GJ_button_04.png", [this, i] { step(i, -m_numbers[i].step); });
                     number.value = label("", .45f);
@@ -320,9 +359,9 @@ namespace ap::ui {
                     rowButton("+", 44.f, m_width - 26.f, y, "GJ_button_04.png", [this, i] { step(i, m_numbers[i].step); });
                 }
                 float const cornerY = nextRow();
-                rowName("Bot info position", cornerY, m_width - 190.f);
-                m_corner = label("", .42f);
-                m_corner->setPosition({m_width - 135.f, cornerY});
+                rowName("Bot info position", cornerY, m_width - 200.f);
+                m_corner = label("", .4f);
+                m_corner->setPosition({m_width - 132.f, cornerY});
                 m_rows->addChild(m_corner);
                 rowButton("Move", 70.f, m_width - 40.f, cornerY, "GJ_button_04.png", [this] {
                     Mod::get()->setSettingValue<std::string>("status-position", kStatusCorners[(Settings::get().statusCorner + 1) % 4]);
@@ -330,18 +369,11 @@ namespace ap::ui {
                     Overlay::applySettings();
                     showValues();
                 });
-                float const buttonY = nextRow();
-                rowName("Floating button", buttonY, m_width - 130.f);
-                rowButton("Reset place", 110.f, m_width - 60.f, buttonY, "GJ_button_04.png", [] {
-                    Mod::get()->setSavedValue<bool>("button-placed", false);
-                    Notification::create("Laplace: the button is back in its place in the next level", NotificationIcon::Success)->show();
-                });
                 float const resetY = nextRow();
                 rowButton("Reset to defaults", 180.f, m_width / 2.f, resetY, "GJ_button_06.png", [this] {
                     resetSettingsToDefaults();
                     showValues();
                 });
-                nextRow();
                 showValues();
                 return true;
             }
@@ -545,111 +577,10 @@ namespace ap::ui {
             }
         };
 
-        // Small round button in the level. It takes its touches before the game sees them, so they never make the
-        // player jump. Dragging moves it, and it stays there.
-        class FloatingButton : public CCNode, public CCTouchDelegate {
-            static constexpr float kSize = 40.f;
-            static constexpr float kDragStart = 10.f;
-            CCPoint m_touchStart;
-            CCPoint m_placeStart;
-            bool m_dragging = false;
-
-            bool init() override {
-                if (!CCNode::init()) return false;
-                setContentSize({kSize, kSize});
-                setAnchorPoint({.5f, .5f});
-                setID("menu-button"_spr);
-                auto* letter = CCLabelBMFont::create("L", "goldFont.fnt");
-                auto* circle = CircleButtonSprite::create(letter, CircleBaseColor::Green, CircleBaseSize::Medium);
-                circle->setScale((kSize - 4.f) / std::max(1.f, circle->getContentSize().width));
-                circle->setPosition({kSize / 2.f, kSize / 2.f});
-                circle->setOpacity(120);
-                letter->setOpacity(160);
-                addChild(circle);
-                return true;
-            }
-
-            // keeps the whole button on the part of the screen without camera holes and round corners
-            static CCPoint inside(CCPoint place) {
-                auto const safe = geode::utils::getSafeAreaRect();
-                float const half = kSize / 2.f + 2.f;
-                return {std::clamp(place.x, safe.getMinX() + half, std::max(safe.getMinX() + half, safe.getMaxX() - half)),
-                        std::clamp(place.y, safe.getMinY() + half, std::max(safe.getMinY() + half, safe.getMaxY() - half))};
-            }
-
-            void onEnter() override {
-                CCNode::onEnter();
-                CCDirector::sharedDirector()->getTouchDispatcher()->addTargetedDelegate(this, -100000, true);
-            }
-
-            void onExit() override {
-                CCDirector::sharedDirector()->getTouchDispatcher()->removeDelegate(this);
-                CCNode::onExit();
-            }
-
-            bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
-                auto* pl = PlayLayer::get();
-                // windows and the pause menu lie above the button
-                if (!isVisible() || !pl || pl->m_isPaused || menuOpen()) return false;
-                auto const at = touch->getLocation();
-                if (!CCRect(getPositionX() - kSize / 2.f, getPositionY() - kSize / 2.f, kSize, kSize).containsPoint(at)) return false;
-                m_touchStart = at;
-                m_placeStart = getPosition();
-                m_dragging = false;
-                return true;
-            }
-
-            void ccTouchMoved(CCTouch* touch, CCEvent*) override {
-                auto const moved = touch->getLocation() - m_touchStart;
-                if (!m_dragging && std::hypot(moved.x, moved.y) < kDragStart) return;
-                m_dragging = true;
-                setPosition(inside(m_placeStart + moved));
-            }
-
-            void ccTouchEnded(CCTouch*, CCEvent*) override {
-                if (!m_dragging) {
-                    toggleMenu();
-                    return;
-                }
-                auto const win = CCDirector::sharedDirector()->getWinSize();
-                Mod::get()->setSavedValue<double>("button-x", getPositionX() / win.width);
-                Mod::get()->setSavedValue<double>("button-y", getPositionY() / win.height);
-                Mod::get()->setSavedValue<bool>("button-placed", true);
-            }
-
-            void ccTouchCancelled(CCTouch*, CCEvent*) override { m_dragging = false; }
-
-        public:
-            static FloatingButton* create() {
-                auto* button = new FloatingButton();
-                if (button->init()) {
-                    button->autorelease();
-                    button->place();
-                    return button;
-                }
-                delete button;
-                return nullptr;
-            }
-
-            // where the player put it, otherwise the upper left, away from where thumbs rest
-            void place() {
-                auto const win = CCDirector::sharedDirector()->getWinSize();
-                CCPoint at{0.f, win.height - 60.f};
-                if (Mod::get()->getSavedValue<bool>("button-placed", false))
-                    at = CCPoint{static_cast<float>(Mod::get()->getSavedValue<double>("button-x", 0.0)) * win.width,
-                          static_cast<float>(Mod::get()->getSavedValue<double>("button-y", 0.8)) * win.height};
-                setPosition(inside(at));
-            }
-        };
     }
 
     void showTouchMenu() {
         open<TouchMenu>();
-    }
-
-    void addFloatingButton(PlayLayer* pl) {
-        if (pl->getChildByID("menu-button"_spr)) return;
-        if (auto* button = FloatingButton::create()) pl->addChild(button, 1001);
     }
 
 }
@@ -678,13 +609,20 @@ class $modify(APTouchAppDelegate, AppDelegate) {
 };
 
 class $modify(APTouchPauseLayer, PauseLayer) {
-    // entry in the pause menu: with the other round buttons on the left, or at the left edge
+    // entry in the pause menu: Laplace logo squircle in the left button column, or bottom-left if NodeIDs isn't loaded
     void customSetup() {
         PauseLayer::customSetup();
-        auto* sprite = CircleButtonSprite::create(CCLabelBMFont::create("L", "goldFont.fnt"), CircleBaseColor::Green, CircleBaseSize::Medium);
-        auto* button = CCMenuItemExt::createSpriteExtra(sprite, [](CCMenuItemSpriteExtra*) { ap::ui::toggleMenu(); });
+        CCNode* icon = nullptr;
+        if (auto* logo = CCSprite::create("laplace_button.png"_spr)) {
+            if (logo->getContentSize().width > 0.f) {
+                logo->setScale(28.f / logo->getContentSize().width);
+                icon = logo;
+            }
+        }
+        if (!icon) icon = CircleButtonSprite::create(CCLabelBMFont::create("L", "goldFont.fnt"), CircleBaseColor::Green, CircleBaseSize::Small);
+        auto* button = CCMenuItemExt::createSpriteExtra(icon, [](CCMenuItemSpriteExtra*) { ap::ui::toggleMenu(); });
         button->setID("open-menu"_spr);
-        if (auto* menu = this->getChildByID("left-button-menu")) {
+        if (auto* menu = this->getChildByIDRecursive("left-button-menu")) {
             menu->addChild(button);
             menu->updateLayout();
             return;
@@ -692,7 +630,7 @@ class $modify(APTouchPauseLayer, PauseLayer) {
         auto const safe = geode::utils::getSafeAreaRect();
         auto* menu = CCMenu::create();
         menu->setID("menu"_spr);
-        menu->setPosition({safe.getMinX() + 32.f, safe.getMidY()});
+        menu->setPosition({safe.getMinX() + 36.f, safe.getMinY() + 36.f});
         menu->addChild(button);
         this->addChild(menu, 10);
     }

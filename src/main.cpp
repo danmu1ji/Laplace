@@ -17,7 +17,6 @@
 #include "editor.hpp"
 #include "input_recorder.hpp"
 #include "ui/menu.hpp"
-#include "ui/touch.hpp"
 
 #include <Geode/Geode.hpp>
 #include <bit>
@@ -298,7 +297,6 @@ void setupHasCompleted(){
     Engine::get().captureFresh(this);
     collectTransformCandidates(this);
     ap::Overlay::attach(this);
-    ap::ui::addFloatingButton(this);
     ap::Recorder::get().onLevelLoaded(this);
     SimPlanner::get().onLevelLoaded(this);
     ap::Editor::get().onLevelLoaded(this);
