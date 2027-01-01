@@ -82,6 +82,20 @@ namespace ap::sim {
                     std::fprintf(stderr, "[loop] tick %d (x~%.0f) : dead end on the teleports that send the player back ; " "they are allowed again\n", tick, lastLiveX);
             }
         }
+        if (secretPortalsOn && !secretPortals.empty()) {
+            size_t nKills = 0;
+            size_t nSecret = 0;
+            for (auto const& v : killersOf) {
+                nKills += v.size();
+                for (int u : v)
+                    if (u == kSecretPortalKiller) ++nSecret;
+            }
+            if (nSecret > 0 && nSecret * 5 >= nKills && ++secretPortalDeadEnds >= 6) {
+                secretPortalsOn = false;
+                if (debugOptions().check)
+                    std::fprintf(stderr, "[secret] tick %d (x~%.0f) : no other way found ; the teleport past the level is allowed\n", tick, lastLiveX);
+            }
+        }
         if (revisitOn && tick - lastRevisitKillTick <= fourSeconds) {
             bool covered = false;
             for (auto const& z : revisitOk)

@@ -197,6 +197,10 @@ namespace ap::sim {
     bool menuWanted(World const& w);
     std::vector<std::pair<int, int>> persistAfterOf(Game const& g);
 
+    // `progress` gets the tick and the number of states; once the path is found it gets the percent of the click clean-up
+    // and this instead of the number of states
+    inline constexpr int kPolishing = -1;
+
     SearchResult searchPath(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {});
     DeathGimmickInfo detectDeathGimmick(World const& w);
     std::vector<DeathSetupCandidate> findDeathSetupStates(

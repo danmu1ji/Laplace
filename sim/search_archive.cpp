@@ -108,7 +108,7 @@ namespace ap::sim {
             r.stats.seconds = elapsed() + (failed ? failed->stats.seconds : 0.0);
             beam.reset();
             archive.reset();
-            polishResult(start, opt, threads, r, cancel);
+            polishResult(start, opt, threads, r, cancel, progress);
             return r;
         };
         auto dropBeam = [&] {
@@ -138,7 +138,7 @@ namespace ap::sim {
                 bool const paused = beam->run.paused;
                 if (runs == 0 && !paused && (r.success || cancelled())) {
                     beam.reset();
-                    polishResult(start, opt, threads, r, cancel);
+                    polishResult(start, opt, threads, r, cancel, progress);
                     return r;
                 }
                 std::vector<uint8_t> found = beam->withPrefix(r.inputs);

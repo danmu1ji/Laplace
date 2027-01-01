@@ -17,11 +17,14 @@ namespace ap::sim {
         int minPressGap = 8;
         bool apply = true;
         bool recoverySafe = false;
+        bool waves = true;  // false leaves the clicks of a wave to centerWaves
         int recoveryHorizon = 84;
         int recoveryBeam = 20;
         double tps = 0.0;
         int threads = 1;
+        double budgetSeconds = 0.0;  // clicks left after this much time stay where they are, 0: no limit
         std::function<void()> threadInit;
+        std::function<void(double)> progress;  // share of the plan done, 0 to 1
     };
 
     struct RobustReport {
@@ -45,6 +48,11 @@ namespace ap::sim {
     std::vector<uint8_t> tidyPlan(Game const& start, std::vector<uint8_t> const& inputs, double tps, int* removed = nullptr,
                                   std::atomic<bool> const* cancel = nullptr, double budgetSeconds = 15.0,
                                   Game const* rejoin = nullptr);
+
+    // Slides the straight lines of a wave to the middle of the room they have, one at a time; everything after a line plays
+    // exactly as before. Returns how often a line was moved.
+    int centerWaves(Game const& start, std::vector<uint8_t>& inputs, double tps, int minPressGap, double budgetSeconds,
+                    std::atomic<bool> const* cancel = nullptr);
 
     // Live play: tidies and centers `inputs` (played from `start`) from index `first` on, keeping every change only if
     // the state after the last input stays exactly the same, so whatever was searched from there still holds. The search

@@ -617,6 +617,35 @@ namespace ap::sim {
                         o.uid, o.x, o.y, d.x, d.y);
             if (backPortals.size() >= 32) break;
         }
+        findSecretPortals();
+    }
+
+    // a teleport from a lane full of portals and orbs to one with next to none: the way past the level
+    auto SearchRun::findSecretPortals() -> void {
+        if (!opt.antiSecretWay) return;
+        constexpr float kAhead = 9000.f;
+        constexpr float kHalfLane = 450.f;
+        World const& w = *start.world;
+        auto count = [&](float x, float y, float half, bool teleports) {
+            int n = 0;
+            for (Obj const& o : w.objs) {
+                if (o.x <= x + 150.f || o.x > x + kAhead || std::fabs(o.y - y) > half) continue;
+                if (teleports ? o.type == TeleportPortal : (o.isPortal() || o.isSpeedPortal() || o.isRing() || o.isPad())) ++n;
+            }
+            return n;
+        };
+        for (Obj const& o : w.objs) {
+            if (o.type != TeleportPortal || o.disabled || o.movable) continue;
+            float const toY = o.y + w.trigOf(o).tpYOffset;
+            if (std::fabs(toY - o.y) < 2.f * kHalfLane) continue;
+            int const here = count(o.x, o.y, kHalfLane, false);
+            if (here < 8 || count(o.x, toY, 200.f, false) * 8 > here || count(o.x, toY, kHalfLane, true) > 0) continue;
+            secretPortals.push_back(BackPortal{o.rect.midX(), o.y, o.rect.midX(), toY});
+            if (debugOptions().check)
+                std::fprintf(stderr, "[secret] teleport uid %d (x %.0f y %.0f) leads past the level (y %.0f) ; a lineage taking it is dropped\n",
+                             o.uid, o.x, o.y, toY);
+            if (secretPortals.size() >= 32) break;
+        }
     }
 
     // finds the item compare triggers that would have avoided the impasse, and returns them sorted by x
@@ -924,16 +953,20 @@ namespace ap::sim {
 
     // removes the inputs a finished plan can do without and centers its clicks
     void search_impl::polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
-                                   std::atomic<bool> const* cancel) {
+                                   std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
         if (opt.playedTicks || !result.success || result.inputs.empty()) return;
         double const tps = searchTps(start, opt);
         auto changed = [&] {
             result.endTick = result.startTick + static_cast<int>(result.inputs.size());
             result.presses = countPresses(result.inputs, heldButtons(start));
         };
+        auto report = [&](int percent) {
+            if (progress) progress(percent, kPolishing);
+        };
+        report(0);
         if (opt.preferFewInputs && !(start.world && start.world->platformer)) {
             int removed = 0;
-            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel);
+            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel, 8.0);
             if (removed > 0) changed();
             if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
         }
@@ -947,6 +980,11 @@ namespace ap::sim {
             rOpt.tps = tps;
             rOpt.threads = threads;
             rOpt.threadInit = opt.threadInit;
+            rOpt.waves = false;
+            rOpt.budgetSeconds = 10.0;
+            rOpt.progress = [&](double share) { report(50 + static_cast<int>(share * 50.0)); };
+            report(30);
+            if (centerWaves(start, result.inputs, tps, rOpt.minPressGap, 10.0, cancel) > 0) changed();
             RobustReport rep;
             std::vector<uint8_t> centered = robustifyPlan(start, result.inputs, rOpt, &rep, cancel);
             result.robustSegments = rep.segments;
@@ -1039,7 +1077,7 @@ namespace ap::sim {
             result = run.run();
             threads = run.nThreads;
         }
-        polishResult(start, opt, threads, result, cancel);
+        polishResult(start, opt, threads, result, cancel, progress);
         return result;
     }
 
@@ -1698,8 +1736,20 @@ namespace ap::sim {
             return lastResort();
         }
         long totalTicks = direct.stats.ticksSimulated;
+        SearchResult bestP2;
+        size_t bestCand = 0;
+        CarryOverState bestCarry;
         size_t bestP2Ticks = 0;
         int tried = 0;
+        auto withSetup = [&](SearchResult r, std::vector<uint8_t> const& setup, CarryOverState const& carry) {
+            r.hasSetup = true;
+            r.attempts = 2;
+            r.setupInputs = setup;
+            r.carryOver = carry;
+            r.stats.ticksSimulated = totalTicks;
+            r.stats.seconds = elapsedSec();
+            return r;
+        };
         for (size_t ci = 0; ci < candidates.size(); ++ci) {
             if (cancel && cancel->load()) break;
             auto const& cand = candidates[ci];
@@ -1723,21 +1773,31 @@ namespace ap::sim {
             if (opt.timeLimit > 0.0) p2Opt.timeLimit = std::max(1.0, remNow / static_cast<double>(left));
             SearchResult p2 = searchPath(start, p2Opt, cancel, progress);
             totalTicks += p2.stats.ticksSimulated;
-            if (p2.inputs.size() > bestP2Ticks) bestP2Ticks = p2.inputs.size();
-            if (p2.success) {
-                p2.hasSetup = true;
-                p2.attempts = 2;
-                p2.setupInputs = cand.inputs;
-                p2.carryOver = verified;
-                p2.stats.ticksSimulated = totalTicks;
-                p2.stats.seconds = elapsedSec();
-                return p2;
+            if (p2.success) return withSetup(std::move(p2), cand.inputs, verified);
+            if (p2.inputs.size() > bestP2Ticks) {
+                bestP2Ticks = p2.inputs.size();
+                bestP2 = std::move(p2);
+                bestCand = ci;
+                bestCarry = verified;
             }
         }
         direct.stats.ticksSimulated = totalTicks;
         direct.why += " (death-gimmick: tried " + std::to_string(tried) + " setup state(s), best Phase 2 tick " +
                       std::to_string(bestP2Ticks) + ")";
-        return lastResort();
+        if (bestP2Ticks <= direct.inputs.size()) return lastResort();
+        // the setup death opened more of the level than the first attempt can reach: the archive search goes on from there
+        Game second = start;
+        resetGameWithCarryOver(second, bestCarry);
+        SearchOptions rest = opt;
+        rest.twoPhaseDeath = false;
+        if (opt.timeLimit > 0.0) rest.timeLimit = opt.timeLimit - elapsedSec();
+        if (!(cancel && cancel->load()) && !(opt.timeLimit > 0.0 && rest.timeLimit < 1.0) && archiveAllowed(second, rest, cancel)) {
+            SearchResult more = searchWithArchive(second, rest, cancel, progress, &bestP2);
+            totalTicks += more.stats.ticksSimulated;
+            if (more.success || more.inputs.size() >= bestP2Ticks) bestP2 = std::move(more);
+        }
+        if (!bestP2.success) bestP2.why += " (after the setup death)";
+        return withSetup(std::move(bestP2), candidates[bestCand].inputs, bestCarry);
     }
 
 }

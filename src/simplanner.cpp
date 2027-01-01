@@ -662,6 +662,10 @@ namespace ap {
                             g.rngSeed, g.rng, Engine::s_simResetDraws);
         }
         auto progress = [this, tps](int tick, int layer) {
+            if (layer == sim::kPolishing) {
+                setStatus(fmt::format("Laplace: path found, cleaning up its clicks... {}%", tick));
+                return;
+            }
             setStatus(fmt::format("Laplace: searching... tick {} ({:.1f} s of level), {} states", tick, tick / tps, layer));
         };
         if (sim::menuWanted(*m_world)) {

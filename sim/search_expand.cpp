@@ -672,6 +672,13 @@ namespace ap::sim {
                     c.game->killerUid = kSeedLoopKiller;
                     return;
                 }
+        if (!c.game->died && secretPortalsOn && !secretPortals.empty() && std::fabs(c.game->p1.y - pn.prevY) > 300.f)
+            for (auto const& sp : secretPortals)
+                if (std::fabs(pn.prevX - sp.sx) < 60.f && std::fabs(pn.prevY - sp.sy) < 90.f && std::fabs(c.game->p1.y - sp.dy) < 90.f) {
+                    c.game->died = true;
+                    c.game->killerUid = kSecretPortalKiller;
+                    return;
+                }
         if (!c.game->died && !c.game->isPlatformer && c.game->p1.x < pn.prevX - 300.f) {
             uint64_t const sigP = loopSig(*c.game, false);
             uint64_t const sig = loopSig(*c.game, true);
@@ -938,6 +945,7 @@ namespace ap::sim {
                     }
                 }
             }
+            float missedMode = 0.f;
             if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone &&
                 !c.game->isPlatformer && !c.game->p1.isSideways && !(c.game->world->twoPlayer && c.game->isDualMode) &&
                 !c.cSpan.tpRecent(false, c.game->tick)) {
@@ -950,7 +958,7 @@ namespace ap::sim {
                         c.child->cost += static_cast<int>(std::lround(static_cast<double>(envPen) * tickW));
                     }
                 }
-                int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt);
+                int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt, &missedMode);
                 if (bypassPen > 0) c.child->cost += bypassPen;
             }
             if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone) {
@@ -990,6 +998,12 @@ namespace ap::sim {
             if (speedMisses > 0) {
                 c.child->debtX1 = c.child->debtX0;
                 c.child->debtX0 = g_lastMissX;
+            } else if (missedMode != 0.f && opt.portalDebt) {
+                // when every state missed it, the search tries again from before it
+                ++c.child->debt;
+                c.child->debtX1 = c.child->debtX0;
+                c.child->debtX0 = missedMode;
+                c.child->laneJust = true;
             }
             c.child->pdebt += g_portalMisses;
             if (!cues.attract.empty()) c.child->cost += attractCost(*c.game, cues);

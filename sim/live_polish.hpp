@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include "robust.hpp"
 #include "search.hpp"
 
@@ -27,6 +28,7 @@ namespace ap::sim {
             std::vector<uint8_t> shown;  // cleaned route up to there
             size_t from;                 // where the next block starts
             Game at;                     // state of the cleaned route there
+            size_t changed = SIZE_MAX;   // first input this block changed
         };
 
         Game const& m_start;
@@ -42,6 +44,7 @@ namespace ap::sim {
         void take(std::vector<uint8_t> const& route);
         std::vector<uint8_t> shown() const;
         bool cleanBlock(bool last);
+        bool dropDeadly();
     };
 
 }

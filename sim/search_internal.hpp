@@ -977,7 +977,7 @@ namespace ap::sim::search_impl {
 
     int lateSpeedCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt);
 
-    int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt);
+    int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt, float* missedMode = nullptr);
 
     char modeCharOf(Player const& p);
 
@@ -2128,7 +2128,7 @@ namespace ap::sim::search_impl {
     int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
     inline uint8_t heldButtons(Game const& g) { return static_cast<uint8_t>((g.p1Btn ? 1 : 0) | (g.p2Btn ? 2 : 0)); }
     void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
-                      std::atomic<bool> const* cancel);
+                      std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress = {});
 
     // the beam search with the archive search as its way out of dead ends (search_archive.cpp); `failed` is a beam search
     // of the same start that found no path, when there was one
@@ -2356,6 +2356,7 @@ namespace ap::sim::search_impl {
             float dy;
         };
         std::vector<BackPortal> backPortals;
+        std::vector<BackPortal> secretPortals;  // teleports out of the built level into an empty lane
         struct DecisionZone {
             float x0;
             float x1;
@@ -2372,9 +2373,13 @@ namespace ap::sim::search_impl {
         void updateDecisionZones();
         size_t decisionCut(Game g, std::vector<uint8_t> const& prefix) const;
         bool backPortalsOn = true;
+        bool secretPortalsOn = true;
+        int secretPortalDeadEnds = 0;
         int backPortalDeadEnds = 0;
         static constexpr int kSeedLoopKiller = -18;
+        static constexpr int kSecretPortalKiller = -23;
         void findBackPortals();
+        void findSecretPortals();
         std::vector<std::vector<LoopZone>> loopZonesOf;
         std::vector<LoopZone> loopZones;
         struct TrapCorr {

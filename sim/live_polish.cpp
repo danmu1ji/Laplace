@@ -48,34 +48,61 @@ namespace ap::sim {
         double const seconds = std::clamp(lead * 0.1, 0.0, 1.5);
         int const first = playedBefore + ticks(kAhead + 2.0 * seconds) - static_cast<int>(from);
         std::vector<uint8_t> block(route.begin() + static_cast<long>(from), route.end());
+        size_t changed = SIZE_MAX;
         if (first < static_cast<int>(block.size()) && seconds > 0.0) {
             std::vector<uint8_t> const before = block;
             polishChunk(at, block, std::max(0, first), m_opt.preferFewInputs, m_opt.centerClicks || m_opt.humanClicks, m_gap,
                         m_tps, seconds, m_cancel);
             long const change = std::mismatch(block.begin(), block.end(), before.begin()).first - block.begin();
-            if (change < static_cast<long>(block.size()) && played() + 2 >= static_cast<int>(from) + change) block = before;
+            if (change < static_cast<long>(block.size())) {
+                if (played() + 2 >= static_cast<int>(from) + change)
+                    block = before;
+                else
+                    changed = from + static_cast<size_t>(change);
+            }
         }
         std::copy(block.begin(), block.end(), route.begin() + static_cast<long>(from));
 
         size_t const next = std::max(from, end - std::min(end, static_cast<size_t>(ticks(kOverlap))));
         Game g = at;
         for (size_t t = from; t < next && !g.died && !g.completed; ++t) stepTick(g, route[t]);
-        m_done.push_back({end, std::move(route), next, std::move(g)});
+        m_done.push_back({end, std::move(route), next, std::move(g), changed});
         return true;
+    }
+
+    // a cleaned block that kills the newer part of the route goes back to what the search found, unless it is played already
+    bool LivePolish::dropDeadly() {
+        bool dropped = false;
+        while (!m_done.empty()) {
+            Game g = m_done.back().at;
+            std::vector<uint8_t> const route = shown();
+            for (size_t t = m_done.back().from; t < route.size() && !g.died && !g.completed; ++t) stepTick(g, route[t]);
+            if (!g.died || m_done.back().changed <= static_cast<size_t>(std::max(0, played() + ticks(kAhead)))) break;
+            m_done.pop_back();
+            dropped = true;
+        }
+        return dropped;
     }
 
     void LivePolish::publish(std::vector<uint8_t> const& route) {
         take(route);
+        dropDeadly();
         m_opt.onPrefix(shown());
         bool cleaned = false;
         // one block for each piece keeps up with the search; what is left waits for the end
         for (int k = 0; k < 2 && !(m_cancel && m_cancel->load()) && cleanBlock(false); ++k) cleaned = true;
-        if (cleaned) m_opt.onPrefix(shown());
+        if (!cleaned) return;
+        dropDeadly();
+        m_opt.onPrefix(shown());
     }
 
     std::vector<uint8_t> LivePolish::finish(std::vector<uint8_t> const& route) {
         take(route);
-        while (!(m_cancel && m_cancel->load()) && cleanBlock(true)) m_opt.onPrefix(shown());
+        dropDeadly();
+        while (!(m_cancel && m_cancel->load()) && cleanBlock(true)) {
+            if (dropDeadly()) break;
+            m_opt.onPrefix(shown());
+        }
         return shown();
     }
 
