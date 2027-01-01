@@ -14,6 +14,7 @@
 #include "../sim/robust.hpp"
 #include "../sim/swift.hpp"
 #include "../sim/campaign.hpp"
+#include "render.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -1187,6 +1188,29 @@ namespace {
 
         SearchOptions opt;
         opt.maxBeamWidth = 0;
+        ap::render::RenderOptions renderOpt;
+        auto parseRenderOpt = [&](int& i) -> bool {
+            char const* a = argv[i];
+            if (!std::strcmp(a, "--render-image") && i + 1 < argc) { renderOpt.imagePath = argv[++i]; return true; }
+            if (!std::strcmp(a, "--render-video") && i + 1 < argc) { renderOpt.videoPath = argv[++i]; return true; }
+            if (!std::strcmp(a, "--render-from") && i + 1 < argc) { ap::render::parseBound(argv[++i], renderOpt.fromPct, renderOpt.fromTick); return true; }
+            if (!std::strcmp(a, "--render-to") && i + 1 < argc) { ap::render::parseBound(argv[++i], renderOpt.toPct, renderOpt.toTick); return true; }
+            if (!std::strcmp(a, "--render-width") && i + 1 < argc) { renderOpt.width = std::atoi(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-height") && i + 1 < argc) { renderOpt.height = std::atoi(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-fps") && i + 1 < argc) { renderOpt.fps = std::atoi(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-speed") && i + 1 < argc) { renderOpt.speed = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-zoom") && i + 1 < argc) { renderOpt.zoom = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-hitboxes")) { renderOpt.showHitboxes = true; return true; }
+            if (!std::strcmp(a, "--render-no-hitboxes")) { renderOpt.showHitboxes = false; return true; }
+            if (!std::strcmp(a, "--render-objects")) { renderOpt.showObjects = true; return true; }
+            if (!std::strcmp(a, "--render-no-objects")) { renderOpt.showObjects = false; return true; }
+            if (!std::strcmp(a, "--render-trail")) { renderOpt.showTrail = true; return true; }
+            if (!std::strcmp(a, "--render-no-trail")) { renderOpt.showTrail = false; return true; }
+            if (!std::strcmp(a, "--render-hud")) { renderOpt.showHud = true; return true; }
+            if (!std::strcmp(a, "--render-no-hud")) { renderOpt.showHud = false; return true; }
+            if (!std::strcmp(a, "--render-no-ghosts")) { renderOpt.showMovingGhosts = false; return true; }
+            return false;
+        };
         char const* outPath = nullptr;
         char const* recPath = nullptr;
         char const* ctxRec = nullptr;
@@ -1303,6 +1327,7 @@ namespace {
                 opt.fragileObbCost = 0;
             } else if (!std::strcmp(argv[i], "--live")) {
                 liveRate = (i + 1 < argc && argv[i + 1][0] != '-') ? std::atof(argv[++i]) : 1.0;
+            } else if (parseRenderOpt(i)) {
             } else if (!std::strcmp(argv[i], "--touch") && i + 1 < argc) {
                 std::string list = argv[++i];
                 size_t pos = 0;
@@ -2004,6 +2029,12 @@ namespace {
                 }
             }
         }
+        if (!renderOpt.imagePath.empty() || !renderOpt.videoPath.empty()) {
+            Game renderStart = prefix.empty() ? g : g0;
+            if (r.hasSetup) resetGameWithCarryOver(renderStart, r.carryOver);
+            if (!renderOpt.imagePath.empty()) ap::render::renderImage(renderStart, r.inputs, renderOpt);
+            if (!renderOpt.videoPath.empty()) ap::render::renderVideo(renderStart, r.inputs, renderOpt);
+        }
         return r.success ? 0 : 1;
     }
 
@@ -2511,6 +2542,7 @@ namespace {
         Timeline tl;
         int legacyCadence = 0;
         double tpsArg = -1.0;
+        ap::render::RenderOptions renderOpt;
         for (int i = 4; i < argc; ++i) {
             if (!std::strcmp(argv[i], "--rec") && i + 1 < argc) {
                 if (!loadRecording(argv[++i], rec, &err)) {
@@ -2531,12 +2563,41 @@ namespace {
                 thenN = std::atoi(argv[++i]);
             } else if (!std::strcmp(argv[i], "--trace") && i + 1 < argc)
                 traceTick = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-image") && i + 1 < argc)
+                renderOpt.imagePath = argv[++i];
+            else if (!std::strcmp(argv[i], "--render-video") && i + 1 < argc)
+                renderOpt.videoPath = argv[++i];
+            else if (!std::strcmp(argv[i], "--render-from") && i + 1 < argc)
+                ap::render::parseBound(argv[++i], renderOpt.fromPct, renderOpt.fromTick);
+            else if (!std::strcmp(argv[i], "--render-to") && i + 1 < argc)
+                ap::render::parseBound(argv[++i], renderOpt.toPct, renderOpt.toTick);
+            else if (!std::strcmp(argv[i], "--render-width") && i + 1 < argc)
+                renderOpt.width = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-height") && i + 1 < argc)
+                renderOpt.height = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-fps") && i + 1 < argc)
+                renderOpt.fps = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-speed") && i + 1 < argc)
+                renderOpt.speed = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-zoom") && i + 1 < argc)
+                renderOpt.zoom = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-no-hitboxes"))
+                renderOpt.showHitboxes = false;
+            else if (!std::strcmp(argv[i], "--render-no-objects"))
+                renderOpt.showObjects = false;
+            else if (!std::strcmp(argv[i], "--render-no-trail"))
+                renderOpt.showTrail = false;
+            else if (!std::strcmp(argv[i], "--render-no-hud"))
+                renderOpt.showHud = false;
+            else if (!std::strcmp(argv[i], "--render-no-ghosts"))
+                renderOpt.showMovingGhosts = false;
         }
         applyModFrames(w, legacyCadence);
         if (tpsArg > 0.0) w.setTps(tpsArg);
         Game g;
         setupGame(g, w);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
+        Game renderStart = g;
         if (hasSetup) {
             Game gSetup;
             setupGame(gSetup, w);
@@ -2553,6 +2614,7 @@ namespace {
             }
             std::printf(" (attempt %d)\n", co.attempts);
             resetGameWithCarryOver(g, co);
+            renderStart = g;
         }
         auto show = [&](int t, uint8_t b) {
             std::printf(
@@ -2631,7 +2693,140 @@ namespace {
             }
             std::printf("after : tick %d dead=%d (uid %d) complete=%d x=%.2f y=%.2f\n", g.tick, g.died, g.killerUid, g.completed, g.p1.x, g.p1.y);
         }
+        if (!renderOpt.imagePath.empty()) ap::render::renderImage(renderStart, plan, renderOpt);
+        if (!renderOpt.videoPath.empty()) ap::render::renderVideo(renderStart, plan, renderOpt);
         return 0;
+    }
+
+    // "apsim render": renders exact hitboxes as a panoramic whole-level PNG image and/or a side-scrolling video
+    int cmdRender(int argc, char** argv) {
+        if (argc < 3) {
+            std::fprintf(stderr,
+                         "usage: apsim render <level.objects.jsonl> [--route macro.txt|macro.gdr.json] [--tps N] "
+                         "[--image out.png] [--video out.mp4] [--from pct%%|tick] [--to pct%%|tick] "
+                         "[--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
+                         "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--hud|--no-hud] "
+                         "[--no-ghosts] [--noclip] [--seed N] [--rec recording.jsonl]\n");
+            return 2;
+        }
+        World w;
+        std::string err;
+        if (!loadLevel(argv[2], w, &err)) {
+            std::fprintf(stderr, "level : %s\n", err.c_str());
+            return 1;
+        }
+        applyEnvContext(w);
+        std::string routePath;
+        double tpsArg = -1.0;
+        int legacyCadence = 0;
+        bool hasSeed = false;
+        uint32_t seedArg = 0;
+        Recording rec;
+        Timeline tl;
+        ap::render::RenderOptions opt;
+        for (int i = 3; i < argc; ++i) {
+            char const* a = argv[i];
+            if ((!std::strcmp(a, "--route") || !std::strcmp(a, "--macro")) && i + 1 < argc)
+                routePath = argv[++i];
+            else if ((!std::strcmp(a, "--image") || !std::strcmp(a, "--render-image")) && i + 1 < argc)
+                opt.imagePath = argv[++i];
+            else if ((!std::strcmp(a, "--video") || !std::strcmp(a, "--render-video")) && i + 1 < argc)
+                opt.videoPath = argv[++i];
+            else if (!std::strcmp(a, "--tps") && i + 1 < argc)
+                tpsArg = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--cadence") && i + 1 < argc)
+                legacyCadence = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(a, "--seed") && i + 1 < argc) {
+                seedArg = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
+                hasSeed = true;
+            } else if (!std::strcmp(a, "--rec") && i + 1 < argc) {
+                if (!loadRecording(argv[++i], rec, &err)) {
+                    std::fprintf(stderr, "recording : %s\n", err.c_str());
+                    return 1;
+                }
+                timelineFromRecording(rec, w, tl, 1);
+            } else if ((!std::strcmp(a, "--from") || !std::strcmp(a, "--render-from")) && i + 1 < argc)
+                ap::render::parseBound(argv[++i], opt.fromPct, opt.fromTick);
+            else if ((!std::strcmp(a, "--to") || !std::strcmp(a, "--render-to")) && i + 1 < argc)
+                ap::render::parseBound(argv[++i], opt.toPct, opt.toTick);
+            else if ((!std::strcmp(a, "--width") || !std::strcmp(a, "--render-width")) && i + 1 < argc)
+                opt.width = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--height") || !std::strcmp(a, "--render-height")) && i + 1 < argc)
+                opt.height = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--fps") || !std::strcmp(a, "--render-fps")) && i + 1 < argc)
+                opt.fps = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--speed") || !std::strcmp(a, "--render-speed")) && i + 1 < argc)
+                opt.speed = std::atof(argv[++i]);
+            else if ((!std::strcmp(a, "--zoom") || !std::strcmp(a, "--render-zoom")) && i + 1 < argc)
+                opt.zoom = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--hitboxes") || !std::strcmp(a, "--render-hitboxes"))
+                opt.showHitboxes = true;
+            else if (!std::strcmp(a, "--no-hitboxes") || !std::strcmp(a, "--render-no-hitboxes"))
+                opt.showHitboxes = false;
+            else if (!std::strcmp(a, "--objects") || !std::strcmp(a, "--render-objects"))
+                opt.showObjects = true;
+            else if (!std::strcmp(a, "--no-objects") || !std::strcmp(a, "--render-no-objects"))
+                opt.showObjects = false;
+            else if (!std::strcmp(a, "--trail") || !std::strcmp(a, "--render-trail"))
+                opt.showTrail = true;
+            else if (!std::strcmp(a, "--no-trail") || !std::strcmp(a, "--render-no-trail"))
+                opt.showTrail = false;
+            else if (!std::strcmp(a, "--hud") || !std::strcmp(a, "--render-hud"))
+                opt.showHud = true;
+            else if (!std::strcmp(a, "--no-hud") || !std::strcmp(a, "--render-no-hud"))
+                opt.showHud = false;
+            else if (!std::strcmp(a, "--no-ghosts") || !std::strcmp(a, "--render-no-ghosts"))
+                opt.showMovingGhosts = false;
+            else if (!std::strcmp(a, "--no-bounds"))
+                opt.showModeBounds = false;
+        }
+        if (opt.imagePath.empty() && opt.videoPath.empty()) {
+            std::fprintf(stderr, "render : specify --image <out.png> and/or --video <out.mp4>\n");
+            return 2;
+        }
+        applyModFrames(w, legacyCadence);
+        if (tpsArg > 0.0) w.setTps(tpsArg);
+        Game g;
+        setupGame(g, w);
+        if (hasSeed) {
+            g.rngSeed = seedArg;
+            g.reset();
+        }
+        if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
+
+        std::vector<uint8_t> plan;
+        if (!routePath.empty()) {
+            if (routePath.size() >= 5 && routePath.compare(routePath.size() - 5, 5, ".json") == 0) {
+                std::ifstream mf(routePath);
+                std::string jsonText((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+                ap::jsonl::Value root;
+                if (!ap::jsonl::Parser(jsonText).parse(root) || root.kind != ap::jsonl::Value::Object) {
+                    std::fprintf(stderr, "macro : invalid JSON\n");
+                    return 1;
+                }
+                if (auto const* setup = root.get("setup"); setup && setup->kind == ap::jsonl::Value::Object) {
+                    std::vector<uint8_t> const setupPlan = routeOfGdr(setup->get("inputs"), setup->intOr("ticks", 0));
+                    Game gSetup = g;
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si)
+                        stepTick(gSetup, setupPlan[si]);
+                    resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                }
+                plan = routeOfGdr(root.get("inputs"), root.intOr("ticks", 0));
+            } else {
+                plan = readRoute(routePath, true);
+                if (std::ifstream(routePath + ".setup").good()) {
+                    std::vector<uint8_t> const setupPlan = readRoute(routePath + ".setup");
+                    Game gSetup = g;
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si)
+                        stepTick(gSetup, setupPlan[si]);
+                    resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                }
+            }
+        }
+        bool ok = true;
+        if (!opt.imagePath.empty()) ok = ap::render::renderImage(g, plan, opt) && ok;
+        if (!opt.videoPath.empty()) ok = ap::render::renderVideo(g, plan, opt) && ok;
+        return ok ? 0 : 1;
     }
 
     // "apsim synthsearch [seed] [threads] [qy] [qv]": random level of spikes and blocks, tests the search on it
@@ -5799,7 +5994,7 @@ namespace {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: apsim test|verify|solve|campaign|replay|bench|synth ...\n");
+        std::fprintf(stderr, "usage: apsim test|verify|solve|campaign|replay|render|bench|synth ...\n");
         return 2;
     }
     ap::sim::g_rngLogFrom = ap::sim::debugOptions().rngLogFrom;
@@ -5816,6 +6011,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "synthslope")) return cmdSynthSlope(true) ? 1 : 0;
     if (!std::strcmp(argv[1], "syntharchive")) return cmdSynthArchive() ? 1 : 0;
     if (!std::strcmp(argv[1], "replay")) return cmdReplay(argc, argv);
+    if (!std::strcmp(argv[1], "render")) return cmdRender(argc, argv);
     if (!std::strcmp(argv[1], "snap")) return cmdSnap(argc, argv);
     if (!std::strcmp(argv[1], "pathmap")) return cmdPathMap(argc, argv);
     if (!std::strcmp(argv[1], "statediff")) return cmdStateDiff(argc, argv);
