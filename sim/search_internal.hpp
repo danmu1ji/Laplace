@@ -2064,6 +2064,11 @@ namespace ap::sim::search_impl {
 
     constexpr int kSoftRoom = 240;
 
+    // a step from (x, y) to height yTo went through the teleport {x, y, y after it}
+    inline bool takesTeleport(std::array<float, 3> const& t, float x, float y, float yTo) {
+        return std::fabs(yTo - y) > 300.f && std::fabs(x - t[0]) < 60.f && std::fabs(y - t[1]) < 90.f && std::fabs(yTo - t[2]) < 90.f;
+    }
+
     struct Rung {
         int back;
         int mul;
@@ -2147,7 +2152,10 @@ namespace ap::sim::search_impl {
         std::atomic<bool> const* cancel;
         std::function<void(int, int)> const& progress;
         SearchResult finalResult;
-        double stuckSeconds = 0;  // above 0, run() comes back with `paused` after this long without a tick record
+        long stuckTicks = 0;      // above 0, run() comes back with `paused` after so many simulated ticks without a tick record
+        long recordSim = 0;
+        int recordRung = 0;       // highest rung tried since the record, kStuckRung of them must have failed first
+        static constexpr int kStuckRung = 3;
         bool paused = false;      // run() goes on where it stopped
 
         std::chrono::steady_clock::time_point startTime;
@@ -2359,6 +2367,13 @@ namespace ap::sim::search_impl {
         };
         std::vector<BackPortal> backPortals;
         std::vector<BackPortal> secretPortals;  // teleports out of the built level into an empty lane
+        // the ones not allowed now, as {x, y, y after it}
+        std::vector<std::array<float, 3>> closedTeleports() const {
+            std::vector<std::array<float, 3>> out;
+            if (secretPortalsOn)
+                for (BackPortal const& p : secretPortals) out.push_back({p.sx, p.sy, p.dy});
+            return out;
+        }
         struct DecisionZone {
             float x0;
             float x1;

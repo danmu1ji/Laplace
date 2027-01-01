@@ -1021,6 +1021,7 @@ namespace ap::sim {
         if (paused) {
             paused = false;
             recordTime = std::chrono::steady_clock::now();
+            recordSim = simulated.load();
         } else {
             beginRun();
             buildCues();
