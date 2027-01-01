@@ -146,6 +146,7 @@ namespace ap::sim {
         float psy;
         int stamp;
         int latchStamp;
+        int homeStamp;  // step in which an area trigger without effect took the last offset off (work value of one step)
         uint8_t latch;
         uint8_t sclOn;
         uint8_t psclOn;

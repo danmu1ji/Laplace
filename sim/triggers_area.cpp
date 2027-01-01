@@ -1067,8 +1067,11 @@ namespace ap::sim {
                         }
                         float const bx = static_cast<float>(baseXd);
                         float const by = static_cast<float>(baseYd);
-                        int const cellX = World::cellOfF(movedThisTick ? bx : shownX);
-                        int const cellY = w->cellYOfF(movedThisTick ? by : shownY);
+                        // the first area trigger that handles an object takes the last offset off and files the object
+                        // again, also when the trigger has no effect there (3308a0, then 4c0)
+                        bool const handled = movedThisTick || (prevOff && prevOff->homeStamp == now);
+                        int const cellX = World::cellOfF(handled ? bx : shownX);
+                        int const cellY = w->cellYOfF(handled ? by : shownY);
                         bool const inRange = cellX0 <= cellX && cellX <= cellX1 && cellY0 <= cellY && cellY <= cellY1;
                         if (!inRange && !view.on && std::fabs(bx - p1->x) >= 900.f) return;
                         bool const screenTest = !inRange && view.on;
@@ -1105,8 +1108,12 @@ namespace ap::sim {
                         float const lenVar = v[1] != 0.f ? v[1] * randomOf(0) : 0.f;
                         float value = areaValueFromDist(dist, static_cast<int>(lenVar + v[0]), v[6]);
                         if (def.inbound) value = 1.f - value;
-                        if (!(value < 1.f)) return;
+                        bool const refiled =
+                            !handled && prevOff && (World::cellOfF(bx) != cellX || w->cellYOfF(by) != cellY);
+                        if (!(value < 1.f) && !refiled) return;
                         if (screenTest && !needY && offScreen()) return;
+                        if (refiled) work->get(idx).homeStamp = now;
+                        if (!(value < 1.f)) return;
                         if (w->anyOffsetVaries) {
                             auto touch = [&](int i) {
                                 if (w->offsetVaries[static_cast<size_t>(i)] && w->objs[static_cast<size_t>(i)].type == TeleportPortal)
