@@ -269,7 +269,9 @@ namespace ap::sim {
         while (*debtRungOf < kNLadder && skipRung(*debtRungOf)) ++*debtRungOf;
         // the portal of a lane is worth one wider try
         laneDebt = std::any_of(liveNext.begin(), liveNext.end(), [&](Node* p) { return p->laneJust && p->debt == minDebt; });
-        if (laneDebt && *debtRungOf > 0) *debtRungOf = kNLadder;
+        // states that left out several parts of the level are all that is left: the way itself died, and is worth more tries
+        bool const shortcut = opt.antiSecretWay && !opt.playedTicks && prevMinDebt >= 0 && minDebt - prevMinDebt >= 3;
+        if (laneDebt && !shortcut && *debtRungOf > 0) *debtRungOf = kNLadder;
         touchOnlyDebt = false;
         {
             auto isExtraAt = [&](float x) {
@@ -302,7 +304,7 @@ namespace ap::sim {
         if (portalOnly && *debtRungOf > (flyDebt ? 2 : 0)) *debtRungOf = kNLadder;
         // For non-forced speed/mixed debt misses, cap retries at beam x4 (rung <= 2) once learned height was attempted,
         // avoiding runaway beam x16 (3200+) explosions on unavoidable portal debt cascades.
-        if (!portalOnly && !mtTry && *debtRungOf >= 3) *debtRungOf = kNLadder;
+        if (!portalOnly && !mtTry && !shortcut && *debtRungOf >= 3) *debtRungOf = kNLadder;
         if (!portalOnly && *debtRungOf >= 6) *debtRungOf = kNLadder;
         // Memoized unavoidable debt cluster: if the missed cluster was already accepted, accept immediately.
         if (*debtRungOf < kNLadder && !acceptedDebtClusters.empty()) {

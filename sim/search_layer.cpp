@@ -92,7 +92,9 @@ namespace ap::sim {
                     completedSettleStart = tick;
                     completedBestDebt = minDebtAll;
                 }
-                if (tick - completedSettleStart < scaleTicks(120)) anyCompleted = false;
+                // a way past several parts of the level is over sooner than the level itself, which may take much longer
+                bool const shortcut = opt.antiSecretWay && minDebtDone - minDebtAll >= 3;
+                if (tick - completedSettleStart < scaleTicks(shortcut ? 7200 : 120)) anyCompleted = false;
             } else {
                 completedSettleStart = -1;
                 completedBestDebt = (1 << 30);
