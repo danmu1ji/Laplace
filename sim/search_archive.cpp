@@ -12,6 +12,7 @@ namespace ap::sim {
     namespace {
         constexpr long kStuckTicks = 5'000'000;      // no progress for so many simulated ticks: the archive gets a turn
         constexpr double kArchiveSeconds = 3.0;      // first turn of the archive while a stuck beam waits, each one without success doubles the next
+        constexpr double kAloneSeconds = 120.0;      // without a time limit and after the beam gave up, the search ends after this
         constexpr double kPastSeconds = 2.0;         // level time past the spot before the beam gets the prefix
         constexpr double kPrefixBack = 1.0;          // level time cut from the end of that prefix, its last states may be doomed
 
@@ -85,6 +86,7 @@ namespace ap::sim {
         std::vector<uint8_t> route;        // furthest one
         SearchStats dropped;               // of the beams that are gone
         long archiveSteps = 0;
+        std::vector<std::array<float, 3>> closed;  // teleports the beam does not take
         int runs = 0;
         int handOffs = 0;
         double archiveSeconds = 0;
@@ -150,6 +152,7 @@ namespace ap::sim {
                     std::fprintf(stderr, "[archive] %.1f s : the beam stopped, %s ; %zu ticks, furthest %zu\n", elapsed(), r.why.c_str(), found.size(), route.size());
                 if (archive) archive->addRoute(found);
                 if (found.size() > route.size()) route = std::move(found);
+                closed = beam->run.closedTeleports();
                 if (!paused) dropBeam();
             }
             double const left = opt.timeLimit > 0 ? opt.timeLimit - elapsed() : 0.0;
@@ -166,9 +169,10 @@ namespace ap::sim {
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);
             }
-            if (beam) archive->avoidTeleports(beam->run.closedTeleports());
+            archive->avoidTeleports(closed);
             // without a beam to go back to, the archive works until it passes the spot
-            double const seconds = !beam ? left : opt.timeLimit > 0 ? std::min(turn, left) : turn;
+            bool const alone = !beam;
+            double const seconds = opt.timeLimit > 0 ? (alone ? left : std::min(turn, left)) : alone ? kAloneSeconds : turn;
             size_t const goal = route.size() + past;
             double const runStart = elapsed();
             ArchiveResult a = archive->run(
@@ -190,6 +194,7 @@ namespace ap::sim {
                 ++handOffs;
                 turn = kArchiveSeconds;
             } else {
+                if (alone && opt.timeLimit <= 0) break;
                 turn *= 2;
             }
         }
