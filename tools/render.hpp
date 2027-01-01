@@ -1124,7 +1124,8 @@ namespace ap::render {
 
         // Compact player gamemode + size + gravity + HOLD/TAP/SWIFT pill in the dedicated top HUD bar
         inline int drawModePill(Canvas& cv, int rightX, int y, int h, int textScale, char const* label,
-                                sim::Player const& p, bool holding, bool tappedInFrame, std::string_view swiftActive) {
+                                sim::Player const& p, bool holding, bool tappedInFrame, std::string_view swiftActive,
+                                int maxW, int badgeInset) {
             ModeInfo const mi = modeInfoOf(p);
             std::string txt = std::string(label) + ":" + mi.name;
             if (p.vehicleSize < 1.f) txt += " MINI";
@@ -1154,11 +1155,12 @@ namespace ap::render {
                 badgeTextCol = {95, 108, 138, 200};
             }
 
-            int const mainW = cv.measureText(txt, textScale);
             int const holdW = std::max(cv.measureText("SW:HR", textScale), cv.measureText(badgeTxt, textScale));
             int const pad = 6 * textScale;
             int const accentW = 4 * textScale;
-            int const boxW = accentW + mainW + holdW + pad * 3 + 4 * textScale;
+            int const frameW = accentW + holdW + pad * 3 + 4 * textScale;
+            while (!txt.empty() && frameW + cv.measureText(txt, textScale) > maxW) txt.pop_back();
+            int const boxW = frameW + cv.measureText(txt, textScale);
             int const x0 = rightX - boxW;
             int const textY = y + (h - 7 * textScale) / 2;
 
@@ -1170,8 +1172,9 @@ namespace ap::render {
 
             int const hx0 = rightX - holdW - pad - 2 * textScale;
             int const hx1 = rightX - 3 * textScale;
-            cv.fillRect(hx0, y + 3 * textScale, hx1, y + h - 1 - 3 * textScale, badgeFill);
-            cv.strokeRect(hx0, y + 3 * textScale, hx1, y + h - 1 - 3 * textScale, badgeBorder, 1);
+            cv.fillRect(hx0, y + badgeInset, hx1, y + h - 1 - badgeInset, badgeFill);
+            // a low pill has no room for a border around the 7 pixel text
+            if (h - 2 * badgeInset >= 11 * textScale) cv.strokeRect(hx0, y + badgeInset, hx1, y + h - 1 - badgeInset, badgeBorder, 1);
             int const htx = hx0 + ((hx1 - hx0) - cv.measureText(badgeTxt, textScale)) / 2;
             cv.drawText(htx, textY, badgeTxt, badgeTextCol, textScale, false);
             return x0;
@@ -1197,10 +1200,26 @@ namespace ap::render {
 
             double const pct = std::clamp(100.0 * static_cast<double>(g.p1.x) / std::max(1.0f, w.length), 0.0, 100.0);
 
+            // Top-center: the progress bar. Its place depends on the canvas only; the texts around it get the room that is left.
+            int const barW = cv.w / 4;
+            int const barX = (cv.w - barW) / 2;
+            int const pctX = barX + barW + pad;
+            int const leftMaxW = barX - pad * 3;
+            int const rightMaxW = cv.w - pad - (pctX + cv.measureText("100.0000%", s1) + pad);
+
             // Top-left: level name, tick, TPS, coords, clearance (% is displayed to 4 decimals next to progress bar)
-            char line1[160];
-            std::snprintf(line1, sizeof line1, "%s  T:%d  %.0f TPS",
-                          w.levelName.empty() ? "LEVEL" : w.levelName.c_str(), tick, tps);
+            auto const fitText = [&](std::string t, int maxW, bool dots) {
+                if (cv.measureText(t, s1) <= maxW) return t;
+                while (!t.empty() && cv.measureText(dots ? t + ".." : t, s1) > maxW) t.pop_back();
+                return dots && !t.empty() ? t + ".." : t;
+            };
+            char line1[80];
+            std::snprintf(line1, sizeof line1, "T:%d  %.0f TPS", tick, tps);
+            // room for a 6 digit tick, so that the name does not change length while the macro plays
+            char widest[80];
+            std::snprintf(widest, sizeof widest, "  T:000000  %.0f TPS", tps);
+            std::string const name = fitText(w.levelName.empty() ? "LEVEL" : w.levelName, leftMaxW - cv.measureText(widest, s1), true);
+            std::string const top1 = fitText(name.empty() ? std::string(line1) : name + "  " + line1, leftMaxW, false);
             char line2[160];
             if (g.hazGap < 1e4f)
                 std::snprintf(line2, sizeof line2, "X:%.0f Y:%.0f  GAP:%.1fPX%s", g.p1.x, g.p1.y, g.hazGap,
@@ -1210,46 +1229,45 @@ namespace ap::render {
                               g.isDualMode ? (g.twoPlayerMode ? "  2P-DUAL" : "  DUAL") : "");
             int const lineH = 7 * s1;
             int const y1 = (topH - (lineH * 2 + 5 * s1)) / 2;
-            cv.drawText(pad, y1, line1, {240, 246, 255, 255}, s1, false);
+            cv.drawText(pad, y1, top1, {240, 246, 255, 255}, s1, false);
             Color const gapCol = (g.hazGap < 2.f) ? Color{255, 95, 100, 255} : Color{170, 192, 224, 255};
-            cv.drawText(pad, y1 + lineH + 5 * s1, line2, gapCol, s1, false);
+            cv.drawText(pad, y1 + lineH + 5 * s1, fitText(line2, leftMaxW, false), gapCol, s1, false);
 
-            // Top-right: P1 & P2 gamemode pills side-by-side inside top bar (cleanly scaled to never crowd progress bar!)
+            // Top-right: gamemode pills, in dual mode side by side or, on a small canvas, one above the other
             int const pillS = std::max(1, topH / 36);
             int const pillH = std::min(topH - 8 * s1, 7 * pillS + 14 * pillS);
             int const pillY = (topH - pillH) / 2;
-            int rightCursor = cv.w - pad;
+            int const right = cv.w - pad;
             bool const hold1 = (btn & 1u) != 0 || g.p1Btn;
             if (g.isDualMode) {
                 bool const hold2 = g.twoPlayerMode ? ((btn & 2u) != 0 || g.p2Btn) : hold1;
-                rightCursor = drawModePill(cv, rightCursor, pillY, pillH, pillS, "P2", g.p2,
-                                           hold2, g.twoPlayerMode ? tap2 : tap1, g.twoPlayerMode ? swift2 : swift1) - pad;
+                bool const tapped2 = g.twoPlayerMode ? tap2 : tap1;
+                std::string_view const sw2 = g.twoPlayerMode ? swift2 : swift1;
+                int const widestPill = cv.measureText("P2:SPIDER MINI G+", pillS) + cv.measureText("SW:HR", pillS) + 26 * pillS;
+                if (widestPill * 2 + pad <= rightMaxW) {
+                    int const halfW = (rightMaxW - pad) / 2;
+                    int const p2Left = drawModePill(cv, right, pillY, pillH, pillS, "P2", g.p2, hold2, tapped2, sw2, halfW, 3 * pillS);
+                    drawModePill(cv, p2Left - pad, pillY, pillH, pillS, "P1", g.p1, hold1, tap1, swift1, halfW, 3 * pillS);
+                } else {
+                    int const gap = std::max(1, pillS);
+                    int const rowH = (topH - s1 - gap * 3) / 2;
+                    drawModePill(cv, right, gap, rowH, pillS, "P1", g.p1, hold1, tap1, swift1, rightMaxW, pillS);
+                    drawModePill(cv, right, gap * 2 + rowH, rowH, pillS, "P2", g.p2, hold2, tapped2, sw2, rightMaxW, pillS);
+                }
+            } else {
+                drawModePill(cv, right, pillY, pillH, pillS, "P1", g.p1, hold1, tap1, swift1, rightMaxW, 3 * pillS);
             }
-            int const p1Left = drawModePill(cv, rightCursor, pillY, pillH, pillS, "P1", g.p1, hold1, tap1, swift1);
 
-            // Top-center: progress bar + 4-decimal percentage right next to it
             char pctBuf[32];
             std::snprintf(pctBuf, sizeof pctBuf, "%.4f%%", pct);
-            int const pctW = cv.measureText(pctBuf, s1);
-            int const pctGap = 8 * s1;
-            int const leftEnd = pad + std::max(cv.measureText(line1, s1), cv.measureText(line2, s1)) + pad * 2;
-            int const availW = p1Left - pad - leftEnd;
-            if (availW >= pctW + pctGap + 60 * s1) {
-                int const barW = std::min(availW - pctW - pctGap, cv.w / 4);
-                int const groupW = barW + pctGap + pctW;
-                int const bx0 = leftEnd + (availW - groupW) / 2;
-                int const barH = std::max(8, 8 * s1);
-                int const by0 = (topH - barH) / 2;
-                cv.fillRect(bx0, by0, bx0 + barW, by0 + barH, {20, 26, 40, 255});
-                int const fillW = static_cast<int>(std::lround(barW * (pct / 100.0)));
-                Color const barCol = g.died ? Color{255, 72, 82, 255} : Color{46, 235, 125, 255};
-                if (fillW > 0) cv.fillRect(bx0 + 1, by0 + 1, bx0 + fillW - 1, by0 + barH - 1, barCol);
-                cv.strokeRect(bx0, by0, bx0 + barW, by0 + barH, {105, 125, 160, 230}, 1);
-                cv.drawText(bx0 + barW + pctGap, (topH - 7 * s1) / 2, pctBuf, {240, 246, 255, 255}, s1, false);
-            } else if (availW >= pctW) {
-                int const tx = leftEnd + (availW - pctW) / 2;
-                cv.drawText(tx, (topH - 7 * s1) / 2, pctBuf, {240, 246, 255, 255}, s1, false);
-            }
+            int const barH = std::max(8, 8 * s1);
+            int const barY = (topH - barH) / 2;
+            cv.fillRect(barX, barY, barX + barW, barY + barH, {20, 26, 40, 255});
+            int const fillW = static_cast<int>(std::lround(barW * (pct / 100.0)));
+            Color const barCol = g.died ? Color{255, 72, 82, 255} : Color{46, 235, 125, 255};
+            if (fillW > 0) cv.fillRect(barX + 1, barY + 1, barX + fillW - 1, barY + barH - 1, barCol);
+            cv.strokeRect(barX, barY, barX + barW, barY + barH, {105, 125, 160, 230}, 1);
+            cv.drawText(pctX, (topH - 7 * s1) / 2, pctBuf, {240, 246, 255, 255}, s1, false);
 
             // Bottom bar: legend on left (hitboxes + click/rel/swift icons), status on right
             int const bs = std::max(1, botH / 21);
