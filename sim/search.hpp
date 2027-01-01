@@ -110,6 +110,9 @@ namespace ap::sim {
         size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
+        // The furthest route of a running search and its x, about once a second. Not called for the final result, nor for
+        // routes that start after a setup death.
+        std::function<void(std::vector<uint8_t> const& route, float x)> onRoute;
         std::function<void()> threadInit;
     };
 

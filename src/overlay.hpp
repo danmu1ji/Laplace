@@ -4,6 +4,7 @@
 
 #include "engine.hpp"
 #include "macro.hpp"
+#include "../sim/route_path.hpp"
 
 #include <Geode/Geode.hpp>
 
@@ -20,6 +21,7 @@ namespace ap {
         static void setStatus(std::string const& text);
         static void applySettings();
         static void drawPoints(std::vector<cocos2d::CCPoint> const& points, int fromStep);
+        static void drawRoute(sim::RoutePoints const& points);
         static void clearPath();
         static void setPathVisible(bool visible);
 
@@ -27,6 +29,8 @@ namespace ap {
         static cocos2d::CCDrawNode* s_path;
         static cocos2d::CCLabelBMFont* s_label;
         static int s_pathSegments;
+        static sim::RoutePoints s_route;
+        static cocos2d::CCRect s_routeArea;
     };
 
 }

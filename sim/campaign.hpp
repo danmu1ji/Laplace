@@ -72,6 +72,7 @@ namespace ap::sim {
         double saveSeconds = 30.0;
         std::function<void()> threadInit;
         std::function<void(CampaignStatus const&)> progress;  // about once a second, from another thread
+        std::function<void(std::vector<uint8_t> const&)> onRoute;  // each new best route, also from a run that still works
         std::function<void(std::string const&)> log;
     };
 

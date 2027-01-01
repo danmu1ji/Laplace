@@ -332,6 +332,8 @@ namespace ap::sim {
             double m_progressAt = 0;      // elapsed time of the last progress
             double m_progressDepth = 0;
             double m_rate = 0;
+            std::vector<uint8_t> m_runRoute;  // best of the beam run that works, when it is further than the routes
+            float m_runX = 0.f;
             bool m_archiveRuns = false;
             std::string m_saveError;
 
@@ -351,10 +353,27 @@ namespace ap::sim {
             void say(std::string const& text) const { if (m_opt.log) m_opt.log(text); }
 
             // how far a route is, in seconds of level
-            double depth(Route const& r) const {
-                if (r.completed) return 1e9;
-                return m_state.byTick ? static_cast<double>(r.inputs.size()) / m_tps
-                                : static_cast<double>(r.x - m_start.p1.x) / kUnitsPerSecond;
+            double depth(Route const& r) const { return r.completed ? 1e9 : depth(r.inputs.size(), r.x); }
+            double depth(size_t ticks, float x) const {
+                return m_state.byTick ? static_cast<double>(ticks) / m_tps : static_cast<double>(x - m_start.p1.x) / kUnitsPerSecond;
+            }
+
+            // under m_mx
+            void noteProgress(double d) {
+                if (d <= m_progressDepth + 0.1) return;
+                m_progressDepth = d;
+                m_progressAt = m_elapsedBefore + session();
+            }
+
+            // the furthest route of the beam while it runs: shown now, kept when the run ends
+            void runReached(std::vector<uint8_t> inputs, float x) {
+                double const d = depth(inputs.size(), x);
+                if (d <= depth(m_routes.front()) || (!m_runRoute.empty() && d <= depth(m_runRoute.size(), m_runX))) return;
+                if (m_opt.onRoute) m_opt.onRoute(inputs);
+                std::lock_guard<std::mutex> const lock(m_mx);
+                m_runRoute = std::move(inputs);
+                m_runX = x;
+                noteProgress(d);
             }
 
             uint32_t mark(Game const& g) const {
@@ -440,11 +459,9 @@ namespace ap::sim {
                 {
                     std::lock_guard<std::mutex> const lock(m_mx);
                     m_routes = std::move(kept);
-                    if (double const d = depth(m_routes.front()); d > m_progressDepth + 0.1) {
-                        m_progressDepth = d;
-                        m_progressAt = m_elapsedBefore + session();
-                    }
+                    noteProgress(depth(m_routes.front()));
                 }
+                if (newBest && m_opt.onRoute) m_opt.onRoute(m_routes.front().inputs);
                 if (newBest) rebuildSnaps(same);
             }
 
@@ -589,11 +606,23 @@ namespace ap::sim {
                 if (n % 4 == 2) o.pressCost = 0;
                 if (n % 4 == 3) o.minPressGap = std::max(1, o.minPressGap / 4);
                 if (n >= 4 && n % 2 == 1) o.antiSecretWay = false;
+                o.onRoute = [&](std::vector<uint8_t> const& tail, float x) {
+                    std::vector<uint8_t> whole = inputs;
+                    whole.insert(whole.end(), tail.begin(), tail.end());
+                    runReached(std::move(whole), x);
+                };
                 SearchResult const found = searchPath(from, o, m_cancel);
                 inputs.insert(inputs.end(), found.inputs.begin(), found.inputs.end());
                 if (auto r = measure(inputs, true)) {
+                    // the run may have ended on a route that is not its furthest
+                    if (!m_runRoute.empty() && depth(m_runRoute.size(), m_runX) > depth(*r))
+                        if (auto shown = measure(m_runRoute, true); shown && depth(*shown) > depth(*r)) r = std::move(shown);
                     bool const further = depth(*r) > depth(m_routes.front());
                     add({std::move(*r)});
+                    {
+                        std::lock_guard<std::mutex> const lock(m_mx);
+                        m_runRoute.clear();
+                    }
                     if (further && m_archive && !cancelled()) m_archive->addRoute(m_routes.front().inputs);
                 }
                 return found.stats.ticksSimulated;
@@ -671,9 +700,10 @@ namespace ap::sim {
                 s.elapsed = m_elapsedBefore + session();
                 s.sinceProgress = std::max(0.0, s.elapsed - m_progressAt);
                 float const length = m_start.world->length;
-                s.percent = best.completed ? 100.0 : length > 0.f ? std::clamp(100.0 * best.x / length, 0.0, 99.99) : 0.0;
-                s.tick = static_cast<int>(best.inputs.size());
-                s.x = best.x;
+                bool const run = !m_runRoute.empty() && depth(m_runRoute.size(), m_runX) > depth(best);
+                s.tick = static_cast<int>(run ? m_runRoute.size() : best.inputs.size());
+                s.x = run ? m_runX : best.x;
+                s.percent = best.completed ? 100.0 : length > 0.f ? std::clamp(100.0 * s.x / length, 0.0, 99.99) : 0.0;
                 s.walls = m_state.walls;
                 s.routes = static_cast<int>(m_routes.size());
                 s.steps = m_state.steps;

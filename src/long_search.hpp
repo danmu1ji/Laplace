@@ -3,6 +3,7 @@
 #pragma once
 #include "../sim/thread.hpp"
 #include "../sim/campaign.hpp"
+#include "../sim/route_path.hpp"
 
 #include <Geode/Geode.hpp>
 
@@ -28,6 +29,8 @@ namespace ap {
         std::string statusText() const;
         // one line for the overlay
         std::string shortStatus() const;
+        // best route of the running search while its level is open, else null
+        sim::RoutePoints routePoints(PlayLayer* pl) const;
         // true if the open level has a saved search at the current TPS
         static bool hasSaved();
 
@@ -40,6 +43,7 @@ namespace ap {
         std::string m_levelName;
         int m_levelId = 0;
 
+        sim::RoutePath m_route;
         sim::Thread m_thread;
         std::atomic<bool> m_cancel{false};
         std::atomic<bool> m_running{false};

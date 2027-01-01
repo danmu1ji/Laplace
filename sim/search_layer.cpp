@@ -1632,6 +1632,15 @@ namespace ap::sim {
         live.swap(liveNext);
         ++tick;
         if (progress && (tick & 31) == 0) progress(tick, static_cast<int>(live.size()));
+        if (opt.onRoute && tick > reportedTick && (tick & 15) == 0) {
+            auto const now = std::chrono::steady_clock::now();
+            if (now - reportedAt < std::chrono::seconds(1)) return;
+            int const best = bestOf(false);
+            if (best < 0) return;
+            reportedAt = now;
+            reportedTick = tick;
+            opt.onRoute(pathTo(best), live[static_cast<size_t>(best)]->g->p1.x);
+        }
     }
 
     // debug (APSIM_CHECK >= 2): replays the best path from the start and compares it with its state

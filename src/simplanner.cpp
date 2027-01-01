@@ -518,13 +518,16 @@ namespace ap {
 
     // the edited inputs become the macro that play and save use
     void SimPlanner::setMacroFromInputs(std::vector<uint8_t> const& inputs) {
+        forgetRoute();
         m_macro.clear();
         m_macro.tps = m_runTps.load();
         m_macro.toggles = togglesOf(inputs);
         m_macroTicks = static_cast<int>(inputs.size());
     }
 
-    void SimPlanner::setMacro(Macro const& macro, int ticks) {
+    void SimPlanner::setMacro(Macro const& macro, int ticks, sim::RoutePoints route) {
+        m_route.clear();
+        m_route.set(std::move(route));
         m_macro = macro;
         m_macroTicks = ticks;
     }
@@ -544,6 +547,7 @@ namespace ap {
         joinThread();
         m_searchCancel = false;
         stopObserver();
+        m_route.clear();
         if (previousPhase == Phase::Live) restoreFlags(PlayLayer::get());
         if (previousPhase == Phase::Live) {
             if (auto* pl = PlayLayer::get(); pl && pl->m_player1) {
@@ -679,6 +683,7 @@ namespace ap {
                         "start from these settings.",
                         menuResult.inputs.size(), menuResult.presses, keyName(Action::Offline));
                 menuResult.why = "menu settings applied";
+                m_route.finish(g, menuResult.inputs);
                 m_offlineResult = std::move(menuResult);
                 m_threadDone = true;
                 return;
@@ -688,7 +693,13 @@ namespace ap {
                             menuResult.why);
             }
         }
+        m_route.start(g, platform::lowerThreadPriority);
+        options.onRoute = [this](std::vector<uint8_t> const& route, float) { m_route.show(route); };
         m_offlineResult = sim::solveWithDeathGimmick(g, options, &m_cancel, progress);
+        if (!m_cancel.load()) {
+            if (m_offlineResult.hasSetup) sim::resetGameWithCarryOver(g, m_offlineResult.carryOver);
+            m_route.finish(g, m_offlineResult.inputs);
+        }
         if (!m_offlineResult.success && !m_cancel.load()) diagnose();
         m_threadDone = true;
     }

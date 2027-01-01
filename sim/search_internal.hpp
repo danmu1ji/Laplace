@@ -2573,6 +2573,8 @@ namespace ap::sim::search_impl {
         std::vector<uint8_t> pathTo(int idx);
         int ancestorAt(int idx, size_t layer);
         std::vector<uint8_t> furthest;
+        int reportedTick = -1;  // of the last onRoute
+        std::chrono::steady_clock::time_point reportedAt;
         SearchResult finish(int bestIdx, bool success, std::string why);
         int bestOf(bool onlyCompleted);
         static int chkLevel();

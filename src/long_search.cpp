@@ -37,6 +37,12 @@ namespace ap {
         }
     }
 
+    namespace {
+        bool isLevel(PlayLayer* pl, int id, std::string const& name) {
+            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id && std::string(pl->m_level->m_levelName) == name;
+        }
+    }
+
     LongSearch& LongSearch::get() {
         static LongSearch* const search = new LongSearch();
         return *search;
@@ -94,6 +100,8 @@ namespace ap {
             std::lock_guard<std::mutex> const lock(m_mx);
             m_status = status;
         };
+        options.onRoute = [this](std::vector<uint8_t> const& route) { m_route.show(route); };
+        m_route.start(m_start, platform::lowerThreadPriority);
         {
             std::lock_guard<std::mutex> const lock(m_mx);
             m_status = {};
@@ -127,6 +135,7 @@ namespace ap {
         m_cancel = true;
         if (m_thread.joinable()) m_thread.join();
         m_cancel = false;
+        m_route.clear();
     }
 
     // end of the search thread: status, macro file, and the macro itself on the game thread
@@ -141,8 +150,10 @@ namespace ap {
                     result.completed ? "complete" : failed ? "failed" : "stopped", result.status.percent, result.status.tick,
                     duration(result.status.elapsed), result.status.walls);
         if (result.completed) {
+            m_route.finish(m_start, result.inputs);
             Loader::get()->queueInMainThread([name = m_levelName, id = m_levelId, tps = m_world->tps, seed = m_start.rngSeed,
                                               random = m_world->hasRandom || m_world->tpMulti, known = result.alreadyComplete,
+                                              route = m_route.points(),
                                               inputs = std::move(result.inputs)] {
                 Macro const macro = macroFromInputs(inputs, tps, random, seed);
                 if (!known) {
@@ -152,15 +163,18 @@ namespace ap {
                 }
 
                 auto* pl = PlayLayer::get();
-                bool const here = pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
-                                  std::string(pl->m_level->m_levelName) == name && !SimPlanner::get().running();
-                if (here) SimPlanner::get().setMacro(macro, static_cast<int>(inputs.size()));
+                bool const here = isLevel(pl, id, name) && !SimPlanner::get().running();
+                if (here) SimPlanner::get().setMacro(macro, static_cast<int>(inputs.size()), route);
                 Notification::create(here ? fmt::format("Laplace: route found! {} plays it", keyName(Action::Play))
                                           : fmt::format("Laplace: route found for {}! Load it from the menu", name),
                                      NotificationIcon::Success, 5.f)->show();
             });
         }
         m_running = false;
+    }
+
+    sim::RoutePoints LongSearch::routePoints(PlayLayer* pl) const {
+        return running() && isLevel(pl, m_levelId, m_levelName) ? m_route.points() : nullptr;
     }
 
     std::string LongSearch::statusText() const {

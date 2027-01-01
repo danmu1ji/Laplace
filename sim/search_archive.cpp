@@ -34,6 +34,8 @@ namespace ap::sim {
                 opt.priorInputs.insert(opt.priorInputs.end(), prefix.begin(), prefix.end());
                 if (options.onPrefix && !prefix.empty())
                     opt.onPrefix = [this, &options](std::vector<uint8_t> const& tail) { options.onPrefix(withPrefix(tail)); };
+                if (options.onRoute && !prefix.empty())
+                    opt.onRoute = [this, &options](std::vector<uint8_t> const& tail, float x) { options.onRoute(withPrefix(tail), x); };
             }
             Beam(Beam const&) = delete;
             Beam& operator=(Beam const&) = delete;
@@ -176,7 +178,10 @@ namespace ap::sim {
             size_t const goal = route.size() + past;
             double const runStart = elapsed();
             ArchiveResult a = archive->run(
-                    seconds, cancel, [&](ArchiveResult const& r) { if (progress) progress(r.tick, 0); },
+                    seconds, cancel, [&](ArchiveResult const& r) {
+                        if (progress) progress(r.tick, 0);
+                        if (opt.onRoute && r.inputs.size() > route.size()) opt.onRoute(r.inputs, r.x);
+                    },
                     start.tick + static_cast<int>(goal));
             ++runs;
             archiveSeconds += elapsed() - runStart;

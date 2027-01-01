@@ -114,7 +114,6 @@ namespace {
         auto& planner = SimPlanner::get();
         auto& engine = Engine::get();
         auto const& settings = ap::Settings::get();
-        (void)pl;
 
         auto withRecording = [](std::string text) {
             if (ap::Recorder::get().enabled()) text += " (debug recording)";
@@ -162,8 +161,16 @@ namespace {
             std::string text = ap::Recorder::get().statusText();
             if (text.empty() && ap::LongSearch::get().running()) text = ap::LongSearch::get().shortStatus();
             ap::Overlay::setStatus(text);
-            ap::Overlay::clearPath();
         }
+
+        if (planner.phase() == SimPlanner::Phase::Live) return;
+        ap::sim::RoutePoints route;
+        // a solved route is drawn while it plays, a search's best while it runs or after it failed
+        if (settings.overlay && (engine.playing() || planner.phase() == SimPlanner::Phase::OfflineSearch ||
+                                 planner.phase() == SimPlanner::Phase::OfflineFailed))
+            route = planner.routePoints();
+        if (settings.overlay && !route && !engine.playing()) route = ap::LongSearch::get().routePoints(pl);
+        ap::Overlay::drawRoute(route);
     }
 
     //starts or stops the search, live or offline
@@ -898,6 +905,7 @@ namespace ap::actions {
             Notification::create(fmt::format("Laplace: this macro was made for {}", file.levelName.empty() ? "another level" : file.levelName), NotificationIcon::Warning, 3.f) ->show();
         }
         if (Engine::get().playing()) Engine::get().stopPlayback();
+        SimPlanner::get().forgetRoute();
         Engine::get().startPlayback(file.macro);
     }
 }

@@ -4,6 +4,7 @@
 #include "../sim/thread.hpp"
 #include "../sim/gd.hpp"
 #include "../sim/search.hpp"
+#include "../sim/route_path.hpp"
 #include "engine.hpp"
 #include "macro.hpp"
 
@@ -42,7 +43,10 @@ namespace ap {
         std::vector<uint8_t> liveInputs() const;
         void resumeFromEdit(std::vector<uint8_t> const& prefix, int firstChange, int played = -1);
         void setMacroFromInputs(std::vector<uint8_t> const& inputs);
-        void setMacro(Macro const& macro, int ticks);
+        void setMacro(Macro const& macro, int ticks, sim::RoutePoints route = nullptr);
+        // route of the offline search, or of the macro set with one; null without
+        sim::RoutePoints routePoints() const { return m_route.points(); }
+        void forgetRoute() { if (m_phase != Phase::OfflineSearch) m_route.clear(); }
         // copy of the simulated level and its start state at the current TPS, nullptr without a level
         std::shared_ptr<sim::World> copyStart(sim::Game& start) const;
         // start of the open level, on the planner's own world: only while hasWorld() and no level change
@@ -119,6 +123,7 @@ namespace ap {
 
         sim::SearchResult m_offlineResult;
         bool m_offlineConsumed = false;
+        sim::RoutePath m_route;
         Macro m_macro;
         int m_macroTicks = 0;
 

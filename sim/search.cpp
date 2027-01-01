@@ -1066,6 +1066,7 @@ namespace ap::sim {
             resetGameWithCarryOver(carryStart, opt.carryOver);
             SearchOptions cleanOpt = opt;
             cleanOpt.carryOver = CarryOverState{};
+            cleanOpt.onRoute = nullptr;
             return searchPath(carryStart, cleanOpt, cancel, progress);
         }
         if (archiveAllowed(start, opt, cancel)) return searchWithArchive(start, opt, cancel, progress);
@@ -1802,6 +1803,7 @@ namespace ap::sim {
         resetGameWithCarryOver(second, bestCarry);
         SearchOptions rest = opt;
         rest.twoPhaseDeath = false;
+        rest.onRoute = nullptr;
         if (opt.timeLimit > 0.0) rest.timeLimit = opt.timeLimit - elapsedSec();
         if (!(cancel && cancel->load()) && !(opt.timeLimit > 0.0 && rest.timeLimit < 1.0) && archiveAllowed(second, rest, cancel)) {
             SearchResult more = searchWithArchive(second, rest, cancel, progress, &bestP2);

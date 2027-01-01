@@ -31,6 +31,7 @@ add_library(${PROJECT_NAME} SHARED
     sim/swift.cpp
     sim/enter_effects.cpp
     sim/rotation.cpp
+    sim/route_path.cpp
     sim/slopes.cpp
     sim/world.cpp
     sim/recording.cpp
