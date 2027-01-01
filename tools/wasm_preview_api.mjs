@@ -72,6 +72,9 @@ export async function init(wasmUrl) {
       }
     },
 
+    // macro: { framerate, inputs, seed?, seedMode?, frameOffset? }
+    // seed: random seed the macro was recorded with. seedMode: "tick" (default, set every tick) or "reset" (set once per attempt).
+    // frameOffset: frames added to every input. Left out, a macro that dies is also tried at -1 and +1 (see frameOffset in the result).
     loadMacro(macro) {
       if (!handle) return { ok: false, error: "Preview instance is disposed", totalTicks: 0, totalSeconds: 0 };
       if (!macro || typeof macro !== "object") {
@@ -86,6 +89,9 @@ export async function init(wasmUrl) {
         return { ok: false, error: "macro.inputs must be an array", totalTicks: 0, totalSeconds: 0 };
       }
       const count = inputs.length;
+      const offset = Number.isInteger(macro.frameOffset) ? macro.frameOffset : -2147483648;
+      const hasSeed = Number.isInteger(macro.seed);
+      const seedMode = !hasSeed ? 0 : macro.seedMode === "reset" ? 1 : 2;
       let fPtr = 0, pPtr = 0, bPtr = 0, dPtr = 0;
       try {
         if (count > 0) {
@@ -108,7 +114,7 @@ export async function init(wasmUrl) {
             dView[i] = (ev && ev.down) ? 1 : 0;
           }
         }
-        const resPtr = mod._lp_load_macro(handle, framerate, fPtr, pPtr, bPtr, dPtr, count);
+        const resPtr = mod._lp_load_macro(handle, framerate, fPtr, pPtr, bPtr, dPtr, count, offset, hasSeed ? macro.seed >>> 0 : 0, seedMode);
         return JSON.parse(_readCStr(mod, resPtr));
       } catch (e) {
         return { ok: false, error: String(e && e.message ? e.message : e), totalTicks: 0, totalSeconds: 0 };

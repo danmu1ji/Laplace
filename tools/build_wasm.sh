@@ -12,12 +12,12 @@ OUT_DIR="$ROOT/build-wasm"
 OBJ_DIR="$OUT_DIR/obj"
 mkdir -p "$OBJ_DIR"
 
+# No AP_SIM_LIBCXX: the macros on the site are mostly recorded on Windows, so the simulator keeps the order of the Windows build.
 CXXFLAGS=(
   -std=c++23
   -O2
   -ffp-contract=off
   -fno-fast-math
-  -DAP_SIM_LIBCXX
   -fno-exceptions
 )
 

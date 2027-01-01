@@ -438,39 +438,49 @@ namespace ap::sim {
                 }
             }
 
-            // rotationAligned: true when rotated by 90 or 270 degrees (swaps w and h in AABB)
-            float const absMod180 = std::fmod(std::fabs(o.rot), 180.f);
-            o.rotationAligned = (std::fabs(absMod180 - 90.f) < 1e-3f) ? 1 : 0;
+            // width and height swap only at exactly 90 or 270 degrees: the game does not reduce larger angles (-450 does not swap)
+            float const absRot = std::fabs(o.rot);
+            o.rotationAligned = (absRot == 90.f || absRot == 270.f) ? 1 : 0;
+
+            // a negative scale leaves an unrotated hitbox with no size, with or without the level's "fix negative scale" option
+            float const effSX = o.scaleX;
+            float const effSY = o.scaleY;
 
             // Transform base hitbox offset by flip, scale, and rotation (GD +rot is clockwise)
             if (baseBoxX != 0.f || baseBoxY != 0.f) {
                 float const bx = baseBoxX * std::fabs(o.scaleX) * (o.flipX ? -1.f : 1.f);
                 float const by = baseBoxY * std::fabs(o.scaleY) * (o.flipY ? -1.f : 1.f);
-                float const rad = -o.rot * 0.017453292f;
-                float const cs = std::cos(rad);
-                float const sn = std::sin(rad);
-                o.boxOffX = bx * cs - by * sn;
-                o.boxOffY = bx * sn + by * cs;
+                // the x axis turns with rotation Y, the y axis with rotation X
+                float const radX = -o.rotY * 0.017453292f;
+                float const radY = -o.rotX * 0.017453292f;
+                o.boxOffX = bx * std::cos(radX) - by * std::sin(radY);
+                o.boxOffY = bx * std::sin(radX) + by * std::cos(radY);
             }
 
-            float w = std::fabs(o.scaleX) * o.width * o.sws;
-            float h = std::fabs(o.scaleY) * o.height * o.shs;
+            float w = effSX * o.width * o.sws;
+            float h = effSY * o.height * o.shs;
             if (o.rotationAligned) std::swap(w, h);
+            bool const degenerate = (w <= 0.f || h <= 0.f);
+            float const rx = static_cast<float>(o.posX) + o.boxOffX - w * 0.5f;
+            float const ry = static_cast<float>(o.posY) + o.boxOffY - h * 0.5f;
             if (w < 0.f) w = 0.f;
             if (h < 0.f) h = 0.f;
-            o.rect = Rect{static_cast<float>(o.posX) + o.boxOffX - w * 0.5f,
-                          static_cast<float>(o.posY) + o.boxOffY - h * 0.5f, w, h};
+            o.rect = Rect{rx, ry, w, h};
 
             // Compute OBB if object is rotated off 90-degree axes or uses outer OBB
-            float const absMod90 = std::fmod(std::fabs(o.rot), 90.f);
-            bool const offAxis = (absMod90 > 1e-3f && std::fabs(absMod90 - 90.f) > 1e-3f);
-            if ((o.useOuterOb || offAxis) && o.radius <= 0.f) {
+            // the game looks at the whole degrees only: 90.9 still counts as straight
+            bool const offAxis = static_cast<int>(o.rot) % 90 != 0;
+            bool const hasOuter = (o.useOuterOb || offAxis) && o.radius <= 0.f;
+            if (degenerate && !(hasOuter && offAxis)) {
+                o.useOuterOb = 0;
+                o.hasObb = 0;
+            } else if (hasOuter) {
                 o.useOuterOb = 1;
                 float const rad = -o.rot * 0.017453292f;
                 float const sn = std::sin(rad);
                 float const cs = std::cos(rad);
-                float const hw = (o.sws * o.width * std::fabs(o.scaleX)) * 0.5f;
-                float const hh = (o.shs * o.height * std::fabs(o.scaleY)) * 0.5f;
+                float const hw = (o.sws * o.width * effSX) * 0.5f;
+                float const hh = (o.shs * o.height * effSY) * 0.5f;
                 float const wx = cs * hw, wy = sn * hw;
                 float const hx = -sn * hh, hy = cs * hh;
                 float const cx = static_cast<float>(o.posX) + o.boxOffX;
@@ -510,8 +520,10 @@ namespace ap::sim {
         w.maxGameplayY = 2790.f;
         w.hasEndPortal = true;
         w.hasTriggerData = true;
+        w.areaParExported = true;
         w.moveOptExported = true;
         w.enterExported = true;
+        w.enable22 = false;
         w.startX = 0.f;
         w.startY = 105.f;
 
@@ -565,6 +577,8 @@ namespace ap::sim {
                     case 8: w.startDual = (iv != 0); break;
                     case 10: w.twoPlayer = (iv != 0); break;
                     case 11: w.startFlipped = (iv != 0); break;
+                    case 20: w.startReverse = (iv != 0); break;
+                    case 21: w.startFreeMode = (iv != 0); break;
                     case 22: w.platformer = (iv != 0); break;
                     case 23: w.camClampA = (iv != 0); break;
                     case 24: w.camClampB = (iv != 0); break;
@@ -575,23 +589,26 @@ namespace ap::sim {
                     case 32: w.fixGravityBug = (iv != 0); break;
                     case 33: w.fixNegativeScale = (iv != 0); break;
                     case 34: w.fixRobotJump = (iv != 0); break;
-                    case 36: w.spawnGroup = (iv != 0); break;
+                    case 36: w.spawnGroup = iv; break;
                     case 37: w.ySection = (iv != 0); break;
                     case 38: w.sortGroups = (iv != 0); break;
                     case 39: w.fixRadiusCollision = (iv != 0); break;
                     case 40: w.enable22 = (iv != 0); break;
                     case 41: w.allowStaticRotate = (iv != 0); break;
                     case 42: w.reverseSync = (iv != 0); break;
+                    case 48: w.enableImpulseFix = (iv != 0); break;
                     case 45: w.decreaseBoostSlide = (iv != 0); break;
                     default: break;
                 }
             }
             if (w.platformer) w.ySection = true;
+            w.camUnk322a = true;  // on in every level the game exported
         }
 
         // 2. Parse object records after the first ';'
         int nextUid = 12;
         float maxObjX = 0.f;
+        float maxObjY = 0.f;
         std::vector<int> unknownSample;
         std::vector<std::pair<int, int>> groupParents;  // (group, objIdx)
         std::vector<int> blueTpIndices;
@@ -605,10 +622,11 @@ namespace ap::sim {
             pos = end;
             if (objStr.empty()) continue;
 
-            // Quick scan for key 1 (object ID) and key 2 (x) before full parse
+            // Quick scan for key 1 (object ID), key 2 (x), key 3 (y), and whether it has groups/parent roles
             int oid = -1;
             double ox = 0.0, oy = 0.0;
             bool haveX = false;
+            bool maybeGrouped = false;
             {
                 size_t i = 0;
                 while (i < objStr.size()) {
@@ -621,29 +639,36 @@ namespace ap::sim {
                     if (fk == "1") oid = parseIntFast(fv, -1);
                     else if (fk == "2") { ox = parseDoubleFast(fv, 0.0); haveX = true; }
                     else if (fk == "3") oy = parseDoubleFast(fv, 0.0);
+                    else if (fk == "57" || fk == "34" || fk == "274" || fk == "279") maybeGrouped = true;
                     i = c2 + 1;
-                    if (oid >= 0 && haveX && oy != 0.0) break;
                 }
             }
             if (oid <= 0) continue;
             ++res.objectCount;
             if (haveX && static_cast<float>(ox) > maxObjX) maxObjX = static_cast<float>(ox);
+            if (static_cast<float>(oy + 90.0) > maxObjY) maxObjY = static_cast<float>(oy + 90.0);
 
             // Editor StartPos object (id 31): not an active gameplay object from tick 0
             if (oid == 31) continue;
 
+            static constexpr GdObjSpec kDecoSpec{0, Decoration, 0, 0, 0, 0u, 30.f, 30.f, 30.f, 30.f, 1.f, 1.f, 0.f, 0.f, 0.f};
             GdObjSpec const* spec = findGdObjSpec(oid);
             if (!spec) {
                 if (isKnownGdDeco(oid)) {
-                    ++w.skippedDeco;
+                    if (!maybeGrouped) {
+                        ++w.skippedDeco;
+                        continue;
+                    }
+                    // Keep grouped/parent decoration objects (e.g. id=1764 rotation centers, move/teleport targets)
+                    spec = &kDecoSpec;
                 } else {
                     ++res.unsupportedObjects;
                     if (unknownSample.size() < 8 &&
                         std::find(unknownSample.begin(), unknownSample.end(), oid) == unknownSample.end()) {
                         unknownSample.push_back(oid);
                     }
+                    continue;
                 }
-                continue;
             }
 
             // Skip pure-decoration entries that have no groups/triggers
@@ -669,10 +694,10 @@ namespace ap::sim {
             o.iceBlock = (spec->flags >> 19) & 1u;
             o.useOuterOb = (spec->flags >> 27) & 1u;
 
-            // Default EffectGameObject trigger params (matching GD's EffectGameObject constructor)
+            // Default EffectGameObject trigger params (matching GD's k4 key 10 default: 0, except Random trigger 1912 chance = 50)
             if (o.cls == 1) {
                 auto& ot = w.trigMut(o);
-                ot.duration = 0.5f;
+                ot.duration = (oid == 1912) ? 50.f : 0.f;
                 ot.easingRate = 2.f;
                 ot.moveModX = 1.f;
                 ot.moveModY = 1.f;
@@ -686,11 +711,28 @@ namespace ap::sim {
                 if (o.type == DashRing || o.type == GravityDashRing) ot.dashSpeed = 1.f;
             }
 
+            // orbs, speed portals and the blue teleport portal react to touch even in old levels that leave key 11 out
+            switch (oid) {
+                case 36: case 84: case 141: case 1022: case 1330: case 1333: case 1594: case 1704: case 1751: case 3004: case 3027:
+                case 200: case 201: case 202: case 203: case 1334: case 747: o.touchTriggered = 1; break;
+                default: break;
+            }
+
+            bool const isTeleportObj = (oid == 747 || oid == 749 || oid == 2902 || oid == 3022 || oid == 3027 || oid == 2064);
+
+            bool const isForceBlock = (oid == 2069 || oid == 3645);
+            bool const isDash = (o.type == DashRing || o.type == GravityDashRing);
+            bool const isRotateGameplay = (oid == ObjId::RotateGameplayTrigger);
+            if (isRotateGameplay) w.trigMut(o).rgFlags = 64;
+            if (oid == 1811 || oid == 1611) w.trigMut(o).countMult = 1.f;
+            if (oid == 1346) o.aimExt = true;
+
             float rawScale = 1.f;
             bool hasScaleX = false, hasScaleY = false;
-            bool hasRotX = false, hasRotY = false;
+            bool hasRot = false, hasRotX = false, hasRotY = false;
             bool hasGroups = false;
             std::vector<int> localRemap;
+            std::vector<int> localParentGroups;
 
             size_t i = 0;
             while (i < objStr.size()) {
@@ -704,12 +746,12 @@ namespace ap::sim {
                 if (k < 0) continue;
 
                 switch (k) {
-                    case 2: o.posX = parseDoubleFast(fv, 0.0); o.x = static_cast<float>(o.posX); break;
-                    case 3: o.posY = parseDoubleFast(fv, 0.0) + 90.0; o.y = static_cast<float>(o.posY); break;
+                    case 2: o.posX = static_cast<float>(parseDoubleFast(fv, 0.0)); o.x = static_cast<float>(o.posX); break;
+                    case 3: o.posY = static_cast<float>(parseDoubleFast(fv, 0.0)) + 90.f; o.y = static_cast<float>(o.posY); break;
                     case 4: o.flipX = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 5: o.flipY = (parseIntFast(fv) != 0) ? 1 : 0; break;
-                    case 6: o.rot = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 10: if (o.cls == 1) w.trigMut(o).duration = static_cast<float>(parseDoubleFast(fv, 0.5)); break;
+                    case 6: o.rot = static_cast<float>(parseDoubleFast(fv, 0.0)); hasRot = true; break;
+                    case 10: if (o.cls == 1) w.trigMut(o).duration = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
                     case 11: o.touchTriggered = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 13: o.activated = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 28: if (o.cls == 1) w.trigMut(o).mvX = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
@@ -719,6 +761,7 @@ namespace ap::sim {
                     case 34: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_GroupParent; break;
                     case 51: if (o.cls == 1) w.trigMut(o).targetGroup = parseIntFast(fv); break;
                     case 54: w.trigMut(o).tpYOffset = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 55: if (isTeleportObj) o.tpEase = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 56: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_ActivateGroup; break;
                     case 57: {
                         size_t gp = 0;
@@ -765,8 +808,15 @@ namespace ap::sim {
                     case 104: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_CountMulti; break;
                     case 105: if (o.cls == 1) w.trigMut(o).fyMaxSpeed = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
                     case 108: w.trigMut(o).linkedGroup = parseIntFast(fv); break;
-                    case 111: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_DualMode; break;
+                    case 111:
+                        if (parseIntFast(fv) != 0) {
+                            if (o.trigger) o.tflags |= Obj::TF_DualMode;
+                            if (o.cls == 1) w.trigMut(o).camFlags |= 1;
+                        }
+                        break;
                     case 115: o.ord = parseIntFast(fv); break;
+                    case 116: o.hasNoEffects = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 123: o.animOnTrigger = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 117: o.reverse = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 120: if (o.cls == 1) w.trigMut(o).timeWarpMod = static_cast<float>(parseDoubleFast(fv, 1.0)); break;
                     case 121: o.noTouch = (parseIntFast(fv) != 0) ? 1 : 0; break;
@@ -786,21 +836,41 @@ namespace ap::sim {
                     case 144: if (o.cls == 1) w.trigMut(o).moveModY = static_cast<float>(parseDoubleFast(fv, 1.0)); break;
                     case 148: if (o.cls == 1) w.trigMut(o).gravityValue = static_cast<float>(parseDoubleFast(fv, 1.0)); break;
                     case 149: w.trigMut(o).force = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 150: w.trigMut(o).forceMin = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 151: w.trigMut(o).forceMax = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 161: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 1; if (m == 1) w.trigMut(o).optValues |= 1; } } break;
+                    case 160: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 1; if (m == 1) w.trigMut(o).optValues |= 1; } } break;
                     case 165: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 2; if (m == 1) w.trigMut(o).optValues |= 2; } } break;
                     case 170: o.channel = parseIntFast(fv); break;
-                    case 173: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 8; if (m == 1) w.trigMut(o).optValues |= 8; } } break;
-                    case 193: o.nonStickY = (parseIntFast(fv) != 0) ? 1 : 0; break;
-                    case 195: o.extraSticky = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 593: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 8; if (m == 1) w.trigMut(o).optValues |= 8; } } break;
+                    case 193: o.gripSlope = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 495: o.extraSticky = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 198: if (o.cls == 1) w.trigMut(o).touchPlayerMode = parseIntFast(fv); break;
                     case 199: if (oid == ObjId::OptionsTrigger) { int const m = parseIntFast(fv); if (m == 1 || m == -1 || m == 2) { w.trigMut(o).optFlags |= 4; if (m == 1) w.trigMut(o).optValues |= 4; } } break;
                     case 200: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_TargetP2; break;
-                    case 201: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_DynamicBlock; break;
+                    case 201: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_FollowCPP; break;
+                    case 274: {
+                        size_t pg = 0;
+                        while (pg < fv.size()) {
+                            size_t dot = fv.find('.', pg);
+                            if (dot == std::string_view::npos) dot = fv.size();
+                            int const gid = parseIntFast(fv.substr(pg, dot - pg), 0);
+                            if (gid > 0 && gid <= 9999) localParentGroups.push_back(gid);
+                            pg = dot + 1;
+                        }
+                        break;
+                    }
                     case 279: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_AreaParent; break;
-                    case 289: o.dontBoostY = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 284: o.singlePTouch = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 289: o.nonStickY = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 343: o.enterChannel = static_cast<short>(parseIntFast(fv)); break;
+                    case 345: if (isTeleportObj) o.tpStaticForce = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 346: if (isTeleportObj) w.trigMut(o).tpStaticForceV = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 347: if (isTeleportObj) o.tpRedirectForce = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 348: if (isTeleportObj) w.trigMut(o).tpRedirectMin = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 349: if (isTeleportObj) w.trigMut(o).tpRedirectMax = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 350: if (isTeleportObj) w.trigMut(o).tpRedirectMod = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 351: if (isTeleportObj) o.tpSaveOffset = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 352: if (isTeleportObj) o.tpIgnoreX = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 353: if (isTeleportObj) o.tpIgnoreY = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 354: if (isTeleportObj) w.trigMut(o).tpGravity = parseIntFast(fv); break;
                     case 356: o.scaleStick = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 371: if (o.cls == 1) w.trigMut(o).zoom = static_cast<float>(parseDoubleFast(fv, 1.0)); break;
                     case 394: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_DirSnap; break;
@@ -809,7 +879,7 @@ namespace ap::sim {
                     case 397: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_Dynamic; break;
                     case 401: if (o.cls == 1) w.trigMut(o).rotTarget = parseIntFast(fv); break;
                     case 402: if (o.cls == 1) w.trigMut(o).rotOffset = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 441: if (o.cls == 1) w.trigMut(o).controlID = parseIntFast(fv); break;
+                    case 441: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_SpawnOrdered; break;
                     case 442: {
                         size_t rp = 0;
                         while (rp < fv.size()) {
@@ -820,34 +890,76 @@ namespace ap::sim {
                         }
                         break;
                     }
-                    case 447: if (o.cls == 1) w.trigMut(o).spawnDelayRange = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
-                    case 456: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_SpawnOrdered; break;
+                    case 556: if (oid == 1268) w.trigMut(o).spawnDelayRange = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 443: if (isTeleportObj) o.tpStaticForceAdd = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 510: if (isTeleportObj) o.tpSnapGround = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 591: if (isTeleportObj) o.tpRedirectDash = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 78: if (o.cls == 1 && parseIntFast(fv) != 0) o.tflags |= Obj::TF_SubtractCount; break;
+                    case 381: if (o.cls == 1 && parseIntFast(fv) != 0) o.tflags |= Obj::TF_PickupItem; break;
+                    case 382: if (o.cls == 1 && parseIntFast(fv) != 0) o.tflags |= Obj::TF_CollectToggle; break;
+                    case 383: if (o.cls == 1) w.trigMut(o).collectPoints = parseIntFast(fv); break;
+                    // rotate gameplay trigger
+                    case 166: if (isRotateGameplay) w.trigMut(o).rgMove = parseIntFast(fv); break;
+                    case 167: if (isRotateGameplay) w.trigMut(o).rgGround = parseIntFast(fv); break;
+                    case 168: if (isRotateGameplay && parseIntFast(fv) != 0) w.trigMut(o).rgFlags |= 1; break;
+                    case 169: if (isRotateGameplay && parseIntFast(fv) != 0) w.trigMut(o).rgFlags |= 2; break;
+                    case 171: if (isRotateGameplay && parseIntFast(fv) != 0) w.trigMut(o).rgFlags |= 4; break;
+                    case 172: if (isRotateGameplay && parseIntFast(fv) != 0) w.trigMut(o).rgFlags |= 8; break;
+                    case 173: if (isRotateGameplay) w.trigMut(o).rgChannel = parseIntFast(fv); break;
+                    case 582: if (isRotateGameplay) w.trigMut(o).rgModX = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 583: if (isRotateGameplay) w.trigMut(o).rgModY = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 464: if (isTeleportObj) o.tpInstantCam = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 504: o.ringSpawnOnly = (parseIntFast(fv) != 0) ? 1 : 0; break;
-                    case 506: o.claimTouch = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 445: o.claimTouch = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 496: o.dontBoostY = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 511: o.extendedCollision = (parseIntFast(fv) != 0) ? 1 : 0; break;
                     case 509: o.dontBoostX = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 446: o.material = static_cast<decltype(o.material)>(parseIntFast(fv)); break;
+                    case 403: if (o.cls == 1) w.trigMut(o).dynEasing = parseIntFast(fv); break;
+                    case 449: if (o.cls == 1) w.trigMut(o).countMult = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 516: if (o.cls == 1) w.trigMut(o).rotMinX = parseIntFast(fv); break;
+                    case 517: if (o.cls == 1) w.trigMut(o).rotMinY = parseIntFast(fv); break;
+                    case 518: if (o.cls == 1) w.trigMut(o).rotMaxX = parseIntFast(fv); break;
+                    case 519: if (o.cls == 1) w.trigMut(o).rotMaxY = parseIntFast(fv); break;
+                    case 526: if (isForceBlock) w.trigMut(o).forceMin = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 527: if (isForceBlock) w.trigMut(o).forceMax = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 528: if (isForceBlock) o.forceRelative = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 529: if (isForceBlock) o.forceRange = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 530: if (isForceBlock) w.trigMut(o).forceKey = parseIntFast(fv); break;
+                    case 586: if (isDash) w.trigMut(o).dashSpeed = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 587: if (isDash) o.allowCollide = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 588: if (isDash) w.trigMut(o).endBoost = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 589: if (isDash) o.stopSlide = (parseIntFast(fv) != 0) ? 1 : 0; break;
+                    case 590: if (isDash) w.trigMut(o).maxDuration = static_cast<float>(parseDoubleFast(fv, 0.0)); break;
+                    case 534: if (o.cls == 1) w.trigMut(o).controlID = parseIntFast(fv); break;
                     case 535: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_TargetControlID; break;
-                    case 539: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 1; } break;
-                    case 540: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 2; } break;
-                    case 541: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 4; } break;
-                    case 542: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 8; } break;
+                    case 540: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 1; } break;
+                    case 541: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 2; } break;
+                    case 542: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 4; } break;
+                    case 543: if (oid == 1932) { w.trigMut(o).optFlags |= 16; if (parseIntFast(fv) != 0) w.trigMut(o).optFlags |= 8; } break;
                     case 544: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_Silent; break;
-                    case 556: if (parseIntFast(fv) != 0) o.tflags |= Obj::TF_ResetRemap; break;
+                    case 581: if (oid == 1268 && parseIntFast(fv) != 0) o.tflags |= Obj::TF_ResetRemap; break;
                     case 580: if (o.cls == 1) w.trigMut(o).stopCmd = parseIntFast(fv); break;
                     default: break;
                 }
             }
 
-            // In GD, key 121 (noTouch) turns solid/hazard/orb objects into non-colliding Decoration
-            if (o.noTouch && o.type != Modifier) o.type = Decoration;
+            // key 121 (no touch) turns every object, triggers and speed portals included, into decoration
+            if (o.noTouch) {
+                o.type = Decoration;
+                o.decoration = 1;
+            }
 
             // Pure decoration without groups/parent roles can be skipped to keep WASM memory lean
-            if (o.type == Decoration && o.cls != 1 && !hasGroups && !(o.tflags & (Obj::TF_GroupParent | Obj::TF_AreaParent))) {
+            if (o.type == Decoration && o.cls != 1 && !hasGroups && localParentGroups.empty() &&
+                !(o.tflags & (Obj::TF_GroupParent | Obj::TF_AreaParent))) {
                 ++w.skippedDeco;
                 continue;
             }
 
             if (!hasScaleX) o.scaleX = rawScale;
             if (!hasScaleY) o.scaleY = rawScale;
+            if (!hasRot && hasRotX) o.rot = o.rotX;
             if (!hasRotX) o.rotX = o.rot;
             if (!hasRotY) o.rotY = o.rot;
             o.startX = o.x;
@@ -874,6 +986,7 @@ namespace ap::sim {
             }
 
             int const objIdx = static_cast<int>(w.objs.size());
+            for (int pg : localParentGroups) groupParents.emplace_back(pg, objIdx);
             if (o.tf(Obj::TF_GroupParent) && hasGroups) {
                 for (short g : w.groupsOf(o)) groupParents.emplace_back(static_cast<int>(g), objIdx);
             }
@@ -932,6 +1045,9 @@ namespace ap::sim {
                     w.exportParents[static_cast<size_t>(g)] = idx;
             }
         }
+
+        // Level ceiling height: GD sets m_maxGameplayY = max(2790, maxObjY + 390) when dynamic level height (kA37) is enabled
+        w.maxGameplayY = w.ySection ? std::max(2790.f, maxObjY + 390.f) : 2790.f;
 
         // Level length: GD places the end wall at max(lastObjectX + 340, 570)
         float const derivedLen = std::max(570.f, maxObjX + 340.f);

@@ -26,6 +26,9 @@
 
 namespace {
 
+    // loadMacro: find the frame offset by itself
+    constexpr int kAutoFrameOffset = INT32_MIN;
+
     std::string jsonEscape(std::string_view s) {
         std::string out;
         out.reserve(s.size() + 8);
@@ -74,6 +77,9 @@ namespace {
         std::string levelWarning;
 
         double tps = 240.0;
+        enum SeedMode { SeedNone = 0, SeedOnReset = 1, SeedEveryTick = 2 };
+        int seedMode = SeedNone;
+        uint32_t seed = 0;
         std::vector<uint8_t> plan;
         std::vector<uint8_t> platMove;  // bit 0: p1 left, bit 1: p1 right, bit 2: p2 left, bit 3: p2 right
         int totalTicks = 0;
@@ -126,6 +132,12 @@ namespace {
             }
             size_t const want = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
             if (rgba.size() != want) rgba.assign(want, 0);
+        }
+
+        // one tick, with the random seed a bot holds fixed (see loadMacro)
+        void step(ap::sim::Game& g, uint8_t b) const {
+            if (seedMode == SeedEveryTick) g.rng = seed;
+            ap::sim::stepTick(g, b);
         }
 
         void applyPlatformerInput(ap::sim::Game&, int) {
@@ -236,7 +248,8 @@ namespace {
         }
 
         char const* loadMacro(double framerate, int32_t const* frames, uint8_t const* players,
-                              uint8_t const* buttons, uint8_t const* downs, int count) {
+                              uint8_t const* buttons, uint8_t const* downs, int count,
+                              int frameOffset, uint32_t macroSeed, int macroSeedMode) {
             if (!hasLevel) {
                 lastJson = "{\"ok\":false,\"error\":\"no level loaded\"}";
                 return lastJson.c_str();
@@ -253,6 +266,9 @@ namespace {
             tps = framerate;
             world.setTps(tps);
             setupGame(startGame, world);
+            seed = macroSeed;
+            seedMode = std::clamp(macroSeedMode, 0, 2);
+            if (seedMode != SeedNone) startGame.rng = seed;
 
             std::vector<ap::sim::InputEvent> jumpEvents;
             jumpEvents.reserve(static_cast<size_t>(count));
@@ -280,11 +296,16 @@ namespace {
             constexpr int kMaxSimTicks = 2000000;
             int const simCap = std::min(kMaxSimTicks, std::max(static_cast<int>(std::ceil(tps * 10.0)), maxFrame + tailPad));
 
-            plan = ap::sim::routeOf(jumpEvents, simCap);
-            if (static_cast<int>(plan.size()) < simCap) {
-                uint8_t const lastHeld = plan.empty() ? 0 : static_cast<uint8_t>(plan.back() & 3u);
-                plan.resize(static_cast<size_t>(simCap), lastHeld);
-            }
+            // the clicks of the macro, moved by offset frames
+            auto const buildPlan = [&](int offset) {
+                auto moved = jumpEvents;
+                for (auto& ev : moved) ev.tick = std::max(0, ev.tick + offset);
+                plan = ap::sim::routeOf(moved, simCap);
+                if (static_cast<int>(plan.size()) < simCap) {
+                    uint8_t const lastHeld = plan.empty() ? 0 : static_cast<uint8_t>(plan.back() & 3u);
+                    plan.resize(static_cast<size_t>(simCap), lastHeld);
+                }
+            };
 
             platMove.clear();
             if (world.platformer && hasPlat) {
@@ -312,51 +333,76 @@ namespace {
             }
 
             // Fast pre-pass to determine exact end tick (death / complete / last input + short tail) and collect trajectory
-            allX1.clear(); allY1.clear(); allX2.clear(); allY2.clear();
-            allDual.clear(); allBtn.clear();
-            clicks.clear(); swifts.clear();
-            allX1.reserve(static_cast<size_t>(simCap) + 1);
-            allY1.reserve(static_cast<size_t>(simCap) + 1);
-            allX2.reserve(static_cast<size_t>(simCap) + 1);
-            allY2.reserve(static_cast<size_t>(simCap) + 1);
-            allDual.reserve(static_cast<size_t>(simCap) + 1);
-            allBtn.reserve(static_cast<size_t>(simCap) + 1);
-
-            ap::sim::Game g = startGame;
-            bool prevH1 = false, prevH2 = false;
             int endTick = 0;
-            for (int t = 0; t <= simCap; ++t) {
-                uint8_t const b = t < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(t)] : 0;
-                allX1.push_back(g.p1.x);
-                allY1.push_back(g.p1.y);
-                allX2.push_back(g.p2.x);
-                allY2.push_back(g.p2.y);
-                allDual.push_back(g.isDualMode ? 1 : 0);
-                allBtn.push_back(b);
-                endTick = t;
+            bool died = false;
+            auto const prePass = [&](int offset) {
+                buildPlan(offset);
+                allX1.clear(); allY1.clear(); allX2.clear(); allY2.clear();
+                allDual.clear(); allBtn.clear();
+                clicks.clear(); swifts.clear();
+                allX1.reserve(static_cast<size_t>(simCap) + 1);
+                allY1.reserve(static_cast<size_t>(simCap) + 1);
+                allX2.reserve(static_cast<size_t>(simCap) + 1);
+                allY2.reserve(static_cast<size_t>(simCap) + 1);
+                allDual.reserve(static_cast<size_t>(simCap) + 1);
+                allBtn.reserve(static_cast<size_t>(simCap) + 1);
 
-                bool const h1 = (b & 1u) != 0;
-                bool const h2 = world.twoPlayer ? ((b & 2u) != 0) : h1;
-                ap::sim::SwiftSeq const* sw = ap::sim::swiftOf(b);
-                if (sw && !sw->p1.empty()) {
-                    swifts.push_back({t, g.p1.x, g.p1.y, false, ap::render::detail::swiftTag(sw->p1)});
-                } else if (h1 != prevH1) {
-                    clicks.push_back({t, g.p1.x, g.p1.y, h1, false});
-                }
-                if (g.isDualMode) {
-                    bool const sameSpot = !world.twoPlayer && std::hypot(g.p1.x - g.p2.x, g.p1.y - g.p2.y) < 12.f;
-                    std::string_view const sw2 = sw ? (world.twoPlayer ? std::string_view(sw->p2) : std::string_view(sw->p1)) : std::string_view{};
-                    if (!sameSpot) {
-                        if (!sw2.empty()) swifts.push_back({t, g.p2.x, g.p2.y, true, ap::render::detail::swiftTag(sw2)});
-                        else if (h2 != prevH2) clicks.push_back({t, g.p2.x, g.p2.y, h2, true});
+                ap::sim::Game g = startGame;
+                bool prevH1 = false, prevH2 = false;
+                endTick = 0;
+                for (int t = 0; t <= simCap; ++t) {
+                    uint8_t const b = t < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(t)] : 0;
+                    allX1.push_back(g.p1.x);
+                    allY1.push_back(g.p1.y);
+                    allX2.push_back(g.p2.x);
+                    allY2.push_back(g.p2.y);
+                    allDual.push_back(g.isDualMode ? 1 : 0);
+                    allBtn.push_back(b);
+                    endTick = t;
+
+                    bool const h1 = (b & 1u) != 0;
+                    bool const h2 = world.twoPlayer ? ((b & 2u) != 0) : h1;
+                    ap::sim::SwiftSeq const* sw = ap::sim::swiftOf(b);
+                    if (sw && !sw->p1.empty()) {
+                        swifts.push_back({t, g.p1.x, g.p1.y, false, ap::render::detail::swiftTag(sw->p1)});
+                    } else if (h1 != prevH1) {
+                        clicks.push_back({t, g.p1.x, g.p1.y, h1, false});
                     }
-                }
-                prevH1 = h1;
-                prevH2 = g.isDualMode ? h2 : false;
+                    if (g.isDualMode) {
+                        bool const sameSpot = !world.twoPlayer && std::hypot(g.p1.x - g.p2.x, g.p1.y - g.p2.y) < 12.f;
+                        std::string_view const sw2 = sw ? (world.twoPlayer ? std::string_view(sw->p2) : std::string_view(sw->p1)) : std::string_view{};
+                        if (!sameSpot) {
+                            if (!sw2.empty()) swifts.push_back({t, g.p2.x, g.p2.y, true, ap::render::detail::swiftTag(sw2)});
+                            else if (h2 != prevH2) clicks.push_back({t, g.p2.x, g.p2.y, h2, true});
+                        }
+                    }
+                    prevH1 = h1;
+                    prevH2 = g.isDualMode ? h2 : false;
 
-                if (g.died || g.completed || t == simCap) break;
-                applyPlatformerInput(g, t);
-                ap::sim::stepTick(g, b);
+                    if (g.died || g.completed || t == simCap) break;
+                    applyPlatformerInput(g, t);
+                    step(g, b);
+                }
+                died = g.died;
+            };
+
+            // Bots do not agree on whether the first frame is 0 or 1. Without a given offset a macro that dies is also tried
+            // one frame earlier and one frame later, and the offset that lasts longest is kept.
+            bool const autoOffset = frameOffset == kAutoFrameOffset;
+            int usedOffset = autoOffset ? 0 : std::clamp(frameOffset, -1000, 1000);
+            prePass(usedOffset);
+            if (autoOffset && died) {
+                int bestEnd = endTick, last = 0;
+                for (int const offset : {-1, 1}) {
+                    prePass(offset);
+                    last = offset;
+                    if (!died || endTick > bestEnd) {
+                        bestEnd = endTick;
+                        usedOffset = offset;
+                    }
+                    if (!died) break;
+                }
+                if (last != usedOffset) prePass(usedOffset);
             }
 
             // Trim plan to actual run length
@@ -366,8 +412,9 @@ namespace {
             hasMacro = true;
             resetPlayback();
 
-            char buf[160];
-            std::snprintf(buf, sizeof buf, "{\"ok\":true,\"totalTicks\":%d,\"totalSeconds\":%.6f}", totalTicks, totalSeconds);
+            char buf[200];
+            std::snprintf(buf, sizeof buf, "{\"ok\":true,\"totalTicks\":%d,\"totalSeconds\":%.6f,\"dead\":%s,\"frameOffset\":%d}", totalTicks, totalSeconds,
+                          died ? "true" : "false", usedOffset);
             lastJson = buf;
             return lastJson.c_str();
         }
@@ -425,7 +472,7 @@ namespace {
                 uint8_t const b = curTick < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(curTick)] : 0;
                 noteInputTick(curTick, b, liveGame.isDualMode, tap1, tap2);
                 applyPlatformerInput(liveGame, curTick);
-                ap::sim::stepTick(liveGame, b);
+                step(liveGame, b);
                 ++curTick;
                 recordTrailIfDue(curTick, liveGame);
                 if ((curTick % camStride) == 0) updateCameraStep();
@@ -647,10 +694,11 @@ LP_EXPORT char const* lp_load_level(uintptr_t handle, char const* k4Str, int k4L
 }
 
 LP_EXPORT char const* lp_load_macro(uintptr_t handle, double framerate, int32_t const* frames,
-                                    uint8_t const* players, uint8_t const* buttons, uint8_t const* downs, int count) {
+                                    uint8_t const* players, uint8_t const* buttons, uint8_t const* downs, int count,
+                                    int frameOffset, uint32_t seed, int seedMode) {
     auto* s = reinterpret_cast<PreviewSession*>(handle);
     if (!s) return "{\"ok\":false,\"error\":\"disposed\"}";
-    return s->loadMacro(framerate, frames, players, buttons, downs, count);
+    return s->loadMacro(framerate, frames, players, buttons, downs, count, frameOffset, seed, seedMode);
 }
 
 LP_EXPORT void lp_set_options(uintptr_t handle, int width, int height, double playerHitboxThickness,
