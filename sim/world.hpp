@@ -285,6 +285,7 @@ namespace ap::sim {
         float boxOffX = 0;
         float boxOffY = 0;
         float radius = 0;
+        bool offsetKept = false;  // the game already keeps boxOffX and boxOffY from an earlier attempt
 
         float obbHx = 0;
         float obbHy = 0;

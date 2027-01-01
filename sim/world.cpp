@@ -375,7 +375,7 @@ namespace ap::sim {
             }
             bool const mayDyn = i < mayHaveDyn.size() && mayHaveDyn[i] != 0;
             bool const areaTgt = i < areaTarget.size() && areaTarget[i] != 0;
-            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && o.type != Decoration &&
+            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && o.type != Decoration &&
                 (hasMirror || mayDyn || areaTgt || (i < scaleTarget.size() && scaleTarget[i]))) {
                 offsetVaries[i] = 1;
                 anyOffsetVaries = true;
@@ -1746,6 +1746,12 @@ namespace ap::sim {
                     case kh("lnk"):
                         if (key == "lnk") { if (readOptNumber(p, end, d)) { tr.linkedGroup = static_cast<int>(d); hasTrig = true; } }
                         else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
+                    case kh("boxk"):
+                        if (key == "boxk") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.offsetKept = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
                         break;
                     case kh("mopt"):
                         if (key == "mopt") {
