@@ -1197,6 +1197,23 @@ namespace {
             if (!std::strcmp(a, "--render-to") && i + 1 < argc) { ap::render::parseBound(argv[++i], renderOpt.toPct, renderOpt.toTick); return true; }
             if (!std::strcmp(a, "--render-width") && i + 1 < argc) { renderOpt.width = std::atoi(argv[++i]); return true; }
             if (!std::strcmp(a, "--render-height") && i + 1 < argc) { renderOpt.height = std::atoi(argv[++i]); return true; }
+            if ((!std::strcmp(a, "--render-res") || !std::strcmp(a, "--render-resolution")) && i + 1 < argc) { ap::render::parseResolution(argv[++i], renderOpt); return true; }
+            if ((!std::strcmp(a, "--render-ppb") || !std::strcmp(a, "--render-px-per-block")) && i + 1 < argc) { renderOpt.pxPerBlock = std::atof(argv[++i]); return true; }
+            if ((!std::strcmp(a, "--render-ppc") || !std::strcmp(a, "--render-px-per-coord")) && i + 1 < argc) { renderOpt.pxPerCoord = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-split") || !std::strcmp(a, "--render-image-split")) { renderOpt.splitImage = true; return true; }
+            if (!std::strcmp(a, "--render-no-split")) { renderOpt.splitImage = false; return true; }
+            if ((!std::strcmp(a, "--render-ghost-freq") || !std::strcmp(a, "--render-ghost-every")) && i + 1 < argc) { renderOpt.ghostFreq = std::max(1, std::atoi(argv[++i])); return true; }
+            if (!std::strcmp(a, "--render-hitbox-trail")) {
+                renderOpt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+                return true;
+            }
+            if (!std::strcmp(a, "--render-no-hitbox-trail")) { renderOpt.hitboxTrail = false; return true; }
+            if ((!std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+                return true;
+            }
             if (!std::strcmp(a, "--render-fps") && i + 1 < argc) { renderOpt.fps = std::atoi(argv[++i]); return true; }
             if (!std::strcmp(a, "--render-speed") && i + 1 < argc) { renderOpt.speed = std::atof(argv[++i]); return true; }
             if (!std::strcmp(a, "--render-zoom") && i + 1 < argc) { renderOpt.zoom = std::atof(argv[++i]); return true; }
@@ -1206,6 +1223,8 @@ namespace {
             if (!std::strcmp(a, "--render-no-objects")) { renderOpt.showObjects = false; return true; }
             if (!std::strcmp(a, "--render-trail")) { renderOpt.showTrail = true; return true; }
             if (!std::strcmp(a, "--render-no-trail")) { renderOpt.showTrail = false; return true; }
+            if (!std::strcmp(a, "--render-inputs")) { renderOpt.showInputs = true; return true; }
+            if (!std::strcmp(a, "--render-no-inputs")) { renderOpt.showInputs = false; return true; }
             if (!std::strcmp(a, "--render-hud")) { renderOpt.showHud = true; return true; }
             if (!std::strcmp(a, "--render-no-hud")) { renderOpt.showHud = false; return true; }
             if (!std::strcmp(a, "--render-no-ghosts")) { renderOpt.showMovingGhosts = false; return true; }
@@ -2575,6 +2594,28 @@ namespace {
                 renderOpt.width = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--render-height") && i + 1 < argc)
                 renderOpt.height = std::atoi(argv[++i]);
+            else if ((!std::strcmp(argv[i], "--render-res") || !std::strcmp(argv[i], "--render-resolution")) && i + 1 < argc)
+                ap::render::parseResolution(argv[++i], renderOpt);
+            else if ((!std::strcmp(argv[i], "--render-ppb") || !std::strcmp(argv[i], "--render-px-per-block")) && i + 1 < argc)
+                renderOpt.pxPerBlock = std::atof(argv[++i]);
+            else if ((!std::strcmp(argv[i], "--render-ppc") || !std::strcmp(argv[i], "--render-px-per-coord")) && i + 1 < argc)
+                renderOpt.pxPerCoord = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-split") || !std::strcmp(argv[i], "--render-image-split"))
+                renderOpt.splitImage = true;
+            else if (!std::strcmp(argv[i], "--render-no-split"))
+                renderOpt.splitImage = false;
+            else if ((!std::strcmp(argv[i], "--render-ghost-freq") || !std::strcmp(argv[i], "--render-ghost-every")) && i + 1 < argc)
+                renderOpt.ghostFreq = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(argv[i], "--render-hitbox-trail")) {
+                renderOpt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                    renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if (!std::strcmp(argv[i], "--render-no-hitbox-trail"))
+                renderOpt.hitboxTrail = false;
+            else if ((!std::strcmp(argv[i], "--render-hitbox-trail-freq") || !std::strcmp(argv[i], "--render-trail-freq")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            }
             else if (!std::strcmp(argv[i], "--render-fps") && i + 1 < argc)
                 renderOpt.fps = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--render-speed") && i + 1 < argc)
@@ -2587,6 +2628,8 @@ namespace {
                 renderOpt.showObjects = false;
             else if (!std::strcmp(argv[i], "--render-no-trail"))
                 renderOpt.showTrail = false;
+            else if (!std::strcmp(argv[i], "--render-no-inputs"))
+                renderOpt.showInputs = false;
             else if (!std::strcmp(argv[i], "--render-no-hud"))
                 renderOpt.showHud = false;
             else if (!std::strcmp(argv[i], "--render-no-ghosts"))
@@ -2704,8 +2747,9 @@ namespace {
             std::fprintf(stderr,
                          "usage: apsim render <level.objects.jsonl> [--route macro.txt|macro.gdr.json] [--tps N] "
                          "[--image out.png] [--video out.mp4] [--from pct%%|tick] [--to pct%%|tick] "
-                         "[--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
-                         "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--hud|--no-hud] "
+                         "[--ppb N | --ppc N] [--split] [--ghost-freq N] [--res 720|1080|1440|2160|4320] "
+                         "[--hitbox-trail [N] | --hitbox-trail-freq N] [--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
+                         "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--inputs|--no-inputs] [--hud|--no-hud] "
                          "[--no-ghosts] [--noclip] [--seed N] [--rec recording.jsonl]\n");
             return 2;
         }
@@ -2753,6 +2797,28 @@ namespace {
                 opt.width = std::atoi(argv[++i]);
             else if ((!std::strcmp(a, "--height") || !std::strcmp(a, "--render-height")) && i + 1 < argc)
                 opt.height = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--res") || !std::strcmp(a, "--resolution") || !std::strcmp(a, "--render-res") || !std::strcmp(a, "--render-resolution")) && i + 1 < argc)
+                ap::render::parseResolution(argv[++i], opt);
+            else if ((!std::strcmp(a, "--ppb") || !std::strcmp(a, "--px-per-block") || !std::strcmp(a, "--render-ppb")) && i + 1 < argc)
+                opt.pxPerBlock = std::atof(argv[++i]);
+            else if ((!std::strcmp(a, "--ppc") || !std::strcmp(a, "--px-per-coord") || !std::strcmp(a, "--px-per-unit") || !std::strcmp(a, "--render-ppc")) && i + 1 < argc)
+                opt.pxPerCoord = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--split") || !std::strcmp(a, "--image-split") || !std::strcmp(a, "--render-split"))
+                opt.splitImage = true;
+            else if (!std::strcmp(a, "--no-split") || !std::strcmp(a, "--render-no-split"))
+                opt.splitImage = false;
+            else if ((!std::strcmp(a, "--ghost-freq") || !std::strcmp(a, "--ghost-every") || !std::strcmp(a, "--render-ghost-freq")) && i + 1 < argc)
+                opt.ghostFreq = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(a, "--hitbox-trail") || !std::strcmp(a, "--render-hitbox-trail")) {
+                opt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                    opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if (!std::strcmp(a, "--no-hitbox-trail") || !std::strcmp(a, "--render-no-hitbox-trail"))
+                opt.hitboxTrail = false;
+            else if ((!std::strcmp(a, "--hitbox-trail-freq") || !std::strcmp(a, "--trail-freq") || !std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
+                opt.hitboxTrail = true;
+                opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            }
             else if ((!std::strcmp(a, "--fps") || !std::strcmp(a, "--render-fps")) && i + 1 < argc)
                 opt.fps = std::atoi(argv[++i]);
             else if ((!std::strcmp(a, "--speed") || !std::strcmp(a, "--render-speed")) && i + 1 < argc)
@@ -2771,6 +2837,10 @@ namespace {
                 opt.showTrail = true;
             else if (!std::strcmp(a, "--no-trail") || !std::strcmp(a, "--render-no-trail"))
                 opt.showTrail = false;
+            else if (!std::strcmp(a, "--inputs") || !std::strcmp(a, "--render-inputs"))
+                opt.showInputs = true;
+            else if (!std::strcmp(a, "--no-inputs") || !std::strcmp(a, "--render-no-inputs"))
+                opt.showInputs = false;
             else if (!std::strcmp(a, "--hud") || !std::strcmp(a, "--render-hud"))
                 opt.showHud = true;
             else if (!std::strcmp(a, "--no-hud") || !std::strcmp(a, "--render-no-hud"))
