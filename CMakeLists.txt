@@ -62,7 +62,9 @@ add_library(${PROJECT_NAME} SHARED
     src/objwatch.cpp
     src/overlay.cpp
     src/recorder.cpp
+    src/ui/common.cpp
     src/ui/menu.cpp
+    src/ui/touch.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE src)

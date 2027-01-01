@@ -1,7 +1,8 @@
 {
 	"geode": "6.1.0",
 	"gd": {
-		"win": "2.2091"
+		"win": "2.2091",
+		"android": "2.2091"
 	},
 	"version": "v1.1.0",
 	"id": "danmu1ji.laplace",
@@ -25,48 +26,56 @@
 	"settings": {
 		"keys-title": {
 			"type": "title",
-			"name": "Keys"
+			"name": "Keys",
+			"platforms": ["win", "mac"]
 		},
 		"key-menu": {
 			"name": "Open the menu",
 			"description": "Opens the Laplace menu. Press again to close it.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F1"
 		},
 		"key-live": {
 			"name": "Find the path while playing",
 			"description": "In a level: the attempt restarts from the beginning and the bot plays it while it searches for the path alongside (the level only waits if the search falls behind). Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F2"
 		},
 		"key-edit": {
 			"name": "Edit the path",
 			"description": "While the bot plays (or a macro plays): stops the level. Left / A goes back one tick, Right / D plays one tick (hold to go faster); the jump button held while a tick plays is written in the path. Press again to let the bot go on from there.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F3"
 		},
 		"key-offline": {
 			"name": "Find the whole path first",
 			"description": "In a level: the game waits while the bot searches the whole level in the simulator, as fast as your CPU allows (like Fastest search), then plays the path it found. Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F4"
 		},
 		"key-play-macro": {
 			"name": "Play the macro",
 			"description": "Plays the current macro (the last path found, edited or loaded) from the start of the level.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F5"
 		},
 		"key-save-macro": {
 			"name": "Save the macro",
 			"description": "Saves the current macro in GDR format in the mod's save folder (macros/).",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F6"
 		},
 		"key-record-game": {
 			"name": "Record the game (bug reports)",
 			"description": "While you play: writes the exact player state and your inputs tick by tick (recordings/), plus the level's objects (levels/). Attach these files to bug reports. Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F7"
 		},
 		"progress-title": {
@@ -150,7 +159,7 @@
 		},
 		"search-time-limit": {
 			"name": "Offline search time budget (s)",
-			"description": "Past this time, the offline search stops and keeps the best partial path. 0 = unlimited (default): the search only stops when it has found a path or tried everything; pressing its key again (F4 by default) interrupts it.",
+			"description": "Past this time, the offline search stops and keeps the best partial path. 0 = unlimited (default): the search only stops when it has found a path or tried everything; starting it again interrupts it.",
 			"type": "int",
 			"default": 0,
 			"min": 0,

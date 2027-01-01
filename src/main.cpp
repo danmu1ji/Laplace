@@ -17,6 +17,7 @@
 #include "editor.hpp"
 #include "input_recorder.hpp"
 #include "ui/menu.hpp"
+#include "ui/touch.hpp"
 
 #include <Geode/Geode.hpp>
 #include <bit>
@@ -154,7 +155,7 @@ namespace {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
         } else if (engine.playing()) {
             ap::Overlay::setStatus(
-                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::keyName(ap::Action::Play))));
+                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::stopName(ap::Action::Play))));
         } else if (planner.phase() == SimPlanner::Phase::OfflineDone || planner.phase() == SimPlanner::Phase::OfflineFailed) {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
         } else {
@@ -296,6 +297,7 @@ void setupHasCompleted(){
     Engine::get().captureFresh(this);
     collectTransformCandidates(this);
     ap::Overlay::attach(this);
+    ap::ui::addFloatingButton(this);
     ap::Recorder::get().onLevelLoaded(this);
     SimPlanner::get().onLevelLoaded(this);
     ap::Editor::get().onLevelLoaded(this);
@@ -908,6 +910,7 @@ class $modify(APKeyboardDispatcher, CCKeyboardDispatcher){
 // builds the settings menu entries once the game has loaded
 $on_game(Loaded) {
     ap::tps_bypass::init(ap::Settings::get().configuredTps(), ap::Settings::get().tpsBypass);
+    if constexpr (ap::platform::kTouch) return;
     KeyboardInputEvent().listen([](KeyboardInputData& data) {
         auto& editor = ap::Editor::get();
         if (!editor.active()) return ListenerResult::Propagate;
