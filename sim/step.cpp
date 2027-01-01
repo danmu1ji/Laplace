@@ -1310,6 +1310,14 @@ namespace ap::sim {
         return out;
     }
 
+    // length of a whole or half step without the float rounding of dt
+    static double exactStepSeconds(World const& world, float timeWarp, double rounded) {
+        double const whole = static_cast<double>(std::min(timeWarp, 1.f)) / world.tps;
+        if (std::fabs(rounded - whole) < 1e-8) return whole;
+        if (std::fabs(rounded - whole * 0.5) < 1e-8) return whole * 0.5;
+        return rounded;
+    }
+
     // one physics step: inputs, triggers, players, collisions, rotation, camera
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps) {
         EventGameScope const evScope(&g);
@@ -1319,7 +1327,8 @@ namespace ap::sim {
         g.hazGap = 1e9f;
         g.rotAmb = false;
         double const dSec = static_cast<double>(dt) / 60.0;
-        g.levelTime += static_cast<double>(static_cast<float>(dSec));
+        // the game adds the step length as a double (GJBaseGameLayer::update), so 24 steps of 1/240 stay within its 0.1f
+        g.levelTime += g.world ? exactStepSeconds(*g.world, g.timeWarp, dSec) : dSec;
         g.time2 += dSec / static_cast<double>(g.timeWarp > 0.f ? g.timeWarp : 1.f);
         g.p1.totalTime = g.levelTime;
         g.p2.totalTime = g.levelTime;
