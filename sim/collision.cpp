@@ -779,8 +779,7 @@ namespace ap::sim {
             Rect const inner = playerInnerRect(self);
             if (intersectsRect(objectBox, inner)) {
                 if (!headSide || self.lastFlipTime == 0.0 ||
-                    (g.timingMargin ? 0.10000000149011612 - 2e-6 : 0.10000000149011612) <=
-                            self.totalTime - self.lastFlipTime) {
+                    0.10000000149011612 <= self.totalTime - self.lastFlipTime) {
                     if (self.isSpider) {
                         if (getMaxX(objectBox) < getMaxX(inner) && self.lastSpiderFlipTime != 0.0 &&
                             self.totalTime - self.lastSpiderFlipTime < 0.03999999910593033) {

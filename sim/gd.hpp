@@ -319,7 +319,6 @@ namespace ap::sim {
         float spikeX = 0.f;
         float spikeY = 0.f;
 
-        bool timingMargin = false;
         bool noclip = false;
         bool playerDied = false;
         float startX = 0;
@@ -518,7 +517,6 @@ namespace ap::sim {
             spikeVerified = src.spikeVerified;
             spikeX = src.spikeX;
             spikeY = src.spikeY;
-            timingMargin = src.timingMargin;
             noclip = src.noclip;
             playerDied = src.playerDied;
             startX = src.startX;

@@ -186,7 +186,6 @@ namespace ap::sim {
             Node& node = curBuckets[0].back();
             node.g = arenas[0].alloc();
             *node.g = *root.g;
-            node.g->timingMargin = true;
             node.owner = 0;
             node.parent = -1;
             node.action = static_cast<uint8_t>((root.g->p1Btn ? 1 : 0) | (root.g->p2Btn ? 2 : 0));

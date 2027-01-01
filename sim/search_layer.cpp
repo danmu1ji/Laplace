@@ -1299,7 +1299,6 @@ namespace ap::sim {
             bool ringSincePress;
         };
         Game probe = g0;
-        probe.timingMargin = true;
         Span span = lead->span;
         int cost = lead->cost;
         int frag = lead->frag;
