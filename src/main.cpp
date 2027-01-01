@@ -2,11 +2,12 @@
 // resets, deaths, inputs and keys, and decides how many physics steps the game plays per frame.
 
 #include "log.hpp"
-#include "offsets.hpp"
 #include "engine.hpp"
 #include "long_search.hpp"
 #include "macro.hpp"
 #include "overlay.hpp"
+#include "path_check.hpp"
+#include "platform/platform.hpp"
 #include "recorder.hpp"
 #include "settings.hpp"
 #include "simplanner.hpp"
@@ -16,8 +17,10 @@
 #include "editor.hpp"
 #include "input_recorder.hpp"
 #include "ui/menu.hpp"
+#include "ui/touch.hpp"
 
 #include <Geode/Geode.hpp>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <chrono>
@@ -90,24 +93,20 @@ namespace {
 
     // copies scale and rotation to the nodes of gameplay objects after every step
     void resyncGameplayObjects(GJBaseGameLayer* layer) {
-        auto const base = reinterpret_cast<uintptr_t>(layer);
-        int const count = *reinterpret_cast<int const*>(base + ap::offsets::kLayerAreaObjectCount);
-        if (count > 0) {
-            auto* const* areaObjects =
-                    *reinterpret_cast<GameObject* const* const*>(base + ap::offsets::kLayerAreaObjects);
-            for (int i = 0; i < count && areaObjects; ++i) {
-                if (GameObject* obj = areaObjects[i]; gameplayObject(obj)) {
-                    obj->setRRotation(0.f);
-                    obj->setRScale(1.f);
-                }
+        // objects moved by area triggers this step; the game itself copies them to their nodes on the visible frame only
+        auto const& areaObjects = layer->m_processedAreaObjects;
+        int const count = std::min(layer->m_processedAreaObjectsCount, static_cast<int>(areaObjects.size()));
+        for (int i = 0; i < count; ++i) {
+            if (GameObject* obj = areaObjects[static_cast<size_t>(i)]; gameplayObject(obj)) {
+                obj->setRRotation(0.f);
+                obj->setRScale(1.f);
             }
         }
         if (!s_tfLayer || static_cast<GJBaseGameLayer*>(s_tfLayer) != layer) return;
-        int const commandIndex = *reinterpret_cast<int const*>(base + ap::offsets::kLayerCommandIndex);
+        int const commandIndex = static_cast<int>(layer->m_gameState.m_commandIndex);
         for (GameObject* obj : s_tfCand) {
-            if (*reinterpret_cast<int const*>(reinterpret_cast<uintptr_t>(obj) + ap::offsets::kObjTransformStamp) ==
-                commandIndex)
-                obj->setRScale(1.f);
+            // m_unk4CC: command index of the last transform trigger applied to the object
+            if (obj->m_unk4CC == commandIndex) obj->setRScale(1.f);
         }
     }
 
@@ -157,7 +156,7 @@ namespace {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
         } else if (engine.playing()) {
             ap::Overlay::setStatus(
-                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::keyName(ap::Action::Play))));
+                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::stopName(ap::Action::Play))));
         } else if (planner.phase() == SimPlanner::Phase::OfflineDone || planner.phase() == SimPlanner::Phase::OfflineFailed) {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
         } else {
@@ -299,6 +298,7 @@ void setupHasCompleted(){
     Engine::get().captureFresh(this);
     collectTransformCandidates(this);
     ap::Overlay::attach(this);
+    ap::ui::addFloatingButton(this);
     ap::Recorder::get().onLevelLoaded(this);
     SimPlanner::get().onLevelLoaded(this);
     ap::Editor::get().onLevelLoaded(this);
@@ -390,6 +390,7 @@ void resetLevel() {
     ap::Editor::get().onNewAttempt();
     ap::InputRecorder::get().onNewAttempt(this);
     SimPlanner::get().onRealReset(this);
+    ap::PathCheck::get().onReset(controlled);
     ap::Recorder::get().onReset(this);
 }
 
@@ -398,6 +399,7 @@ void destroyPlayer(PlayerObject* player, GameObject* object) {
     if (Engine::get().onDestroyPlayer(this, player, object)) return;
     if (object != m_anticheatSpike && player && !player->m_isDead) {
         ap::Recorder::get().onDeath(this, player, object, Engine::get().curStep());
+        ap::PathCheck::get().finish("death");
         SimPlanner::get().onRealDeath(this, Engine::get().curStep(), object);
         ap::InputRecorder::get().onDeath(this, Engine::get().curStep());
     }
@@ -419,6 +421,7 @@ void destroyPlayer(PlayerObject* player, GameObject* object) {
 void levelComplete() {
     if (Engine::get().onLevelComplete(this)) return;
     ap::Recorder::get().onComplete(Engine::get().curStep());
+    ap::PathCheck::get().finish("level complete");
     SimPlanner::get().onRealComplete(this, Engine::get().curStep());
     ap::InputRecorder::get().onComplete(this, Engine::get().curStep());
     bool const safe = safeBlocks(this);
@@ -499,6 +502,7 @@ void onQuit() {
     s_tfLayer = nullptr;
     SimPlanner::get().onLayerGone();
     ap::Recorder::get().onLayerGone();
+    ap::PathCheck::get().onLayerGone();
     ap::Editor::get().onLayerGone();
     ap::InputRecorder::get().onLayerGone();
     Engine::get().onLayerGone();
@@ -543,8 +547,14 @@ namespace {
 
 class $modify(APPlayerObject, PlayerObject){
 // dash start: the game sets the icon rotation to 0 here, so save it first
+#ifdef GEODE_IS_IOS
+// updateDashArt is part of this function there
+void startDashing(DashRingObject* ring){
+    PlayerObject::startDashing(ring);
+#else
 void updateDashArt(){
     PlayerObject::updateDashArt();
+#endif
     if (m_isDashing && dashIconMode(this)) {
         if (auto* slot = dashArtOf(this, true)) {
             slot->step = Engine::get().curStep();
@@ -589,6 +599,7 @@ void goEdit(){
     s_tfLayer = nullptr;
     SimPlanner::get().onLayerGone();
     ap::Recorder::get().onLayerGone();
+    ap::PathCheck::get().onLayerGone();
     ap::Editor::get().onLayerGone();
     ap::InputRecorder::get().onLayerGone();
     Engine::get().onLayerGone();
@@ -625,6 +636,15 @@ class $modify(APBaseGameLayer, GJBaseGameLayer){
 static void onModify(auto& self) {
     (void)self.setHookPriority("GJBaseGameLayer::getModifiedDelta", geode::Priority::VeryEarly);
 }
+
+#ifndef GEODE_IS_WINDOWS
+// a new level just got its random values: see where the game draws them from
+bool init() {
+    if (!GJBaseGameLayer::init()) return false;
+    ap::platform::observeLevelInit(this);
+    return true;
+}
+#endif
 
 // single double-precision accumulator when APT's TPS bypass patch is active
 double getModifiedDelta(float dt) {
@@ -668,7 +688,14 @@ double getModifiedDelta(float dt) {
 // not a hook: the original update, timed for FrameScope
 void apGameUpdate(float delta){
     auto const start = std::chrono::steady_clock::now();
+    int const stepsBefore = Engine::get().stepCounter();
     GJBaseGameLayer::update(delta);
+    // a reset in between counts from 0 again
+    if (ap::platform::kPathCheck && m_resumeTimer <= 0) {
+        auto* pl = PlayLayer::get();
+        if (int const played = Engine::get().stepCounter() - stepsBefore; played > 0 && pl && pl->m_player1 && !pl->m_player1->m_isDead && !pl->m_hasCompletedLevel)
+            ap::tps_bypass::checkPlayedSteps(played);
+    }
     g_frameGameSec += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
@@ -767,6 +794,7 @@ void processCommands(float dt, bool isHalfTick, bool isLastTick) {
     if (!isHalfTick && !engine.active() && !engine.restoring()) {
         if (auto* pl = PlayLayer::get(); pl && this == static_cast<GJBaseGameLayer*>(pl)) {
             ap::Recorder::get().onTick(pl, engine.curStep(), isLastTick);
+            ap::PathCheck::get().onTick(pl, engine.curStep());
             SimPlanner::get().onRealTick(pl, engine.curStep());
         }
     }
@@ -783,6 +811,7 @@ void processQueuedButtons(float dt, bool clearInputQueue) {
     ap::InputRecorder::get().onQueuedButtons(this, Engine::get().curStep());
     Engine::get().onProcessQueuedButtons(this);
     SimPlanner::get().onQueuedButtons(this, Engine::get().curStep());
+    if (modPlays()) ap::PathCheck::get().onInputs(Engine::get().curStep(), Engine::get().playing() ? Engine::get().scriptButtons() : SimPlanner::get().sentButtons());
     ap::Recorder::get().onQueuedInputs(this);
     GJBaseGameLayer::processQueuedButtons(dt, clearInputQueue);
 }
@@ -803,17 +832,21 @@ GJEffectManager::prepareMoveActions(dt, intermediate);
 
 class $modify(APEnhancedGameObject, EnhancedGameObject){
         // the mod resets m_totalTime each attempt, a negative animation time would crash random variant animations
-        void updateSyncedAnimation(float totalTime, int frameIndex){auto const base = reinterpret_cast<uintptr_t>(this);
-float& start = *reinterpret_cast<float*>(base + ap::offsets::kAnimStart);
-bool const waits = *reinterpret_cast<uint8_t const*>(base + ap::offsets::kAnimWaits) != 0;
+        void updateSyncedAnimation(float totalTime, int frameIndex){
+// the bindings' names do not say what updateSyncedAnimation uses these fields for
+float start = std::bit_cast<float>(m_animationRandomizedStartValue);  // -m_totalTime when the animation started
+float& wait = m_animationStart;      // current random wait between two cycles
+float& cycleEnd = m_unk540;          // animation time at the end of the last cycle
+float& waitSum = m_unk544;           // sum of the past waits
+bool const waits = m_visible;        // true if the animation has random waits
 float elapsed = totalTime + start;
-if (waits) elapsed = elapsed + *reinterpret_cast<float const*>(base + ap::offsets::kAnimWaitSum);
+if (waits) elapsed = elapsed + waitSum;
 if (!(elapsed >= 0.f)) {
-    start = -totalTime;
+    m_animationRandomizedStartValue = std::bit_cast<int>(-totalTime);
     if (waits) {
-        *reinterpret_cast<float*>(base + ap::offsets::kAnimWaitSum) = 0.f;
-        *reinterpret_cast<float*>(base + ap::offsets::kAnimWait) = 0.f;
-        *reinterpret_cast<float*>(base + ap::offsets::kAnimCycleEnd) = 0.f;
+        waitSum = 0.f;
+        wait = 0.f;
+        cycleEnd = 0.f;
     }
 }
 EnhancedGameObject::updateSyncedAnimation(totalTime, frameIndex);
@@ -886,6 +919,7 @@ class $modify(APKeyboardDispatcher, CCKeyboardDispatcher){
 // builds the settings menu entries once the game has loaded
 $on_game(Loaded) {
     ap::tps_bypass::init(ap::Settings::get().configuredTps(), ap::Settings::get().tpsBypass);
+    if constexpr (ap::platform::kTouch) return;
     KeyboardInputEvent().listen([](KeyboardInputData& data) {
         auto& editor = ap::Editor::get();
         if (!editor.active()) return ListenerResult::Propagate;

@@ -11,6 +11,10 @@ add_library(${PROJECT_NAME} SHARED
     src/tps_bypass.cpp
     src/log.cpp
     src/long_search.cpp
+    src/path_check.cpp
+    src/platform/android.cpp
+    src/platform/apple.cpp
+    src/platform/windows.cpp
     src/player_state.cpp
     src/macro.cpp
     src/engine.cpp
@@ -60,7 +64,9 @@ add_library(${PROJECT_NAME} SHARED
     src/objwatch.cpp
     src/overlay.cpp
     src/recorder.cpp
+    src/ui/common.cpp
     src/ui/menu.cpp
+    src/ui/touch.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE src)
@@ -78,6 +84,23 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     endif()
 elseif (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /fp:precise)
+endif()
+
+# On 64 bit ARM the game is compiled with fused multiply-add (one rounding for a * b + c), so its physics differ from
+# the Windows game in the last digit. This makes the simulator's code do the same: GCC, which builds the Android game,
+# also fuses across statements (fast), Apple's Clang only inside an expression (on). No effect on x86.
+set(_lap_fused_default OFF)
+if (APPLE OR (ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a"))
+    set(_lap_fused_default ON)
+endif()
+option(LAPLACE_FUSED "Simulate a game that was compiled with fused multiply-add" ${_lap_fused_default})
+if (LAPLACE_FUSED)
+    file(GLOB _lap_sim_sources ${CMAKE_CURRENT_SOURCE_DIR}/sim/*.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AP_SIM_FUSED)
+    set_source_files_properties(${_lap_sim_sources} PROPERTIES COMPILE_OPTIONS "-ffp-contract=$<IF:$<BOOL:${APPLE}>,on,fast>")
+endif()
+if (NOT WIN32)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AP_SIM_LIBCXX)
 endif()
 
 # The profile holds MSVC-ABI names, so it only applies to Windows builds with Clang (which is what

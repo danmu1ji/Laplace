@@ -2,6 +2,7 @@
 
 #include "settings.hpp"
 #include "overlay.hpp"
+#include "platform/platform.hpp"
 #include "tps_bypass.hpp"
 #include <Geode/loader/SettingV3.hpp>
 #include <array>
@@ -133,13 +134,26 @@ namespace ap {
 
     // current key of the action ("F2", "none"...), safe from any thread
     std::string keyName(Action a) {
+        if constexpr (platform::kTouch) {
+            switch (a) {
+            case Action::Live: return "Start live";
+            case Action::Offline: return "Start offline";
+            case Action::Play: return "Play";
+            case Action::Export: return "Export";
+            case Action::Record: return "Record the game";
+            default: return "the menu";
+            }
+        }
         std::lock_guard lock(s_keyMx);
         auto const& name = s_keyNames[static_cast<size_t>(a)];
         return name.empty() ? std::string("none") : name;
     }
 
+    std::string stopName(Action a) { return platform::kTouch ? "Stop" : keyName(a); }
+
     // reads the first keybind of every action, then swaps the names under the lock
     void refreshKeyNames() {
+        if constexpr (platform::kTouch) return;  // phones have no key settings
         std::array<std::string, static_cast<size_t>(Action::Count)> names;
         for (size_t i = 0; i < names.size(); ++i) {
             auto const binds =
@@ -184,6 +198,7 @@ $on_mod(Loaded) {
     }
     listenForSettingChanges<double>("tps-value", [onChange](double) { onChange(); });
     listenForSettingChanges<std::string>("status-position", [onChange](std::string) { onChange(); });
+    if constexpr (ap::platform::kTouch) return;
     for (size_t i = 0; i < static_cast<size_t>(ap::Action::Count); ++i) {
         listenForSettingChanges<std::vector<Keybind>>(ap::actionSettingKey(static_cast<ap::Action>(i)), [](std::vector<Keybind>) { ap::refreshKeyNames(); });
     }

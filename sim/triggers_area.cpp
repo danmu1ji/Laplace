@@ -1460,9 +1460,12 @@ namespace ap::sim {
                 for (int k = 0; k < 3; ++k) {
                     if (!(heavyW.areasUnsorted & (1u << k))) continue;
                     auto& list = heavyW.areasW(k);
-                    msvc::sort(list.begin(), list.end(), [&](AreaInst const& x, AreaInst const& y) {
+                    auto const before = [&](AreaInst const& x, AreaInst const& y) {
                         return w->areaDefs[static_cast<size_t>(x.def)].priority > w->areaDefs[static_cast<size_t>(y.def)].priority;
-                    });
+                    };
+                    // libc++ sorts short lists by insertion, which keeps equal elements in order
+                    if constexpr (kGameLibcxx) std::stable_sort(list.begin(), list.end(), before);
+                    else msvc::sort(list.begin(), list.end(), before);
                 }
                 heavyW.areasUnsorted = 0;
             }

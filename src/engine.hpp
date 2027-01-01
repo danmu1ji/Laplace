@@ -50,6 +50,8 @@ namespace ap {
         int stepCounter() const { return m_stepCounter; }
         // tick the next step will play
         int curStep() const { return m_curStep; }
+        // buttons the played macro holds in this tick, as the simulator takes them
+        uint8_t scriptButtons() const { return m_scriptButtons; }
         bool step();
         // true if the player died during the last step
         bool died() const { return m_died; }
@@ -142,6 +144,8 @@ namespace ap {
 
         int m_stepCounter = 0;
         int m_curStep = 0;
+        uint8_t m_scriptButtons = 0;
+        uint8_t m_scriptHeld = 0;
 
         bool m_died = false;
         bool m_completed = false;

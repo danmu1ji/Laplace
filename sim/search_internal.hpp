@@ -1,6 +1,7 @@
 // Types, level maps and helpers shared by the search files (search*.cpp), and the SearchRun class whose stages they define. Only those files include it; the rest of the simulator goes through search.hpp.
 
 #pragma once
+#include "thread.hpp"
 #include "search.hpp"
 #include "swift.hpp"
 #include "triggers.hpp"
@@ -2024,7 +2025,7 @@ namespace ap::sim::search_impl {
         int m_T;
         uint32_t m_spinIters = 2048u;
         std::function<void()> m_init;
-        std::vector<std::thread> m_workers;
+        std::vector<Thread> m_workers;
         std::mutex m_mx;
         std::vector<std::condition_variable> m_cvs;
         std::condition_variable m_done;
@@ -2303,6 +2304,7 @@ namespace ap::sim::search_impl {
         static constexpr int kTrapKiller = -14;
         std::vector<std::vector<float>> escapeKillsOf;
         std::vector<std::pair<float, float>> awayZones;
+        std::map<int, int> outsideDrops; // times restart points outside the level were dropped, per 1500 units of x
         std::vector<std::pair<float, float>> awayFreeZones;
         static constexpr float kAwayChainGap = 900.f;
         std::vector<std::pair<float, float>> flyOkZones;
@@ -2893,6 +2895,8 @@ namespace ap::sim::search_impl {
         Span anchorSpan;
         // the layer died soon after some kills: lets the next try through the places of those kills (revisits, flying exits, escapes, away zones)
         void allowKilledZones();
+        // removes the newest restart points whose states had all left the level already
+        auto dropOutsideRestarts() -> bool;
         // states sent back by a loop trigger: remembers the zones of those loops
         void findLoopImpasse();
         // the layer died soon after some portals: learns those portals as dead ends and restarts from before them

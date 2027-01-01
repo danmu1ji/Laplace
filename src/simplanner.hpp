@@ -1,6 +1,7 @@
 // Declaration of the SimPlanner, which runs the search and plays its path live.
 
 #pragma once
+#include "../sim/thread.hpp"
 #include "../sim/gd.hpp"
 #include "../sim/search.hpp"
 #include "engine.hpp"
@@ -22,7 +23,6 @@
 namespace ap {
 
     // makes the calling search thread run below the game's priority
-    void lowerThreadPriority();
     // search threads that leave the game a free core
     int backgroundSearchThreads();
     // macro from one byte per tick
@@ -75,6 +75,10 @@ namespace ap {
         std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick) const;
         // number of plan ticks the game has played
         int liveStep() const { return m_consumed.load(); }
+        // buttons sent to the game for the tick being played
+        uint8_t sentButtons() const { return m_sentNow; }
+        // writes the level to levels/, so a difference can be looked at with apsim
+        void exportLevel(char const* why);
         // version of the planned path, changes when the path changes
         unsigned pathVersion() const { return m_pathVersion.load(); }
         // TPS used by the current world/run
@@ -109,7 +113,7 @@ namespace ap {
 
         std::atomic<Phase> m_phase{Phase::Idle};
 
-        std::thread m_thread;
+        sim::Thread m_thread;
         std::atomic<bool> m_cancel{false};
         std::atomic<bool> m_threadDone{false};
 
@@ -157,6 +161,7 @@ namespace ap {
         std::atomic<bool> m_abandon{false};
         std::atomic<bool> m_stuckReset{false};
         uint8_t m_lastSent = 0;
+        uint8_t m_sentNow = 0;
 
         struct RealSample {
             int step;
@@ -213,7 +218,7 @@ namespace ap {
         void updatePath(std::vector<uint8_t> const& inputs);
         void publishPlan(std::vector<uint8_t> const& inputs, bool definitive);
 
-        std::thread m_obsThread;
+        sim::Thread m_obsThread;
         std::mutex m_obsMx;
         std::condition_variable m_obsCv;
         std::vector<uint8_t> m_obsInputs;

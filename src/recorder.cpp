@@ -124,7 +124,7 @@ namespace ap {
             dumpLevel(pl);
             beginAttempt(pl);
         }
-        Notification::create(fmt::format("Laplace: recording ({} to stop)", keyName(Action::Record)), NotificationIcon::Info)
+        Notification::create(fmt::format("Laplace: recording ({} to stop)", stopName(Action::Record)), NotificationIcon::Info)
                 ->show();
         Log::print("recording started: play normally, each attempt gives one file.");
     }

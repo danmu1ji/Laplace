@@ -962,7 +962,7 @@ namespace ap::sim {
     void filterStats(long& scanned, long& mov, long& calls, long& kept);
     long filterStatMovDeco();
     bool hasBeenActivatedByPlayer(Player const& p, GObj object);
-    void teleportPlayer(Game& g, GObj portal, Player& p);
+    void teleportPlayer(Game& g, GObj portal, Player& p, int remappedGroup = -1);
     void toggleDualMode(Game& g, GObj object, bool dual, Player& p, bool noEffects);
     void destroyPlayer(Game& g, Player& p, GObj object);
     void handleButton(Game& g, bool down, int button, bool isPlayer1);

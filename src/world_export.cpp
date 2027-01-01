@@ -2,7 +2,6 @@
 // and writes it to levels/ as jsonl for apsim.
 
 #include "world_export.hpp"
-#include "offsets.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -191,8 +190,7 @@ namespace ap {
             if (!object) continue;
             auto it = g_areaRi.find(object->m_uniqueID);
             if (it != g_areaRi.end()) {
-                *reinterpret_cast<short*>(reinterpret_cast<uintptr_t>(object) + offsets::kObjVarianceIndex) =
-                        it->second;
+                object->m_varianceIndex = it->second;
             }
         }
     }
@@ -311,7 +309,7 @@ namespace ap {
             if (!o) continue;
             if (o == pl->m_anticheatSpike) continue;
             sim::Obj data;
-            data.areaRi = *reinterpret_cast<short*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjVarianceIndex);
+            data.areaRi = o->m_varianceIndex;
             data.material = o->m_objectMaterial;
             data.uid = o->m_uniqueID;
             data.id = o->m_objectID;
@@ -537,9 +535,7 @@ namespace ap {
             if (o->m_hasGroupParent) data.tflags |= sim::Obj::TF_GroupParent;
             if (o->m_hasAreaParent) data.tflags |= sim::Obj::TF_AreaParent;
             w.trigMut(data).linkedGroup = o->m_linkedGroup;
-#ifdef GEODE_IS_WINDOWS
-            data.moveOpt = *reinterpret_cast<bool const*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjOptimized);
-#endif
+            data.moveOpt = o->m_isDecoration2;
             {
                 auto* teleport = effectClass ? typeinfo_cast<TeleportPortalObject*>(o) : nullptr;
                 if (!teleport && (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb)) {
@@ -618,9 +614,7 @@ namespace ap {
         }
         fillExtProps(pl, w, extWant);
         w.hasTriggerData = true;
-#ifdef GEODE_IS_WINDOWS
         w.moveOptExported = true;
-#endif
         w.enterExported = true;
         if (pl->m_parentGroupsDict) {
             int maxGroup = 0;
@@ -647,10 +641,7 @@ namespace ap {
             w.spawnRemaps.push_back(std::move(pairs));
             w.trigMut(w.objs[idx]).remapIdx = static_cast<int>(w.spawnRemaps.size()) - 1;
         }
-        w.areaRand.resize(2000);
-        std::memcpy(w.areaRand.data(),
-                    reinterpret_cast<void const*>(reinterpret_cast<uintptr_t>(pl) + offsets::kLayerVarianceValues),
-                    2000 * sizeof(float));
+        w.areaRand.assign(pl->m_varianceValues.begin(), pl->m_varianceValues.end());
         w.buildStatic();
         sim::analyzeTriggers(w);
         w.buildPostAnalysis();
@@ -706,11 +697,7 @@ namespace ap {
                 f32(w.winH), w.hasEndPortal, w.camClampA, w.camClampB, w.camUnk322a, w.camTestMode, w.sortGroups,
                 w.startFlipped, w.startReverse, w.gdVersion, f32(w.startYVelocity), w.startSpawnGroupId, w.startMirror,
                 w.startFreeMode, w.p2SpawnGroup,
-#ifdef GEODE_IS_WINDOWS
                 true, true);
-#else
-                false, true);
-#endif
         {
             std::string parents;
             for (size_t group = 0; group < w.exportParents.size(); ++group)

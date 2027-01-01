@@ -1,6 +1,7 @@
 // Archive search: floods from stored states without costs or kill rules. Every thread runs its own floods, they share the
 // archive: a few states every 0.25 s of the level with the inputs that lead there.
 
+#include "thread.hpp"
 #include "archive.hpp"
 #include "search_internal.hpp"
 #include "swift.hpp"
@@ -616,7 +617,7 @@ namespace ap::sim {
         auto const cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
         if (m.workers.size() > 1) g_spillEnabled.store(true, std::memory_order_relaxed);
         m.stop = m.won || cancelled();
-        std::vector<std::thread> threads;
+        std::vector<Thread> threads;
         if (!m.stop)
             for (auto& w : m.workers) {
                 try {

@@ -679,6 +679,22 @@ namespace ap::sim {
         bool sameValues(CarryOverState const& o) const { return items == o.items && timers == o.timers; }
     };
 
+    // flag set once by any thread while others read it; copying a World copies its value
+    class CopyableFlag {
+    public:
+        CopyableFlag() = default;
+        CopyableFlag(CopyableFlag const& other) : m_value(other.load()) {}
+        CopyableFlag& operator=(CopyableFlag const& other) {
+            m_value.store(other.load(), std::memory_order_release);
+            return *this;
+        }
+        bool load() const { return m_value.load(std::memory_order_acquire); }
+        void set() { m_value.store(true, std::memory_order_release); }
+
+    private:
+        std::atomic<bool> m_value{false};
+    };
+
     struct World {
         WorldSerial serial;
 
@@ -735,6 +751,7 @@ namespace ap::sim {
         bool enable22 = true;
         float startLastMaxPortalY = -1.f;
         bool tpRngKnown = false;
+        bool tpRngShared = false;  // random teleports draw from the main rng instead of one of their own
         uint64_t tpRngSeed = 0;
         bool tpMulti = false;
         bool ySection = false;
@@ -1112,7 +1129,7 @@ namespace ap::sim {
         std::vector<std::vector<std::vector<int>>> offsetCells;
         bool anyOffsetVaries = false;
         bool pPossible = true;
-        alignas(8) mutable bool pBorn = false;
+        mutable CopyableFlag pBorn;
 
         struct KfEntry {
             double dur = 0;
