@@ -2303,6 +2303,7 @@ namespace ap::sim::search_impl {
         static constexpr int kTrapKiller = -14;
         std::vector<std::vector<float>> escapeKillsOf;
         std::vector<std::pair<float, float>> awayZones;
+        std::map<int, int> outsideDrops; // times restart points outside the level were dropped, per 1500 units of x
         std::vector<std::pair<float, float>> awayFreeZones;
         static constexpr float kAwayChainGap = 900.f;
         std::vector<std::pair<float, float>> flyOkZones;
@@ -2893,6 +2894,8 @@ namespace ap::sim::search_impl {
         Span anchorSpan;
         // the layer died soon after some kills: lets the next try through the places of those kills (revisits, flying exits, escapes, away zones)
         void allowKilledZones();
+        // removes the newest restart points whose states had all left the level already
+        auto dropOutsideRestarts() -> bool;
         // states sent back by a loop trigger: remembers the zones of those loops
         void findLoopImpasse();
         // the layer died soon after some portals: learns those portals as dead ends and restarts from before them
