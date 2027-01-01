@@ -495,7 +495,7 @@ namespace ap::sim {
                 double const oldY = d.y;
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
-                tfObj(o, d, P, cx, cy, pdx, pdy, onlyMove, rotOff);
+                if (tfObj(o, d, P, cx, cy, pdx, pdy, onlyMove, rotOff)) firstTurn(g, idx);
                 if (isPO(g, idx)) {
                     d.secX = d.x;
                     d.secY = d.y;
@@ -582,7 +582,7 @@ namespace ap::sim {
                     ObjDyn& d = dynEntry(g, idx);
                     d.rotAccY = rotObj + d.rotAccY;
                     d.rotAcc = rotObj + d.rotAcc;
-                    d.rotated = true;
+                    if (!std::exchange(d.rotated, true)) firstTurn(g, idx);
                 }
                 return;
             }
@@ -663,7 +663,7 @@ namespace ap::sim {
                 if (rotObj != 0.f && o.canRotateFree()) {
                     d.rotAccY = rotObj + d.rotAccY;
                     d.rotAcc = rotObj + d.rotAcc;
-                    d.rotated = true;
+                    if (!std::exchange(d.rotated, true)) firstTurn(g, idx);
                 }
                 (void)oldX;
                 (void)oldY;
@@ -1342,7 +1342,7 @@ namespace ap::sim {
                     ObjDyn& d = dynEntryP(g, idx);
                     d.rotAccY = op.rotObj + d.rotAccY;
                     d.rotAcc = op.rotObj + d.rotAcc;
-                    d.rotated = true;
+                    if (!std::exchange(d.rotated, true)) firstTurn(g, idx);
                 }
                 return;
             }
@@ -1395,7 +1395,7 @@ namespace ap::sim {
                 if (op.rotObj != 0.f && o.canRotateFree()) {
                     d.rotAccY = op.rotObj + d.rotAccY;
                     d.rotAcc = op.rotObj + d.rotAcc;
-                    d.rotated = true;
+                    if (!std::exchange(d.rotated, true)) firstTurn(g, idx);
                 }
                 d.secX = d.x;
                 d.secY = d.y;
@@ -1473,7 +1473,7 @@ namespace ap::sim {
                 ObjDyn& d = dynEntryP(g, idx);
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
-                tfObj(o, d, P, cx, cy, pdx, pdy, op.onlyMove, op.rotObj);
+                if (tfObj(o, d, P, cx, cy, pdx, pdy, op.onlyMove, op.rotObj)) firstTurn(g, idx);
                 d.secX = d.x;
                 d.secY = d.y;
             }

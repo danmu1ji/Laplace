@@ -701,12 +701,10 @@ namespace ap::sim {
 
     void collisionCheckObjects(Game& g, Player& player, std::vector<int> const& objects, float dt);
 
-    // First time a player is close enough for the game to look at the hitbox: its offset is taken as the object is drawn
-    // now (GameObject::getBoxOffset keeps the first result), flipped by a mirror portal, scaled or turned by triggers.
-    static void keepBoxOffset(Game& g, Player const& player, int idx) {
-        if (g.offsetShift.find(idx)) return;
+    // difference between the offset taken now and the one of the level start, as the object is drawn now: flipped by a
+    // mirror portal, scaled or turned by triggers
+    static Point offsetShiftNow(Game& g, int idx) {
         GObj const object = g.obj(idx);
-        if (object.disabled() || hasBeenActivatedByPlayer(player, object)) return;
         Obj const& o = *object.o;
         float scaleX = o.scaleX;
         float scaleY = o.scaleY;
@@ -714,28 +712,46 @@ namespace ap::sim {
         float const rot = object.nodeRotX();
         bool const flipX = object.flipXEff() != o.flipX;
         bool const flipY = object.flipYEff() != o.flipY;
-        Point shift{0.f, 0.f};
-        if ((scaleX != o.scaleX || scaleY != o.scaleY || rot != o.rotX || flipX || flipY) && o.scaleX != 0.f && o.scaleY != 0.f) {
-            float const from = o.rotX * 0.017453292f;
-            float const to = rot * 0.017453292f;
-            float localX = (o.boxOffX * gcos(from) - o.boxOffY * gsin(from)) * (scaleX / o.scaleX);
-            float localY = (o.boxOffX * gsin(from) + o.boxOffY * gcos(from)) * (scaleY / o.scaleY);
-            if (flipX) localX = -localX;
-            if (flipY) localY = -localY;
-            shift.x = localX * gcos(to) + localY * gsin(to) - o.boxOffX;
-            shift.y = localY * gcos(to) - localX * gsin(to) - o.boxOffY;
-        }
+        if ((scaleX == o.scaleX && scaleY == o.scaleY && rot == o.rotX && !flipX && !flipY) || o.scaleX == 0.f || o.scaleY == 0.f)
+            return {0.f, 0.f};
+        float const from = o.rotX * 0.017453292f;
+        float const to = rot * 0.017453292f;
+        float localX = (o.boxOffX * gcos(from) - o.boxOffY * gsin(from)) * (scaleX / o.scaleX);
+        float localY = (o.boxOffX * gsin(from) + o.boxOffY * gcos(from)) * (scaleY / o.scaleY);
+        if (flipX) localX = -localX;
+        if (flipY) localY = -localY;
+        return {localX * gcos(to) + localY * gsin(to) - o.boxOffX, localY * gcos(to) - localX * gsin(to) - o.boxOffY};
+    }
+
+    static void storeOffsetShift(Game& g, int idx, Point shift) {
         if (g.offsetShift.items.size() >= 64 && g.world->canPruneBehind) {
             float const behind = std::min(g.p1.x, g.isDualMode ? g.p2.x : g.p1.x) - 400.f;
             auto& items = g.offsetShift.items;
             std::erase_if(items, [&](auto const& e) {
-                Obj const& old = g.world->objs[static_cast<size_t>(e.first)];
-                return !old.movable && old.rect.x + old.rect.w < behind;
+                Rect const r = g.obj(e.first).getObjectRect();
+                return r.x + r.w < behind;
             });
             g.offsetShift.bloom.clear();
             for (auto const& e : items) g.offsetShift.bloom.set(FlatMap<int, Point>::bloomHash(e.first));
         }
         g.offsetShift[idx] = shift;
+    }
+
+    // First time a player is close enough for the game to look at the hitbox (GameObject::getBoxOffset keeps the first
+    // result). An object turned by a trigger had its offset taken on its first turn already.
+    static void keepBoxOffset(Game& g, Player const& player, int idx) {
+        if (g.offsetShift.find(idx)) return;
+        GObj const object = g.obj(idx);
+        if (object.disabled() || hasBeenActivatedByPlayer(player, object)) return;
+        if (object.trig() && trigRotated(g, idx)) return;
+        storeOffsetShift(g, idx, offsetShiftNow(g, idx));
+    }
+
+    // a trigger turns the object for the first time: the game makes its oriented box at once (updateOrientedBox)
+    void firstTurn(Game& g, int idx) {
+        if (!g.world->anyOffsetVaries || !g.world->offsetVaries[static_cast<size_t>(idx)] || g.offsetShift.find(idx)) return;
+        Point const shift = offsetShiftNow(g, idx);
+        if (std::fabs(shift.x) + std::fabs(shift.y) > 0.01f) storeOffsetShift(g, idx, shift);
     }
 
     static void keepBoxOffsets(Game& g, Player const& player, std::vector<int> const& objects) {

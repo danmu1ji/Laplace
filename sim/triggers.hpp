@@ -1,6 +1,7 @@
 // Trigger state of a simulated game: groups, commands, items, areas, and the functions that read it.
 
 #pragma once
+#include <utility>
 #include <atomic>
 #include <array>
 #include "containers.hpp"
@@ -1044,6 +1045,8 @@ namespace ap::sim {
     bool trigScaleAbs(Game const& g, int idx, float& sx, float& sy);
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy);
     bool trigRotated(Game const& g, int idx);
+    // hitbox offset of an object a trigger turns for the first time, see Game::offsetShift
+    void firstTurn(Game& g, int idx);
     bool trigGroupDisabled(Game const& g, Obj const& o);
     bool trigGroupOn(Game const& g, int group);
     std::vector<int> const* trigCell(Game const& g, int cx, int cy);

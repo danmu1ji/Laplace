@@ -375,7 +375,7 @@ namespace ap::sim {
             }
             bool const mayDyn = i < mayHaveDyn.size() && mayHaveDyn[i] != 0;
             bool const areaTgt = i < areaTarget.size() && areaTarget[i] != 0;
-            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && o.type != Decoration &&
+            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && !o.hasObb && o.type != Decoration &&
                 (hasMirror || mayDyn || areaTgt || (i < scaleTarget.size() && scaleTarget[i]))) {
                 offsetVaries[i] = 1;
                 anyOffsetVaries = true;

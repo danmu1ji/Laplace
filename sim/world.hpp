@@ -1094,7 +1094,8 @@ namespace ap::sim {
 
         std::vector<char> mayHaveDyn;
         std::vector<char> scaleTarget;
-        // objects whose hitbox is off their centre and that a mirror portal or a trigger can turn, flip or scale
+        // objects whose hitbox is off their centre and that a mirror portal or a trigger can turn, flip or scale, without
+        // the ones with an oriented box: their offset is taken while the level loads
         std::vector<char> offsetVaries;
         std::vector<std::vector<std::vector<int>>> offsetCells;
         bool anyOffsetVaries = false;
