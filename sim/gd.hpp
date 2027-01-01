@@ -187,6 +187,7 @@ namespace ap::sim {
         int slopeDir() const;
         bool slopeUphill() const;
         bool mirrorFlipped() const;
+        Point offsetShift() const;
         bool flipXEff() const;
         bool flipYEff() const;
         float nodeRotX() const;
@@ -197,6 +198,9 @@ namespace ap::sim {
         World const* world = nullptr;
 
         FlatMap<int, ObjState> objState;
+        // The game works out where a hitbox sits next to its object once, the first time it needs the hitbox, and keeps it:
+        // difference to the offset of the level start (World::offsetVaries only)
+        FlatMap<int, Point> offsetShift;
         mutable uint64_t objStateHashVal = 0;
         mutable bool objStateHashValid = false;
         std::shared_ptr<FlatMap<int, ObjState> const> objCold;
@@ -446,6 +450,7 @@ namespace ap::sim {
                 objStateHashVal = 0;
                 objStateHashValid = true;
             }
+            if (!src.offsetShift.items.empty() || !offsetShift.items.empty()) offsetShift = src.offsetShift;
             if (objCold.get() != src.objCold.get()) objCold = src.objCold;
             objColdX = src.objColdX;
             objColdShadow = src.objColdShadow;
@@ -677,7 +682,17 @@ namespace ap::sim {
             }
         } else
             r = o->rect;
+        Point const shift = offsetShift();
+        r.x += shift.x;
+        r.y += shift.y;
         return r;
+    }
+
+    // see Game::offsetShift
+    inline Point GObj::offsetShift() const {
+        if (!g || g->offsetShift.items.empty() || (o->boxOffX == 0.f && o->boxOffY == 0.f)) return {0.f, 0.f};
+        Point const* shift = g->offsetShift.find(index);
+        return shift ? *shift : Point{0.f, 0.f};
     }
 
     // m_isGroupDisabled or m_isDisabled
@@ -724,8 +739,9 @@ namespace ap::sim {
         float h = ay * o->height * height;
         if (rotationAligned()) std::swap(w, h);
         Point p = getRealPosition();
-        float bx = o->boxOffX;
-        float by = o->boxOffY;
+        Point const shift = offsetShift();
+        float bx = o->boxOffX + shift.x;
+        float by = o->boxOffY + shift.y;
         return Rect{p.x + bx - w * 0.5f, p.y + by - h * 0.5f, w < 0.f ? 0.f : w, h < 0.f ? 0.f : h};
     }
 

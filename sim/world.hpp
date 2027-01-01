@@ -285,6 +285,7 @@ namespace ap::sim {
         float boxOffX = 0;
         float boxOffY = 0;
         float radius = 0;
+        bool offsetKept = false;  // the game already keeps boxOffX and boxOffY from an earlier attempt
 
         float obbHx = 0;
         float obbHy = 0;
@@ -1093,6 +1094,11 @@ namespace ap::sim {
 
         std::vector<char> mayHaveDyn;
         std::vector<char> scaleTarget;
+        // objects whose hitbox is off their centre and that a mirror portal or a trigger can turn, flip or scale, without
+        // the ones with an oriented box: their offset is taken while the level loads
+        std::vector<char> offsetVaries;
+        std::vector<std::vector<std::vector<int>>> offsetCells;
+        bool anyOffsetVaries = false;
         bool pPossible = true;
         alignas(8) mutable bool pBorn = false;
 

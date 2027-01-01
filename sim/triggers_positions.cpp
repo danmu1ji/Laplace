@@ -569,6 +569,11 @@ namespace ap::sim {
         return any;
     }
 
+    int trigTicksSinceScaled(Game const& g, int idx) {
+        ObjDyn const* dyn = dynOf(g, idx);
+        return dyn && dyn->scaled && dyn->tStamp >= 0 ? (tickStamp(g) - dyn->tStamp) / 2 : -1;
+    }
+
     // getScalePosDelta of the game: half the box size change since the scale was last saved
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy) {
         dx = 0.f;

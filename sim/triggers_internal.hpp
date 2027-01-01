@@ -1682,7 +1682,7 @@ namespace ap::sim::trigger_impl {
 
     Aff tfWorld(float cx, float cy, double fxN, double fxO, double fyN, double fyO, float rotT, float centerRot);
 
-    void tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff);
+    bool tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff);
 
     // scale without a center: scale += scale * ratio - scale
     inline void tfScaleNoCenter(ObjDyn& d, double rx, double ry) {

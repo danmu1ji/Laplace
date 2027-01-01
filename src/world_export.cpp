@@ -327,6 +327,7 @@ namespace ap {
             data.rotY = o->getRotationY();
             data.scaleX = o->m_scaleX;
             data.scaleY = o->m_scaleY;
+            bool const offsetPending = o->m_boxOffsetCalculated;  // true until the game has worked the offset out
             auto rect = o->getObjectRect();
             data.rect = sim::Rect{rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
             data.width = o->m_width;
@@ -386,6 +387,15 @@ namespace ap {
                         data.obb[i * 2] = box->m_corners[i].x;
                         data.obb[i * 2 + 1] = box->m_corners[i].y;
                     }
+                }
+            }
+            if (data.boxOffX != 0.f || data.boxOffY != 0.f) {
+                data.offsetKept = !offsetPending;
+                if (offsetPending) {
+                    // reading the hitbox above made the game keep this offset, a player coming by has to be the first to ask
+                    o->m_boxOffsetCalculated = true;
+                    o->setObjectRectDirty(true);
+                    o->setOrientedRectDirty(true);
                 }
             }
             std::vector<int> localRemaps;
@@ -853,6 +863,7 @@ namespace ap {
             if (o.animOnTrigger) extra += R"(,"aot":true)";
             if (ot.linkedGroup) extra += fmt::format(R"(,"lnk":{})", ot.linkedGroup);
             if (o.moveOpt) extra += R"(,"mopt":true)";
+            if (o.offsetKept) extra += R"(,"boxk":true)";
             if (o.endWaits) extra += R"(,"ew":true)";
             if (o.posOffX != 0.f || o.posOffY != 0.f) {
                 extra += fmt::format(R"(,"po":[{},{}])", f32(o.posOffX), f32(o.posOffY));
