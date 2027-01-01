@@ -85,17 +85,18 @@ elseif (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /fp:precise)
 endif()
 
-# The Android game is compiled with fused multiply-add (one rounding for a * b + c), so its physics differ from the
-# Windows game in the last digit. This makes the simulator's code do the same.
+# On 64 bit ARM the game is compiled with fused multiply-add (one rounding for a * b + c), so its physics differ from
+# the Windows game in the last digit. This makes the simulator's code do the same: GCC, which builds the Android game,
+# also fuses across statements (fast), Apple's Clang only inside an expression (on). No effect on x86.
 set(_lap_fused_default OFF)
-if (ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "arm64-v8a")
+if (APPLE OR (ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a"))
     set(_lap_fused_default ON)
 endif()
 option(LAPLACE_FUSED "Simulate a game that was compiled with fused multiply-add" ${_lap_fused_default})
-file(GLOB _lap_sim_sources ${CMAKE_CURRENT_SOURCE_DIR}/sim/*.cpp)
 if (LAPLACE_FUSED)
+    file(GLOB _lap_sim_sources ${CMAKE_CURRENT_SOURCE_DIR}/sim/*.cpp)
     target_compile_definitions(${PROJECT_NAME} PRIVATE AP_SIM_FUSED)
-    set_source_files_properties(${_lap_sim_sources} PROPERTIES COMPILE_OPTIONS -ffp-contract=fast)
+    set_source_files_properties(${_lap_sim_sources} PROPERTIES COMPILE_OPTIONS "-ffp-contract=$<IF:$<BOOL:${APPLE}>,on,fast>")
 endif()
 if (NOT WIN32)
     target_compile_definitions(${PROJECT_NAME} PRIVATE AP_SIM_LIBCXX)

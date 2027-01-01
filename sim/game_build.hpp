@@ -6,7 +6,7 @@
 namespace ap::sim {
 
     // set by the build together with the compiler's contraction option (LAPLACE_FUSED in CMakeLists.txt)
-#if defined(AP_SIM_FUSED)
+#if defined(AP_SIM_FUSED) && (defined(__aarch64__) || defined(_M_ARM64))
     inline constexpr bool kGameFuses = true;
 #else
     inline constexpr bool kGameFuses = false;
