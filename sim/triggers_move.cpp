@@ -74,7 +74,7 @@ namespace ap::sim {
                     bool refused = false;
                 };
                 static inline thread_local std::vector<Pending> pending;
-                static inline thread_local KeySlotTable<8> pendingIdx;
+                static inline thread_local KeySlotTable<11> pendingIdx;  // ORBIT moves 260 groups at once
                 static inline thread_local std::vector<uint8_t> nodeStack;
                 static inline thread_local std::array<std::vector<std::pair<int, uint8_t>>, 3> nodeMaps;
                 struct KfRot {
@@ -326,6 +326,9 @@ namespace ap::sim {
                 uint64_t const gk = static_cast<uint64_t>(static_cast<uint32_t>(group));
                 int const found = pendingIdx.find(gk, [&](int i) { return pending[static_cast<size_t>(i)].group == group; });
                 if (found >= 0) return pending[static_cast<size_t>(found)];
+                if (pending.size() > pendingIdx.kSize)
+                    for (auto& p : pending)
+                        if (p.group == group) return p;
                 int const idx = static_cast<int>(pending.size());
                 pending.push_back(Pending{group, 0.0, 0.0, false, false, {}, takeNode()});
                 pendingIdx.add(gk, idx);
