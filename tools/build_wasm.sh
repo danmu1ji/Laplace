@@ -49,11 +49,13 @@ SIM_SRCS=(
 
 OBJS=()
 PIDS=()
+# an old object built against an older header has other struct layouts
+NEWEST_HEADER="$(ls -t "$ROOT"/sim/*.hpp | head -1)"
 for src in "${SIM_SRCS[@]}"; do
   base="$(basename "$src" .cpp)"
   obj="$OBJ_DIR/$base.o"
   OBJS+=("$obj")
-  if [ ! -f "$obj" ] || [ "$ROOT/$src" -nt "$obj" ]; then
+  if [ ! -f "$obj" ] || [ "$ROOT/$src" -nt "$obj" ] || [ "$NEWEST_HEADER" -nt "$obj" ]; then
     em++ "${CXXFLAGS[@]}" -c "$ROOT/$src" -o "$obj" &
     PIDS+=($!)
   fi

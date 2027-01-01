@@ -72,9 +72,10 @@ export async function init(wasmUrl) {
       }
     },
 
-    // macro: { framerate, inputs, seed?, seedMode?, frameOffset? }
+    // macro: { framerate, inputs, seed?, seedMode?, frameOffset?, routeP2ToP1? }
     // seed: random seed the macro was recorded with. seedMode: "tick" (default, set every tick) or "reset" (set once per attempt).
     // frameOffset: frames added to every input. Left out, a macro that dies is also tried at -1 and +1 (see frameOffset in the result).
+    // routeP2ToP1: default false. true: player 2's inputs go to player 1 when two player mode is off or there is no second player.
     loadMacro(macro) {
       if (!handle) return { ok: false, error: "Preview instance is disposed", totalTicks: 0, totalSeconds: 0 };
       if (!macro || typeof macro !== "object") {
@@ -114,7 +115,7 @@ export async function init(wasmUrl) {
             dView[i] = (ev && ev.down) ? 1 : 0;
           }
         }
-        const resPtr = mod._lp_load_macro(handle, framerate, fPtr, pPtr, bPtr, dPtr, count, offset, hasSeed ? macro.seed >>> 0 : 0, seedMode);
+        const resPtr = mod._lp_load_macro(handle, framerate, fPtr, pPtr, bPtr, dPtr, count, offset, hasSeed ? macro.seed >>> 0 : 0, seedMode, macro.routeP2ToP1 === true ? 1 : 0);
         return JSON.parse(_readCStr(mod, resPtr));
       } catch (e) {
         return { ok: false, error: String(e && e.message ? e.message : e), totalTicks: 0, totalSeconds: 0 };

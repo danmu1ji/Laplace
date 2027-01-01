@@ -64,6 +64,79 @@ namespace {
         g.reset();
     }
 
+    // Option routeP2ToP1 of loadMacro: who gets the inputs of player 2 when there is no second player to take them.
+    // - Two player mode off: player 1, event by event. This is what the game's handleButton (win 0x33c5b0) does.
+    // - Two player mode on: player 2 while dual is on. Outside dual the game ignores player 2; here player 1 gets the press.
+    //   The release goes where the press went, and never ends a hold that player 1's own button started or took over.
+    struct InputRouter {
+        struct Event {
+            int tick;
+            int button;  // 1 jump, 2 left, 3 right
+            bool p2;
+            bool down;
+        };
+
+        bool twoPlayer = false;
+
+        // the inputs of one tick, in order. Returns the buttons of the tick, `plat` gets the left and right buttons.
+        uint8_t tick(Event const* events, size_t count, bool dual, uint8_t& plat) {
+            uint8_t const before = static_cast<uint8_t>((keys[0].held[0] ? 1 : 0) | (keys[0].held[1] ? 2 : 0));
+            out.clear();
+            bool const toP2 = twoPlayer && dual;
+            // the same swift recorded for both players is one swift
+            std::string seq[2];
+            for (size_t i = 0; i < count; ++i)
+                if (events[i].button == 1) seq[events[i].p2 ? 1 : 0] += events[i].down ? 'h' : 'r';
+            bool const mirrored = !toP2 && seq[0].size() > 1 && seq[0] == seq[1];
+            for (size_t i = 0; i < count; ++i) {
+                Event const& e = events[i];
+                Key& key = keys[e.button - 1];
+                if (e.p2 && e.button == 1 && mirrored) {
+                    key.pressWentTo = Nobody;
+                    continue;
+                }
+                if (!e.p2 || !twoPlayer) {
+                    set(key, e, 0);
+                    key.startedByP2 = false;
+                } else if (e.down) {
+                    if (toP2) {
+                        key.pressWentTo = P2;
+                        set(key, e, 1);
+                    } else if (key.held[0]) {
+                        key.pressWentTo = Nobody;
+                    } else {
+                        key.pressWentTo = P1;
+                        key.startedByP2 = true;
+                        set(key, e, 0);
+                    }
+                } else {
+                    if (key.pressWentTo == P2) set(key, e, 1);
+                    if (key.pressWentTo == P1 && key.startedByP2) set(key, e, 0);
+                    key.pressWentTo = Nobody;
+                }
+            }
+            plat = static_cast<uint8_t>((keys[1].held[0] ? 1 : 0) | (keys[2].held[0] ? 2 : 0) | (keys[1].held[1] ? 4 : 0) | (keys[2].held[1] ? 8 : 0));
+            return out.empty() ? before : ap::sim::tickButtons(out.data(), out.size(), before);
+        }
+
+    private:
+        enum Target { Nobody, P1, P2 };
+        struct Key {
+            bool held[2] = {false, false};
+            Target pressWentTo = Nobody;  // the last press of player 2
+            bool startedByP2 = false;     // player 1's hold comes from player 2's button
+        };
+
+        void set(Key& key, Event const& e, int player) {
+            if (key.held[player] == e.down) return;
+            key.held[player] = e.down;
+            if (e.button == 1) out.push_back(ap::sim::InputEvent{e.tick, e.down, player == 1});
+        }
+
+        Key keys[3];
+        std::vector<ap::sim::InputEvent> out;
+    };
+
     struct PreviewSession {
         ap::sim::World world;
         ap::sim::Game startGame;
@@ -249,7 +322,7 @@ namespace {
 
         char const* loadMacro(double framerate, int32_t const* frames, uint8_t const* players,
                               uint8_t const* buttons, uint8_t const* downs, int count,
-                              int frameOffset, uint32_t macroSeed, int macroSeedMode) {
+                              int frameOffset, uint32_t macroSeed, int macroSeedMode, bool routeP2) {
             if (!hasLevel) {
                 lastJson = "{\"ok\":false,\"error\":\"no level loaded\"}";
                 return lastJson.c_str();
@@ -272,6 +345,7 @@ namespace {
 
             std::vector<ap::sim::InputEvent> jumpEvents;
             jumpEvents.reserve(static_cast<size_t>(count));
+            std::vector<InputRouter::Event> routerEvents;  // every input, used with routeP2 only
             int maxFrame = 0;
             bool hasPlat = false;
             for (int i = 0; i < count; ++i) {
@@ -280,6 +354,7 @@ namespace {
                 int const pl = players ? static_cast<int>(players[i]) : 1;
                 int const bt = buttons ? static_cast<int>(buttons[i]) : 1;
                 bool const dn = downs ? (downs[i] != 0) : false;
+                if (routeP2 && bt >= 1 && bt <= 3) routerEvents.push_back({fr, bt, pl == 2, dn});
                 if (bt == 1) {
                     jumpEvents.push_back(ap::sim::InputEvent{fr, dn, pl == 2});
                 } else if (bt == 2 || bt == 3) {
@@ -291,6 +366,9 @@ namespace {
             std::stable_sort(jumpEvents.begin(), jumpEvents.end(),
                              [](ap::sim::InputEvent const& a, ap::sim::InputEvent const& b) { return a.tick < b.tick; });
 
+            std::stable_sort(routerEvents.begin(), routerEvents.end(),
+                             [](InputRouter::Event const& a, InputRouter::Event const& b) { return a.tick < b.tick; });
+
             // Tail padding after last input so level completion / death plays out cleanly
             int const tailPad = static_cast<int>(std::ceil(tps * 3.0));
             constexpr int kMaxSimTicks = 2000000;
@@ -298,6 +376,10 @@ namespace {
 
             // the clicks of the macro, moved by offset frames
             auto const buildPlan = [&](int offset) {
+                if (routeP2) {  // the pre-pass writes it, tick by tick
+                    plan.assign(static_cast<size_t>(simCap), 0);
+                    return;
+                }
                 auto moved = jumpEvents;
                 for (auto& ev : moved) ev.tick = std::max(0, ev.tick + offset);
                 plan = ap::sim::routeOf(moved, simCap);
@@ -348,9 +430,21 @@ namespace {
                 allBtn.reserve(static_cast<size_t>(simCap) + 1);
 
                 ap::sim::Game g = startGame;
+                InputRouter router;
+                router.twoPlayer = world.twoPlayer;
+                std::vector<InputRouter::Event> tickEvents;
+                size_t nextEvent = 0;
                 bool prevH1 = false, prevH2 = false;
                 endTick = 0;
                 for (int t = 0; t <= simCap; ++t) {
+                    if (routeP2 && t < static_cast<int>(plan.size())) {
+                        tickEvents.clear();
+                        while (nextEvent < routerEvents.size() && std::max(0, routerEvents[nextEvent].tick + offset) <= t)
+                            tickEvents.push_back(routerEvents[nextEvent++]);
+                        uint8_t plat = 0;
+                        plan[static_cast<size_t>(t)] = router.tick(tickEvents.data(), tickEvents.size(), g.isDualMode, plat);
+                        if (!platMove.empty()) platMove[static_cast<size_t>(t)] = plat;
+                    }
                     uint8_t const b = t < static_cast<int>(plan.size()) ? plan[static_cast<size_t>(t)] : 0;
                     allX1.push_back(g.p1.x);
                     allY1.push_back(g.p1.y);
@@ -695,10 +789,10 @@ LP_EXPORT char const* lp_load_level(uintptr_t handle, char const* k4Str, int k4L
 
 LP_EXPORT char const* lp_load_macro(uintptr_t handle, double framerate, int32_t const* frames,
                                     uint8_t const* players, uint8_t const* buttons, uint8_t const* downs, int count,
-                                    int frameOffset, uint32_t seed, int seedMode) {
+                                    int frameOffset, uint32_t seed, int seedMode, int routeP2) {
     auto* s = reinterpret_cast<PreviewSession*>(handle);
     if (!s) return "{\"ok\":false,\"error\":\"disposed\"}";
-    return s->loadMacro(framerate, frames, players, buttons, downs, count, frameOffset, seed, seedMode);
+    return s->loadMacro(framerate, frames, players, buttons, downs, count, frameOffset, seed, seedMode, routeP2 != 0);
 }
 
 LP_EXPORT void lp_set_options(uintptr_t handle, int width, int height, double playerHitboxThickness,
