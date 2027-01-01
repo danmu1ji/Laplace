@@ -2,6 +2,7 @@
 #pragma once
 #include "gd.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -45,6 +46,8 @@ namespace ap::sim {
 
         // adds the states along a route (from the start state); safe between runs
         void addRoute(std::vector<uint8_t> const& inputs);
+        // drops every state that takes one of these {x, y, y after it}; safe between runs
+        void avoidTeleports(std::vector<std::array<float, 3>> teleports);
         // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none)
         ArchiveResult run(double seconds, std::atomic<bool> const* cancel = nullptr,
                           std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0);

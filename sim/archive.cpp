@@ -220,6 +220,7 @@ namespace ap::sim {
         LevelPresence presence;
         SwiftRules rules;
         SwiftTable swifts;
+        std::vector<std::array<float, 3>> closed;  // teleports not to take
         std::vector<Worker> workers;
 
         mutable std::mutex mx;
@@ -405,8 +406,10 @@ namespace ap::sim {
                 else
                     c = p;
                 float const x = c.g.p1.x;
+                float const y = c.g.p1.y;
                 stepTick(c.g, acts[a]);
                 if (c.g.died || c.g.p1.x < x - kBackJump) continue;
+                if (std::any_of(closed.begin(), closed.end(), [&](auto const& t) { return takesTeleport(t, x, y, c.g.p1.y); })) continue;
                 if (checkMenus && (look || c.g.completed) && menuViolation(c.g)) continue;
                 if (c.g.completed) {
                     offerBest(f, f.parent, &acts[a], true);
@@ -608,6 +611,8 @@ namespace ap::sim {
         m.won = n.g.completed;
         m.improved = true;
     }
+
+    void ArchiveSearch::avoidTeleports(std::vector<std::array<float, 3>> teleports) { m_impl->closed = std::move(teleports); }
 
     ArchiveResult ArchiveSearch::run(double seconds, std::atomic<bool> const* cancel,
                                      std::function<void(ArchiveResult const&)> const& progress, int stopTick) {

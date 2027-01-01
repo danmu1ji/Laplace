@@ -10,9 +10,8 @@
 
 namespace ap::sim {
     namespace {
-        constexpr double kFirstStuckSeconds = 25.0;  // no progress for so long: the archive gets a turn (solved levels stall for up to 20 s)
-        constexpr double kStuckSeconds = 2.0;        // same for a beam that started from a prefix of the archive
-        constexpr double kArchiveSeconds = 5.0;      // first turn of the archive while a stuck beam waits
+        constexpr long kStuckTicks = 5'000'000;      // no progress for so many simulated ticks: the archive gets a turn
+        constexpr double kArchiveSeconds = 3.0;      // first turn of the archive while a stuck beam waits, each one without success doubles the next
         constexpr double kPastSeconds = 2.0;         // level time past the spot before the beam gets the prefix
         constexpr double kPrefixBack = 1.0;          // level time cut from the end of that prefix, its last states may be doomed
 
@@ -90,7 +89,6 @@ namespace ap::sim {
         int handOffs = 0;
         double archiveSeconds = 0;
         int threads = 1;
-        double stuckFor = kFirstStuckSeconds;
         double turn = kArchiveSeconds;
 
         auto finish = [&](SearchResult r, bool success, std::string why) {
@@ -132,7 +130,7 @@ namespace ap::sim {
 
         while (true) {
             if (beam) {
-                beam->run.stuckSeconds = stuckFor;
+                beam->run.stuckTicks = kStuckTicks;
                 SearchResult r = beam->run.run();
                 threads = beam->run.nThreads;
                 bool const paused = beam->run.paused;
@@ -168,6 +166,7 @@ namespace ap::sim {
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);
             }
+            if (beam) archive->avoidTeleports(beam->run.closedTeleports());
             // without a beam to go back to, the archive works until it passes the spot
             double const seconds = !beam ? left : opt.timeLimit > 0 ? std::min(turn, left) : turn;
             size_t const goal = route.size() + past;
@@ -189,12 +188,9 @@ namespace ap::sim {
                 dropBeam();
                 startBeam({route.begin(), route.end() - static_cast<long>(back)});
                 ++handOffs;
-                stuckFor = kStuckSeconds;
                 turn = kArchiveSeconds;
             } else {
-                // both take turns of the same length from here on
                 turn *= 2;
-                stuckFor = turn;
             }
         }
         dropBeam();

@@ -674,7 +674,7 @@ namespace ap::sim {
                 }
         if (!c.game->died && secretPortalsOn && !secretPortals.empty() && std::fabs(c.game->p1.y - pn.prevY) > 300.f)
             for (auto const& sp : secretPortals)
-                if (std::fabs(pn.prevX - sp.sx) < 60.f && std::fabs(pn.prevY - sp.sy) < 90.f && std::fabs(c.game->p1.y - sp.dy) < 90.f) {
+                if (takesTeleport({sp.sx, sp.sy, sp.dy}, pn.prevX, pn.prevY, c.game->p1.y)) {
                     c.game->died = true;
                     c.game->killerUid = kSecretPortalKiller;
                     return;

@@ -36,6 +36,7 @@ namespace ap::sim {
             if (Flow const flow = checkExhaustedDeadEnd(); flow != Flow::Next) return flow;
             noteSwiftStall();
             pickRung();
+            recordRung = std::max(recordRung, *rungOf);
             learnPortalGoals();
             findLiveAnchor();
             retryFromLive();

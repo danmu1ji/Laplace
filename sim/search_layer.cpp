@@ -33,12 +33,14 @@ namespace ap::sim {
 
     // stops when no tick record was beaten for stallSeconds, or when the tick or time budget is used up
     auto SearchRun::checkBudget() -> Flow {
-        if ((opt.stallSeconds > 0 || stuckSeconds > 0) && (tick & 63) == 0) {
+        if ((opt.stallSeconds > 0 || stuckTicks > 0) && (tick & 63) == 0) {
             auto const now = std::chrono::steady_clock::now();
             if (tick > recordTick) {
                 recordTick = tick;
                 recordTime = now;
-            } else if (stuckSeconds > 0 && std::chrono::duration<double>(now - recordTime).count() > stuckSeconds) {
+                recordSim = simulated.load();
+                recordRung = 0;
+            } else if (stuckTicks > 0 && recordRung >= kStuckRung && simulated.load() - recordSim > stuckTicks) {
                 if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
                 finalResult = finish(-1, false, "stuck (record tick " + std::to_string(recordTick) + ")");
                 paused = true;
