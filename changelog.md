@@ -7,6 +7,7 @@ new or changed compared with APT v1.1.0. The older entries are APT's own.
 - **Any TPS**: built-in TPS bypass below, above and between the usual values (143.98, 360.5...). It steps aside if another mod already changed the game's TPS. APT's own setup is 240 TPS.
 - **Long search**: for levels the normal search can't finish. It works for hours in the background while you play, and saves its progress so it can go on later.
 - **Swift clicks**: several presses inside one tick, only where nothing else gets through. Up to 3 presses per tick by default, 5 at most.
+- **Click limits**: the most clicks per second, per tick, and the highest rate of 5 or more in a row, for each player. They are hard limits: the bot never clicks faster, even when it is stuck. The defaults (16, 3 and 48) are the rules of the Impossible Levels List.
 - **Death gimmicks**: levels that need a death first are solved in two phases, setup and run.
 
 ### How the route looks

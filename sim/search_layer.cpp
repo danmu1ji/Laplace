@@ -1307,6 +1307,7 @@ namespace ap::sim {
         int lastPress = lead->lastPress;
         int lastRelease = lead->lastRelease;
         bool ringSincePress = lead->ringSincePress;
+        PressMeter meter = lead->meters[0];
         unsigned const baseItemChanges = g0.itemChanges;
         uint16_t const baseTp1 = p0.tpCount;
         float const startX = p0.x;
@@ -1418,6 +1419,13 @@ namespace ap::sim {
             }
             float const prevX = probe.p1.x;
             bool const holdBefore = probe.p1.holdingJump;
+            if ((act & 1) && !holdBefore) {
+                if (!meter.allows(curTick, 1, false, swiftRules)) {
+                    earlyStop = true;
+                    break;
+                }
+                meter.note(curTick, 1, false, swiftRules);
+            }
             stepTick(probe, act);
             ++simSteps;
             bool const holdNow = (act & 1) != 0;
@@ -1570,12 +1578,10 @@ namespace ap::sim {
         node.ringSincePress = finalSnap.ringSincePress;
         node.ringSincePress2 = false;
         node.meters = lead->meters;
-        if (swiftRules.on) {
-            uint8_t held = g0.p1.holdingJump ? 1 : 0;
-            for (int k = 0; k < accepted; ++k) {
-                noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
-                held = acts[static_cast<size_t>(k)] & 3;
-            }
+        uint8_t held = g0.p1.holdingJump ? 1 : 0;
+        for (int k = 0; k < accepted; ++k) {
+            noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
+            held = acts[static_cast<size_t>(k)] & 3;
         }
         node.backX = lead->backX;
         node.backSig = lead->backSig;

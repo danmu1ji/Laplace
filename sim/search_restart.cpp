@@ -176,11 +176,9 @@ namespace ap::sim {
             }
             return held;
         };
-        if (swiftRules.on) {
-            noteAll(opt.priorInputs, fixedMeters, meterTick - static_cast<int>(opt.priorInputs.size()), 0);
-            fixedHeld = noteAll(inputs, fixedMeters, meterTick, startHeld);
-            meterTick += static_cast<int>(inputs.size());
-        }
+        noteAll(opt.priorInputs, fixedMeters, meterTick - static_cast<int>(opt.priorInputs.size()), 0);
+        fixedHeld = noteAll(inputs, fixedMeters, meterTick, startHeld);
+        meterTick += static_cast<int>(inputs.size());
         for (auto const& root : roots) {
             curBuckets[0].emplace_back();
             Node& node = curBuckets[0].back();
@@ -204,7 +202,7 @@ namespace ap::sim {
             node.ringSincePress = false;
             node.ringSincePress2 = false;
             node.meters = fixedMeters;
-            if (swiftRules.on) noteAll(*root.tail, node.meters, meterTick, fixedHeld);
+            noteAll(*root.tail, node.meters, meterTick, fixedHeld);
             rootTails.push_back(*root.tail);
         }
         completedSettleStart = -1;

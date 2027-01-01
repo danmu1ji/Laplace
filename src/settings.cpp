@@ -27,7 +27,8 @@ namespace ap {
             "max-presses-per-tick",
             "tps-bypass",
             "tps-value",
-            "max-cps",
+            "click-limit-second",
+            "click-limit-stint",
             "search-beam",
             "search-time-limit",
             "overlay",
@@ -59,7 +60,8 @@ namespace ap {
         auto* mod = Mod::get();
         auto getInt = [&](char const* key) { return static_cast<int>(mod->getSettingValue<int64_t>(key)); };
 
-        maxCps = std::clamp(getInt("max-cps"), 2, 60);
+        maxCps = std::clamp(getInt("click-limit-second"), 2, 60);
+        maxStintRate = std::clamp(getInt("click-limit-stint"), 2, 240);
         beamWidth = std::clamp(getInt("search-beam"), 100, 2400);
         timeLimit = std::max(0, getInt("search-time-limit"));
 
@@ -193,7 +195,7 @@ $on_mod(Loaded) {
     for (auto key : {"overlay", "safe-mode", "auto-reset", "save-on-death", "fast-search", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks", "tps-bypass", "show-status"}) {
         listenForSettingChanges<bool>(key, [onChange](bool) { onChange(); });
     }
-    for (auto key : {"max-cps", "max-presses-per-tick", "search-beam", "search-time-limit"}) {
+    for (auto key : {"click-limit-second", "click-limit-stint", "max-presses-per-tick", "search-beam", "search-time-limit"}) {
         listenForSettingChanges<int64_t>(key, [onChange](int64_t) { onChange(); });
     }
     listenForSettingChanges<double>("tps-value", [onChange](double) { onChange(); });

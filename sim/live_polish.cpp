@@ -1,4 +1,5 @@
 #include "live_polish.hpp"
+#include "search_internal.hpp"
 
 #include <algorithm>
 
@@ -11,7 +12,24 @@ namespace ap::sim {
 
     LivePolish::LivePolish(Game const& start, SearchOptions const& opt, double tps, int minPressGap,
                            std::atomic<bool> const* cancel)
-            : m_start(start), m_opt(opt), m_tps(tps), m_gap(minPressGap), m_cancel(cancel) {}
+            : m_start(start), m_opt(opt), m_tps(tps), m_gap(minPressGap), m_rules(swiftRulesOf(opt, tps)), m_cancel(cancel) {}
+
+    // The cleaned route keeps the click limits, and it leaves at least as many clicks as the searched one at its end:
+    // whatever the search adds then fits as well.
+    bool LivePolish::withinRules(std::vector<uint8_t> const& route) const {
+        int const from = m_start.tick;
+        uint8_t const held = heldButtons(m_start);
+        PressMeters const before = metersAfter(m_opt.priorInputs, m_rules, from);
+        if (ticksWithinRules(route, m_rules, held, true, before, from) < route.size()) return false;
+        auto const after = [&](std::vector<uint8_t> all) {
+            all.insert(all.begin(), m_opt.priorInputs.begin(), m_opt.priorInputs.end());
+            return metersAfter(all, m_rules, from + static_cast<int>(route.size()));
+        };
+        PressMeters const mine = after(route);
+        PressMeters const searched = after({m_route.begin(), m_route.begin() + static_cast<long>(route.size())});
+        int const end = from + static_cast<int>(route.size());
+        return mine[0].asFreeAs(searched[0], end, m_rules) && mine[1].asFreeAs(searched[1], end, m_rules);
+    }
 
     // the new route of the search; cleaned blocks past the point where it changed are dropped
     void LivePolish::take(std::vector<uint8_t> const& route) {
@@ -53,6 +71,8 @@ namespace ap::sim {
             std::vector<uint8_t> const before = block;
             polishChunk(at, block, std::max(0, first), m_opt.preferFewInputs, m_opt.centerClicks || m_opt.humanClicks, m_gap,
                         m_tps, seconds, m_cancel);
+            std::copy(block.begin(), block.end(), route.begin() + static_cast<long>(from));
+            if (!withinRules(route)) block = before;
             long const change = std::mismatch(block.begin(), block.end(), before.begin()).first - block.begin();
             if (change < static_cast<long>(block.size())) {
                 if (played() + 2 >= static_cast<int>(from) + change)

@@ -271,7 +271,7 @@ namespace ap::sim {
             layerTicks = ticks(kLayerSeconds);
             awayTicks = ticks(kAwaySeconds);
             awayMaxTicks = ticks(kAwayMaxSeconds);
-            rules = SwiftRules(opt.swift, tps, opt.maxCps);
+            rules = SwiftRules(opt.swift, tps, opt.maxCps, opt.maxRate);
             if (rules.on) swifts.fill(rules.maxPresses);
             if (world && !world->platformer) {
                 checkMenus = !world->menus.empty() || !world->ldmTouch.empty();
@@ -306,7 +306,15 @@ namespace ap::sim {
             if (layers.size() <= layer) layers.resize(layer + 1);
             auto& states = layers[layer];
             uint64_t const key = exactKey(node.g, cellOf(node.g));
-            if (std::any_of(states.begin(), states.end(), [&](Stored const& s) { return s.key == key; })) return;
+            for (Stored& s : states)
+                if (s.key == key) {
+                    // the same state again: the way that leaves more clicks to spend
+                    if (loadOf(node) < loadOf(s.node)) {
+                        s.node.meters = node.meters;
+                        s.seg = std::move(seg);
+                    }
+                    return;
+                }
             // the other threads may read the state while this one still holds parts of it
             trigFillHashes(node.g);
             (void)node.g.objStateHash();
@@ -331,6 +339,9 @@ namespace ap::sim {
             }
             if (storedBytes > memoryLimit()) trim();
         }
+
+        // what a state has used up of the click limits, both players
+        int loadOf(State const& s) const { return s.meters[0].load(s.g.tick, rules) + s.meters[1].load(s.g.tick, rules); }
 
         // half of the memory is for the archive, the other half for the floods
         size_t memoryLimit() const { return std::max<size_t>(16, opt.memoryMb) * (size_t{1} << 20) / 2; }
@@ -537,7 +548,7 @@ namespace ap::sim {
             int const tick = g.tick;
             uint8_t acts[kMaxActs];
             int n = 0;
-            // no gap between plain presses, like the last rungs of the beam: they are limited around swifts only
+            // no gap between plain presses, like the last rungs of the beam: only the click limits
             for (int b = 0; b < (two ? 4 : 2); ++b) {
                 bool const ok = (!(b & 1 & ~held) || p.meters[0].allows(tick, 1, false, rules)) &&
                                 (!(b & 2 & ~held) || p.meters[1].allows(tick, 1, false, rules));
@@ -566,9 +577,13 @@ namespace ap::sim {
                 uint8_t const planned = f.plan[at];
                 uint8_t const other = static_cast<uint8_t>(3 - f.lead);
                 if (swiftOf(planned)) {
-                    acts[0] = static_cast<uint8_t>(planned & ~other);
-                    acts[1] = static_cast<uint8_t>(planned | other);
-                    n = 2;
+                    // the lead may have been turned to the other button, and then clicked at another time than planned
+                    size_t const lead = static_cast<size_t>(f.lead - 1);
+                    bool const fits = p.meters[lead].allows(tick, pressesInTick(planned, f.lead - 1, (held & f.lead) != 0), true, rules, true);
+                    bool const press = (held & other) || p.meters[1 - lead].allows(tick, 1, false, rules);
+                    n = 0;
+                    if (fits) acts[n++] = static_cast<uint8_t>(planned & ~other);
+                    if (fits && press) acts[n++] = static_cast<uint8_t>(planned | other);
                 } else {
                     n = static_cast<int>(std::remove_if(acts, acts + n, [&](uint8_t b) {
                         if ((b ^ planned) & f.lead) return true;
@@ -622,12 +637,21 @@ namespace ap::sim {
                     return false;
                 }
                 Cell const cell = cellOf(c.g);
-                int& known = f.seen[exactKey(c.g, cell)];
-                if (known++) continue;
                 if (c.g.p1.playerSpeed != speed || (two && c.g.p2.playerSpeed != speed2)) c.phaseBefore = std::exchange(c.phase, phaseOf(c.g));
                 noteTick(c.meters, tick, held, acts[a], rules);
                 if (look && !leads) c.away = awayAfter(c.g, c.away);
                 if (c.away > awayMaxTicks) continue;
+                int& known = f.seen[exactKey(c.g, cell)];
+                if (known != 0) {
+                    // the same state again: the way with fewer clicks lately has more left to spend
+                    size_t const same = static_cast<size_t>(known - 1);
+                    if (loadOf(c) < loadOf(f.next[same])) {
+                        std::swap(f.next[same], c);
+                        f.steps[same] = Step{static_cast<uint32_t>(f.parent), acts[a]};
+                    }
+                    continue;
+                }
+                known = static_cast<int>(f.nNext) + 1;
                 f.anyInside = f.anyInside || c.away < awayTicks;
                 f.steps.push_back(Step{static_cast<uint32_t>(f.parent), acts[a]});
                 f.cells.push_back(cell);
@@ -684,7 +708,18 @@ namespace ap::sim {
             all.resize(f.nNext);
             std::iota(all.begin(), all.end(), size_t{0});
             shuffle(all);
-            std::erase_if(all, [&](size_t i) { return w.cellCount[f.cells[i].at(lo)]++ > 0; });
+            // In most cells the one with the fewest clicks lately: random floods would otherwise run into the click limits
+            // all the time. In the others any one, a wall may need the clicks.
+            size_t kept = 0;
+            for (size_t const i : all) {
+                int& pick = w.cellCount[f.cells[i].at(lo)];
+                if (pick == 0) {
+                    all[kept++] = i;
+                    pick = static_cast<int>(kept);
+                } else if (size_t& old = all[static_cast<size_t>(pick - 1)]; (old & 7) != 0 && loadOf(f.next[i]) < loadOf(f.next[old]))
+                    old = i;
+            }
+            all.resize(kept);
             if (all.size() > f.cap) all.resize(f.cap);
             std::sort(all.begin(), all.end());
             keepOnly(f, all);
@@ -707,7 +742,9 @@ namespace ap::sim {
             size_t const adds = std::min(w.order.size(), kLayerAdds);
             std::lock_guard<std::mutex> lock(mx);
             for (size_t k = 0; k < adds; ++k) {
-                std::swap(w.order[k], w.order[k + w.random() % (w.order.size() - k)]);
+                size_t pick = k + w.random() % (w.order.size() - k);
+                if (size_t const other = k + w.random() % (w.order.size() - k); loadOf(f.cur[w.order[other]]) < loadOf(f.cur[w.order[pick]])) pick = other;
+                std::swap(w.order[k], w.order[pick]);
                 store(static_cast<size_t>(f.tick / layerTicks), f.cur[w.order[k]], f.base[w.order[k]], &w);
             }
         }
@@ -803,7 +840,9 @@ namespace ap::sim {
         SegPtr seg;
         std::vector<uint8_t> acts;
         int tick = 0;
-        for (uint8_t b : inputs) {
+        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, {}, n.g.tick);
+        for (size_t i = 0; i < allowed; ++i) {
+            uint8_t const b = inputs[i];
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
             float const speed = n.g.p1.playerSpeed;
             float const speed2 = n.g.p2.playerSpeed;

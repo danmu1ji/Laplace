@@ -1,4 +1,4 @@
-// Limits and bookkeeping of swift inputs (several button inputs inside one tick).
+// Limits on the clicks of a route, and bookkeeping of swift inputs (several button inputs inside one tick).
 #pragma once
 #include "archive.hpp"
 #include "gd.hpp"
@@ -12,56 +12,70 @@
 namespace ap::sim {
 
     inline constexpr int kMaxPressesPerTick = 5;
+    inline constexpr int kStintClicks = 5;  // SwiftRules::maxRate counts from this many clicks on
 
     // presses of one player (0 or 1) inside a tick, `held` is the button before it
     int pressesInTick(uint8_t buttons, int player, bool held);
     // presses of both players along a route
     int countPresses(std::vector<uint8_t> const& inputs, uint8_t held = 0);
 
-    // SwiftLimits at one tick rate
+    // The click limits at one tick rate. Nothing the search gives back breaks maxPresses, maxCps or maxRate, however stuck
+    // it is: a part that needs more has no route. `on`, burst and perTick are about swifts only.
     struct SwiftRules {
         SwiftRules() = default;
-        // maxCps 0: no limit
-        SwiftRules(SwiftLimits const& limits, double tps, int maxCps);
+        // maxCps, maxRate 0: no limit
+        SwiftRules(SwiftLimits const& limits, double tps, int maxCps, double maxRate = 0.0);
 
         bool on = false;
         int maxPresses = 1;
         float burst = 0.f;
         float perTick = 0.f;
         int spacing = 1;      // ticks between two swifts, 1/240 s
-        int maxCps = 0;
-        int bucketTicks = 30;
+        int maxCps = 0;              // clicks of a player in any second
+        double ticksPerClick = 0.0;  // from maxRate: n clicks in a row take at least n - 1 times that, for n >= kStintClicks
         int secondTicks = 240;
     };
 
-    // What one player pressed lately. Presses are counted over the last 1 to 1.125 s, so a second with a swift in it
-    // never holds more than maxCps presses.
+    // The clicks of one player over the last second, each with its tick.
     struct PressMeter {
-        static constexpr int kBuckets = 9;
+        static constexpr int kMost = 64;  // clicks remembered, more than any limit that can be set
 
         float tokens = -1.f;  // swifts left, below 0: never used
         int tokenTick = 0;
         int lastSwift = -1000000;
-        int bucket = -1000000;
-        std::array<uint8_t, kBuckets> counts{};
+        int newest = -1000000;       // tick of the last click
+        uint8_t head = 0;            // its place in `when`, older ones before it
+        uint8_t count = 0;
+        std::array<uint16_t, kMost> when;  // ticks, the low 16 bits
 
         // freeRun: on a multi-activate orb, which fires again on every tick with a new press. Swifts may then follow each
-        // other without the burst budget, only maxPresses and maxCps count.
+        // other without the burst budget, the other limits stay.
         bool allows(int tick, int presses, bool swift, SwiftRules const& rules, bool freeRun = false) const;
         void note(int tick, int presses, bool swift, SwiftRules const& rules);
+        // how close the player is to the click limits: 0 up to half of them, then each click counts
+        int load(int tick, SwiftRules const& rules) const;
+        // true if whatever may follow `other` may follow this one as well (swift budget aside)
+        bool asFreeAs(PressMeter const& other, int tick, SwiftRules const& rules) const;
 
     private:
         float tokensAt(int tick, SwiftRules const& rules) const;
-        int recent(int tick, SwiftRules const& rules) const;
+        // ticks since the click `i` clicks before the last one
+        int age(int tick, int i) const {
+            return tick - newest + static_cast<uint16_t>(static_cast<uint16_t>(newest) - when[static_cast<size_t>((head - i) & (kMost - 1))]);
+        }
     };
 
     using PressMeters = std::array<PressMeter, 2>;
 
     // adds the inputs of one tick, `held` are the buttons before it (bits 0 and 1)
     void noteTick(PressMeters& meters, int tick, uint8_t held, uint8_t buttons, SwiftRules const& rules);
-    // True if every swift of the route is within the rules. `freeRuns`: do not check the burst budget, which depends on
-    // the orbs touched.
-    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held = 0, bool freeRuns = false);
+    // How many ticks of the route are within the rules, all of them when it breaks none. `freeRuns`: do not check the
+    // burst budget, which depends on the orbs touched. `before`: the clicks played before it, `tick`: its first tick.
+    size_t ticksWithinRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held = 0, bool freeRuns = false,
+                            PressMeters before = {}, int tick = 0);
+    bool withinClickRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held = 0, bool freeRuns = false);
+    // the meters at the end of a route that ends at `tick`
+    PressMeters metersAfter(std::vector<uint8_t> const& inputs, SwiftRules const& rules, int tick, uint8_t held = 0);
     // true if `to` has the same swifts as `from` between two ticks, each with the same buttons before it
     bool sameSwifts(std::vector<uint8_t> const& from, std::vector<uint8_t> const& to, int first, int last);
 

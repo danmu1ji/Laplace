@@ -636,6 +636,7 @@ namespace ap {
         options.antiSecretWay = settings.antiSecretWay;
         options.minPressGap = minGapForTps(settings, tps);
         options.maxCps = settings.maxCps;
+        options.maxRate = settings.maxStintRate;
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.scalePressGap = false;
@@ -1202,6 +1203,7 @@ namespace ap {
                 options.antiSecretWay = settings.antiSecretWay;
                 options.minPressGap = minGapForTps(settings, tps);
                 options.maxCps = settings.maxCps;
+                options.maxRate = settings.maxStintRate;
                 options.swift.on = settings.swiftClicks;
                 options.swift.maxPressesPerTick = settings.maxPressesPerTick;
                 options.scalePressGap = false;
@@ -1280,6 +1282,7 @@ namespace ap {
                     fromTick = static_cast<size_t>(fixedStart->tick);
                 }
                 for (size_t i = fromTick; i < prefix.size(); ++i) sim::stepTick(searchStart, prefix[i]);
+                options.priorInputs = prefix;  // their clicks count for the limits
                 result = sim::searchPath(searchStart, options, &m_searchCancel, progress);
                 if (m_restartSearch.exchange(false)) {
                     m_searchCancel = false;

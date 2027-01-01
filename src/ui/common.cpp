@@ -124,14 +124,16 @@ namespace ap::ui {
             "OK", nullptr, 360.f)->show();
     }
 
-    // what the Max presses per tick row does, shown by its (i) button
-    void showMaxPressesInfo() {
+    // what the three click limit rows do, shown by their (i) buttons
+    void showClickLimitsInfo() {
         FLAlertLayer::create(
-            nullptr, "Max presses per tick",
-            "The most times the bot may press <cy>inside one tick</c> (1 to 5). "
-            "Only used when <cy>Swift clicks</c> is on.\n\n"
-            "Two or more only help where orbs overlap. "
-            "<co>Max clicks per second</c> still applies.",
+            nullptr, "Click limits",
+            "<cy>Hard limits</c> for each player. The bot never clicks faster, even when it is stuck: "
+            "<co>a part that needs more has no path</c>.\n\n"
+            "- <cy>per second</c>: clicks in any second\n"
+            "- <cy>5+ in a row</c>: the rate of any 5 or more clicks, per second\n"
+            "- <cy>per tick</c>: only used when <cy>Swift clicks</c> is on\n\n"
+            "The defaults (16, 48, 3) are the rules of the Impossible Levels List.",
             "OK", nullptr, 360.f)->show();
     }
 

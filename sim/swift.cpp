@@ -1,4 +1,4 @@
-// Limits and bookkeeping of swift inputs (several button inputs inside one tick).
+// Limits on the clicks of a route, and bookkeeping of swift inputs (several button inputs inside one tick).
 
 #include "swift.hpp"
 
@@ -27,34 +27,40 @@ namespace ap::sim {
         return presses;
     }
 
-    SwiftRules::SwiftRules(SwiftLimits const& limits, double tps, int maxCpsSet)
+    SwiftRules::SwiftRules(SwiftLimits const& limits, double tps, int maxCpsSet, double maxRate)
         : on(limits.on), maxPresses(std::clamp(limits.maxPressesPerTick, 1, kMaxPressesPerTick)),
           burst(static_cast<float>(std::max(1, limits.burst))),
           perTick(static_cast<float>(std::max(0.0, limits.perSecond) / tps)),
-          spacing(std::max(1, static_cast<int>(std::lround(tps / 240.0)))), maxCps(maxCpsSet),
-          bucketTicks(std::max(1, static_cast<int>(std::ceil(tps / (PressMeter::kBuckets - 1))))),
-          secondTicks(std::max(1, static_cast<int>(std::ceil(tps)))) {}
+          spacing(std::max(1, static_cast<int>(std::lround(tps / 240.0)))), maxCps(std::clamp(maxCpsSet, 0, PressMeter::kMost)),
+          ticksPerClick(maxRate > 0.0 ? tps / maxRate : 0.0),
+          secondTicks(std::max(1, static_cast<int>(std::ceil(tps - 1e-6)))) {
+        // stints longer than a second are not remembered: a rate below the clicks per second limits those as well
+        if (maxRate >= 1.0 && (maxCps == 0 || maxRate < maxCps)) maxCps = std::min(static_cast<int>(maxRate), PressMeter::kMost);
+    }
 
     float PressMeter::tokensAt(int tick, SwiftRules const& rules) const {
         if (tokens < 0.f) return rules.burst;
         return std::min(rules.burst, tokens + static_cast<float>(tick - tokenTick) * rules.perTick);
     }
 
-    int PressMeter::recent(int tick, SwiftRules const& rules) const {
-        int const age = tick / rules.bucketTicks - bucket;
-        int sum = 0;
-        for (int i = 0; i + age < kBuckets; ++i) sum += counts[static_cast<size_t>(i)];
-        return sum;
-    }
-
     bool PressMeter::allows(int tick, int presses, bool swift, SwiftRules const& rules, bool freeRun) const {
-        if (swift) {
-            if (!rules.on || presses > rules.maxPresses) return false;
-            if (!freeRun && (tick - lastSwift < rules.spacing || tokensAt(tick, rules) < 1.f)) return false;
-        } else if (tick - lastSwift > rules.secondTicks) {
-            return true;
+        if (swift && (!rules.on || presses > rules.maxPresses)) return false;
+        if (swift && !freeRun && (tick - lastSwift < rules.spacing || tokensAt(tick, rules) < 1.f)) return false;
+        if (presses <= 0) return true;
+        if (rules.maxCps > 0) {
+            if (presses > rules.maxCps) return false;
+            int const last = rules.maxCps - presses;  // this one and those before it have to be a second old
+            if (last < count && age(tick, last) < rules.secondTicks) return false;
         }
-        return presses == 0 || rules.maxCps <= 0 || recent(tick, rules) + presses <= rules.maxCps;
+        if (rules.ticksPerClick > 0.0) {
+            if (presses >= kStintClicks) return false;
+            for (int i = kStintClicks - 1 - presses; i < count; ++i) {
+                int const since = age(tick, i);
+                if (since >= rules.secondTicks) break;
+                if (since + 1e-6 < (i + presses) * rules.ticksPerClick) return false;
+            }
+        }
+        return true;
     }
 
     void PressMeter::note(int tick, int presses, bool swift, SwiftRules const& rules) {
@@ -64,14 +70,34 @@ namespace ap::sim {
             lastSwift = tick;
         }
         if (presses <= 0) return;
-        int const now = tick / rules.bucketTicks;
-        int const age = std::clamp(now - bucket, 0, kBuckets);
-        if (age > 0) {
-            for (int i = kBuckets - 1; i >= 0; --i)
-                counts[static_cast<size_t>(i)] = i >= age ? counts[static_cast<size_t>(i - age)] : uint8_t{0};
-            bucket = now;
+        while (count > 0 && age(tick, count - 1) >= rules.secondTicks) --count;
+        newest = tick;
+        for (int i = 0; i < presses; ++i) {
+            head = static_cast<uint8_t>((head + 1) & (kMost - 1));
+            when[head] = static_cast<uint16_t>(tick);
+            count = static_cast<uint8_t>(std::min(count + 1, kMost));
         }
-        counts[0] = static_cast<uint8_t>(std::min(255, counts[0] + presses));
+    }
+
+    int PressMeter::load(int tick, SwiftRules const& rules) const {
+        int second = 0;
+        int stint = 0;
+        for (int i = 0; i < count; ++i) {
+            int const since = age(tick, i);
+            if (since >= rules.secondTicks) break;
+            ++second;
+            stint += since < (kStintClicks - 1) * rules.ticksPerClick;
+        }
+        return (rules.maxCps > 0 ? std::max(0, second - rules.maxCps / 2) : 0) + std::max(0, stint - kStintClicks / 2);
+    }
+
+    bool PressMeter::asFreeAs(PressMeter const& other, int tick, SwiftRules const& rules) const {
+        for (int i = 0; i < count; ++i) {
+            int const since = age(tick, i);
+            if (since >= rules.secondTicks) break;
+            if (i >= other.count || other.age(tick, i) > since) return false;
+        }
+        return true;
     }
 
     void noteTick(PressMeters& meters, int tick, uint8_t held, uint8_t buttons, SwiftRules const& rules) {
@@ -82,10 +108,9 @@ namespace ap::sim {
                                                      swift && !(player == 0 ? swift->p1 : swift->p2).empty(), rules);
     }
 
-    bool withinSwiftRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held, bool freeRuns) {
-        PressMeters meters;
-        for (size_t i = 0; i < inputs.size(); ++i) {
-            int const tick = static_cast<int>(i);
+    size_t ticksWithinRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held, bool freeRuns,
+                            PressMeters meters, int tick) {
+        for (size_t i = 0; i < inputs.size(); ++i, ++tick) {
             uint8_t const buttons = inputs[i];
             SwiftSeq const* const swift = swiftOf(buttons);
             if (swift || (buttons & 3 & ~held))
@@ -93,11 +118,25 @@ namespace ap::sim {
                     if (!meters[static_cast<size_t>(player)].allows(
                                 tick, pressesInTick(buttons, player, (held >> player) & 1),
                                 swift && !(player == 0 ? swift->p1 : swift->p2).empty(), rules, freeRuns))
-                        return false;
+                        return i;
             noteTick(meters, tick, held, buttons, rules);
             held = buttons & 3;
         }
-        return true;
+        return inputs.size();
+    }
+
+    bool withinClickRules(std::vector<uint8_t> const& inputs, SwiftRules const& rules, uint8_t held, bool freeRuns) {
+        return ticksWithinRules(inputs, rules, held, freeRuns) == inputs.size();
+    }
+
+    PressMeters metersAfter(std::vector<uint8_t> const& inputs, SwiftRules const& rules, int tick, uint8_t held) {
+        PressMeters meters;
+        tick -= static_cast<int>(inputs.size());
+        for (uint8_t buttons : inputs) {
+            noteTick(meters, tick++, held, buttons, rules);
+            held = buttons & 3;
+        }
+        return meters;
     }
 
     bool sameSwifts(std::vector<uint8_t> const& from, std::vector<uint8_t> const& to, int first, int last) {

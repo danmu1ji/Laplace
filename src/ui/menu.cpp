@@ -83,19 +83,20 @@ namespace ap::ui {
             }
 
         protected:
-            // compact layout within GD's 320pt logical height: 5 number rows, corner row, 2x4 toggle grid, note, reset
+            // compact layout within GD's 320pt logical height: 6 number rows, corner row, 2x4 toggle grid, note, reset
             bool initSettings() {
                 if (!initWindow(420.f, 300.f, "Settings")) return false;
                 m_rows = {
-                        {"max-cps", 2.0, 60.0, 1.0, false},
+                        {"click-limit-second", 2.0, 60.0, 1.0, false},
+                        {"click-limit-stint", 2.0, 240.0, 1.0, false},
                         {"max-presses-per-tick", 1.0, 5.0, 1.0, false},
                         {"search-beam", 100.0, 2400.0, 50.0, false},
                         {"search-time-limit", 0.0, 3600.0, 10.0, false},
                         {"tps-value", 10.0, 10000.0, 60.0, true},
                 };
-                char const* names[] = {"Max clicks per second", "Max presses per tick", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
+                char const* names[] = {"Max clicks per second", "Max click rate, 5+ in a row", "Max clicks per tick", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
                 for (size_t i = 0; i < m_rows.size(); ++i) {
-                    float const y = 102.f - 22.f * static_cast<float>(i);
+                    float const y = 102.f - 18.5f * static_cast<float>(i);
                     auto* name = label(names[i], .34f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, y));
@@ -112,8 +113,7 @@ namespace ap::ui {
                     input->setCallback([this, i](std::string const& text) { this->onTyped(i, text); });
                     m_mainLayer->addChildAtPosition(input, Anchor::Center, ccp(116.f, y));
                     m_rows[i].input = input;
-                    if (std::string_view(m_rows[i].key) == "max-presses-per-tick")
-                        addInfo(name, ccp(-192.f, y), menu_selector(SettingsPopup::onMaxPressesInfo));
+                    if (i < 3) addInfo(name, ccp(-192.f, y), menu_selector(SettingsPopup::onClickLimitsInfo));
 
                     auto* plus = CCMenuItemSpriteExtra::create(buttonSprite("+", "GJ_button_04.png", .56f), this, menu_selector(SettingsPopup::onStep));
                     plus->setTag(static_cast<int>(i) * 2 + 1);
@@ -200,7 +200,7 @@ namespace ap::ui {
 
             void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
             void onSwiftInfo(CCObject*) { showSwiftInfo(); }
-            void onMaxPressesInfo(CCObject*) { showMaxPressesInfo(); }
+            void onClickLimitsInfo(CCObject*) { showClickLimitsInfo(); }
 
             // - or + button
             void onStep(CCObject* sender) {

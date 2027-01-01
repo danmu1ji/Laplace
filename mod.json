@@ -135,13 +135,25 @@
 			"type": "title",
 			"name": "Search"
 		},
-		"max-cps": {
+		"click-limit-second": {
 			"name": "Max clicks per second",
-			"description": "Minimum gap between two presses. When the search gets stuck on a part that needs faster presses, it halves this gap, then quarters it, until it gets through.",
+			"description": "The most clicks each player may make in any second. A hard limit: the bot never goes past it, a part that needs more has no path. The default (16) is the limit of the Impossible Levels List.",
 			"type": "int",
-			"default": 12,
+			"default": 16,
 			"min": 2,
 			"max": 60,
+			"control": {
+				"slider": true,
+				"slider-step": 1
+			}
+		},
+		"click-limit-stint": {
+			"name": "Max click rate in short bursts",
+			"description": "The highest rate, in clicks per second, of 5 or more clicks of a player in a row. A hard limit. The default (48) is the limit of the Impossible Levels List: 5 clicks take at least 4/48 of a second.",
+			"type": "int",
+			"default": 48,
+			"min": 2,
+			"max": 240,
 			"control": {
 				"slider": true,
 				"slider-step": 1
@@ -203,7 +215,7 @@
 		},
 		"max-presses-per-tick": {
 			"name": "Max presses per tick",
-			"description": "With Swift clicks on: the most presses the bot may make inside one tick. Max clicks per second still applies.",
+			"description": "With Swift clicks on: the most presses each player may make inside one tick. A hard limit, and the two other click limits still apply. The default (3) is the limit of the Impossible Levels List.",
 			"type": "int",
 			"default": 3,
 			"min": 1,

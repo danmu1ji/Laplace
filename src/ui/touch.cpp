@@ -385,8 +385,9 @@ namespace ap::ui {
 
             bool initSettings() {
                 m_numbers = {
-                    {"max-cps", "Max clicks per second", 2, 60, 1},
-                    {"max-presses-per-tick", "Max presses per tick", 1, 5, 1, false, showMaxPressesInfo},
+                    {"click-limit-second", "Max clicks per second", 2, 60, 1, false, showClickLimitsInfo},
+                    {"click-limit-stint", "Max click rate, 5+ in a row", 2, 240, 1, false, showClickLimitsInfo},
+                    {"max-presses-per-tick", "Max clicks per tick", 1, 5, 1, false, showClickLimitsInfo},
                     {"search-beam", "States kept per tick", 100, 2400, 50},
                     {"search-time-limit", "Offline time limit (s, 0: none)", 0, 3600, 30},
                     {"tps-value", "TPS", 10, 10000, 60, true},

@@ -509,8 +509,11 @@ namespace ap::sim {
                 }
                 if (result.load != CheckpointLoad::Ok) return false;
                 std::vector<Route> routes;
+                // the limits may have been lowered since: only the part within them is used
+                SwiftRules const rules(m_opt.swift, m_tps, m_opt.beam.maxCps, m_opt.beam.maxRate);
                 for (auto const& inputs : saved.routes) {
-                    auto r = measure(inputs);
+                    size_t const ok = ticksWithinRules(inputs, rules, 0, true);
+                    auto r = measure({inputs.begin(), inputs.begin() + static_cast<long>(ok)});
                     if (!r) {
                         result.error = "stopped while loading";
                         return false;
@@ -520,13 +523,13 @@ namespace ap::sim {
                 bool const whole = saved.routes.empty() || (routes.front().inputs.size() == saved.routes.front().size() &&
                                                             routes.front().completed == saved.completed);
                 if (!whole) {
-                    // another simulator version or start state: go on with what still replays, but keep the file
+                    // another simulator version or start state, or stricter click limits: go on with what still replays, but keep the file
                     std::filesystem::path moved;
                     if (!setCheckpointAside(m_opt.file, &moved)) {
                         result.error = "the saved route no longer replays and its checkpoint cannot be renamed";
                         return false;
                     }
-                    say("the saved route replays only up to tick " + std::to_string(routes.front().inputs.size()) + " of " +
+                    say("the saved route can only be used up to tick " + std::to_string(routes.front().inputs.size()) + " of " +
                         std::to_string(saved.routes.front().size()) + "; old checkpoint kept as " + moved.filename().string());
                 }
                 saved.routes.clear();
@@ -644,7 +647,8 @@ namespace ap::sim {
                     o.seed = m_opt.seed + static_cast<uint64_t>(m_state.walls) * 101u + static_cast<uint64_t>(build);
                     o.swift = m_opt.swift;
                     if (build % 4 == 2) o.swift.on = false;
-                    o.maxCps = swiftRulesOf(m_opt.beam, m_tps).maxCps;
+                    o.maxCps = m_opt.beam.maxCps;
+                    o.maxRate = m_opt.beam.maxRate;
                     o.threadInit = m_opt.threadInit;
                     m_archive = std::make_unique<ArchiveSearch>(m_start, o);
                     if (build % 4 != 3)

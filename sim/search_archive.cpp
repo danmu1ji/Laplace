@@ -166,7 +166,8 @@ namespace ap::sim {
                 o.threads = threads;
                 o.memoryMb = opt.archiveMemoryMb;
                 o.swift = opt.swift;
-                o.maxCps = swiftRulesOf(opt, tps).maxCps;
+                o.maxCps = opt.maxCps;
+                o.maxRate = opt.maxRate;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);

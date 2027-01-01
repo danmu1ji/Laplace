@@ -1202,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--max-presses N] [--max-cps N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1384,6 +1384,8 @@ namespace {
                 opt.swift.maxPressesPerTick = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--max-cps") && i + 1 < argc)
                 opt.maxCps = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--max-rate") && i + 1 < argc)
+                opt.maxRate = std::atof(argv[++i]);
             else if (!std::strcmp(argv[i], "--center-clicks"))
                 opt.centerClicks = true;
             else if (!std::strcmp(argv[i], "--human"))
@@ -1829,6 +1831,12 @@ namespace {
                 "restarts, %d back-offs, %.3f s\n",
                 r.success ? "OK" : "FAILED", r.why.c_str(), r.inputs.size(), r.presses, r.stats.ticksSimulated,
                 r.stats.maxLayer, r.stats.widenings, r.stats.softRestarts, r.stats.hardPops, r.stats.seconds);
+        if (prefix.empty()) {
+            SwiftRules const rules(opt.swift, w.tps, opt.maxCps, opt.maxRate);
+            size_t const ok = ticksWithinRules(r.inputs, rules, heldButtons(g), true, {}, g.tick);
+            if (ok < r.inputs.size()) std::printf("click limits : BROKEN at tick %zu\n", ok);
+            else std::printf("click limits : kept\n");
+        }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
             std::printf(
                     "rules : %ld state(s) killed off-level, %ld return(s) into the part already played dropped, %ld "
@@ -4326,6 +4334,8 @@ namespace {
             opt.beamWidth = 64;
             opt.minPressGap = 20;
             opt.timeLimit = 10.0;
+            opt.maxCps = 0;
+            opt.maxRate = 0.0;
             SearchResult r = searchPath(start, opt);
             int minPressGapSeen = 10000;
             int lastP = -10000;
@@ -5648,6 +5658,7 @@ namespace {
                 ArchiveOptions o;
                 o.swift = limits;
                 o.maxCps = maxCps;
+                o.maxRate = 0.0;
                 ArchiveSearch search(from, o);
                 (void)search.run(1.0);
                 return search.routes(200);
@@ -5669,7 +5680,7 @@ namespace {
                 return out;
             };
             auto within = [](Routes const& routes, SwiftRules const& rules, bool freeRuns) {
-                return std::all_of(routes.begin(), routes.end(), [&](auto const& r) { return withinSwiftRules(r, rules, 0, freeRuns); });
+                return std::all_of(routes.begin(), routes.end(), [&](auto const& r) { return withinClickRules(r, rules, 0, freeRuns); });
             };
             SwiftLimits const few{true, 2, 2, 4.0};
             Routes const limited = routesWith(orbs, few, 10);
@@ -5734,7 +5745,7 @@ namespace {
 
         SwiftLimits limits;
         SwiftRules const rules(limits, 240.0, 12);
-        auto within = [&](std::string const& text) { return withinSwiftRules(parseRoute(text), rules); };
+        auto within = [&](std::string const& text) { return withinClickRules(parseRoute(text), rules); };
         auto many = [](int count, int gap) {
             std::string text;
             for (int i = 0; i < count; ++i) text += "{hr}0" + std::string(static_cast<size_t>(gap - 1), '0');
@@ -5744,10 +5755,37 @@ namespace {
         check(within(many(4, 1)) && !within(many(5, 1)) && within(many(12, 15)) && !within(many(13, 15)),
               "swift : burst and clicks per second");
         SwiftRules const fast(limits, 240.0, 60);
-        check(withinSwiftRules(parseRoute(many(100, 15)), fast) && !withinSwiftRules(parseRoute(many(100, 5)), fast),
+        check(withinClickRules(parseRoute(many(100, 15)), fast) && !withinClickRules(parseRoute(many(100, 5)), fast),
               "swift : swifts per second");
-        check(!within(many(4, 1) + "0000101010101010101010") && within("1010101010101010101010101010"),
+        check(!within(many(4, 1) + "0000101010101010101010") && !within("1010101010101010101010101010"),
               "swift : a second with a swift keeps the click limit");
+
+        // the rules of the Impossible Levels List: 16 clicks a second, 3 a tick, 48 per second over 5 or more in a row
+        {
+            SwiftRules const ill(SwiftLimits{}, 240.0, 16, 48.0);
+            auto fits = [&](std::string const& text, SwiftRules const& r) { return withinClickRules(parseRoute(text), r, 0, true); };
+            auto clicks = [](int count, int gap) {
+                std::string text;
+                for (int i = 0; i < count; ++i) text += "1" + std::string(static_cast<size_t>(gap - 1), '0');
+                return text;
+            };
+            std::string const second = clicks(15, 5);  // 75 ticks
+            check(fits(clicks(100, 15), ill) && !fits(clicks(17, 14) + clicks(1, 15), ill), "clicks : a steady 16 a second, not 17");
+            check(!fits(second + "1" + std::string(163, '0') + "1", ill) && fits(second + "1" + std::string(164, '0') + "01", ill),
+                  "clicks : the second is exact to the tick");
+            check(fits(clicks(16, 5), ill) && !fits(clicks(5, 5), SwiftRules(SwiftLimits{}, 240.0, 16, 47.0)) &&
+                          fits(clicks(4, 2), ill) && !fits(clicks(4, 2) + "1", ill) && fits("{hrhr}1" + std::string(18, '1') + "0{hrhr}0", ill) &&
+                          !fits("{hrhr}1" + std::string(17, '1') + "0{hrhr}0", ill),
+                  "clicks : 48 per second over 5 or more in a row");
+            check(fits(clicks(200, 2), SwiftRules(SwiftLimits{}, 240.0, 0)) && ticksWithinRules(parseRoute(clicks(5, 2)), ill, 0, true) == 8,
+                  "clicks : 0 is no limit, and a route is cut at the click that breaks one");
+            SwiftRules const low(SwiftLimits{}, 60.0, 16, 48.0);
+            check(fits("101010101", low) && !fits("{hr}0{hr}0{hr}0{hr}0{hr}0", low), "clicks : the same rates at 60 TPS");
+            // both players have their own clicks
+            std::string both;
+            for (int i = 0; i < 100; ++i) both += i % 2 ? "20000000" : "1000000";
+            check(fits(both, ill), "clicks : each player has its own count");
+        }
 
         // a flat level, its end reached with any input
         World w;
@@ -5878,7 +5916,7 @@ namespace {
         for (bool on : {true, false}) {
             so.swift.on = on;
             SearchResult const none = searchPath(blocked, so);
-            check(!none.success && withinSwiftRules(none.inputs, SwiftRules(so.swift, 240.0, 30), 0, true), "swift : search keeps the limits");
+            check(!none.success && withinClickRules(none.inputs, SwiftRules(so.swift, 240.0, so.maxCps, so.maxRate), 0, true), "swift : search keeps the limits");
         }
         return check.failures;
     }
@@ -5896,7 +5934,7 @@ namespace {
     int cmdCampaign(int argc, char** argv) {
         char const* const usage =
                 "usage: apsim campaign <level.objects.jsonl> --dir D [--tps T] [--hours H] [--threads N] [--memory MB] "
-                "[--seed N] [--no-swift] [--resume]\n";
+                "[--seed N] [--no-swift] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
         if (argc < 3) {
             std::fputs(usage, stderr);
             return 2;
@@ -5916,6 +5954,9 @@ namespace {
             else if (is("--threads")) opt.threads = std::max(1, std::atoi(argv[++i]));
             else if (is("--memory")) opt.memoryMb = static_cast<size_t>(std::max(128, std::atoi(argv[++i])));
             else if (is("--seed")) opt.seed = std::strtoull(argv[++i], nullptr, 10);
+            else if (is("--max-presses")) opt.swift.maxPressesPerTick = std::atoi(argv[++i]);
+            else if (is("--max-cps")) opt.beam.maxCps = std::atoi(argv[++i]);
+            else if (is("--max-rate")) opt.beam.maxRate = std::atof(argv[++i]);
             else if (is("--dir")) dir = argv[++i];
             else {
                 std::fputs(usage, stderr);
@@ -6098,6 +6139,19 @@ namespace {
         std::string const stale = read(file);
         r = runCampaign(startWalled, opt);
         check("stale route : old file kept", r.resumed && r.inputs.size() >= best && read(fs::path(file) += ".old2") == stale);
+
+        // a saved route with more clicks than allowed now: only its start is used, and the old file is kept
+        {
+            CampaignCheckpoint busy = c;
+            busy.routes = {d.routes.front()};
+            for (size_t t = 0; t < 40; ++t) busy.routes.front()[t] = t % 2;
+            opt.file = dir / "busy.campaign";
+            saveCheckpoint(opt.file, busy);
+            r = runCampaign(startWalled, opt);
+            check("click limits : a saved route is cut where it breaks them",
+                  r.resumed && fs::exists(fs::path(opt.file) += ".old1") &&
+                          withinClickRules(r.inputs, SwiftRules(opt.swift, startWalled.world->tps, opt.beam.maxCps, opt.beam.maxRate), 0, true));
+        }
 
         opt.file = campaignFile(dir, startOpen) += ".open";
         opt.maxSeconds = 20.0;

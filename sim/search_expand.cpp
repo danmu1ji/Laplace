@@ -142,8 +142,8 @@ namespace ap::sim {
         for (int buttons = 0; buttons < (twoButtons ? 4 : 2); ++buttons) {
             if ((buttons & 1) && !canPress) continue;
             if ((buttons & 2) && !canPress2) continue;
-            if (swiftRules.on && (((buttons & 1) && !holdingBefore && !parent.meters[0].allows(tick, 1, false, swiftRules)) ||
-                                  ((buttons & 2) && !holding2Before && !parent.meters[1].allows(tick, 1, false, swiftRules))))
+            if (((buttons & 1) && !holdingBefore && !parent.meters[0].allows(tick, 1, false, swiftRules)) ||
+                ((buttons & 2) && !holding2Before && !parent.meters[1].allows(tick, 1, false, swiftRules)))
                 continue;
             acts[nActs++] = static_cast<uint8_t>(buttons);
         }
@@ -1110,7 +1110,7 @@ namespace ap::sim {
         c.child->lastRelease2 = (twoButtons && ((pn.holding2Before && !hold2) || swift2)) ? tick : pn.nLastRelease2;
         uint8_t const heldBefore = static_cast<uint8_t>((pn.holdingBefore ? 1 : 0) | (pn.holding2Before ? 2 : 0));
         c.child->meters = pn.parent.meters;
-        if (swiftRules.on) noteTick(c.child->meters, tick, heldBefore, c.act, swiftRules);
+        noteTick(c.child->meters, tick, heldBefore, c.act, swiftRules);
         // dearer than any plain way through, longer ones more so
         if (swift) c.child->cost += std::max(1, opt.pressCost) * (3 + static_cast<int>(swift->p1.size() + swift->p2.size()) / 2);
 

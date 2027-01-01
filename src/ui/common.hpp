@@ -50,7 +50,7 @@ namespace ap::ui {
 
     void showAntiSecretInfo();
     void showSwiftInfo();
-    void showMaxPressesInfo();
+    void showClickLimitsInfo();
     void showLongSearchInfo();
 
 }

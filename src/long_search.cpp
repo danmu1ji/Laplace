@@ -90,6 +90,7 @@ namespace ap {
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.beam.maxCps = settings.maxCps;
+        options.beam.maxRate = settings.maxStintRate;
         options.threads = backgroundSearchThreads();
         options.threadInit = platform::lowerThreadPriority;
         options.memoryMb = memoryLimitMb();

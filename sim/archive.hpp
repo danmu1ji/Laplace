@@ -27,7 +27,8 @@ namespace ap::sim {
         SwiftLimits swift;
         bool payTolls = true;
         bool keepLane = true;  // as in SearchOptions
-        int maxCps = 0;  // presses in any second with a swift in it, 0: no limit
+        int maxCps = 16;  // as in SearchOptions
+        double maxRate = 48.0;
         std::function<void()> threadInit;
     };
 
@@ -46,7 +47,7 @@ namespace ap::sim {
         ArchiveSearch(Game const& start, ArchiveOptions const& options);
         ~ArchiveSearch();
 
-        // adds the states along a route (from the start state); safe between runs
+        // adds the states along a route (from the start state), up to where it breaks the click limits; safe between runs
         void addRoute(std::vector<uint8_t> const& inputs);
         // drops every state that takes one of these {x, y, y after it}; safe between runs
         void avoidTeleports(std::vector<std::array<float, 3>> teleports);

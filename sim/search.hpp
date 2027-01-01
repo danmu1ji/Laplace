@@ -61,7 +61,7 @@ namespace ap::sim {
         float awayRy = 300.f;
         bool revisitKill = true;
         std::vector<std::array<float, 3>> priorPath;
-        std::vector<uint8_t> priorInputs;  // played before the start state, their presses count for the swift limits
+        std::vector<uint8_t> priorInputs;  // played before the start state, their clicks count for the limits
         std::vector<int> mustTouch;
         bool pruneVoid = true;
         bool learnTouch = true;
@@ -104,7 +104,10 @@ namespace ap::sim {
         bool humanClicks = false;
         bool antiSecretWay = false;
         SwiftLimits swift;
-        int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
+        // Click limits of each player, as the Impossible Levels List has them. They hold on every rung, whatever minPressGap
+        // (a preference) is lowered to. 0: no limit.
+        int maxCps = 16;        // clicks in any second
+        double maxRate = 48.0;  // clicks per second over any stint of 5 clicks or more
         bool twoPhaseDeath = true;
         // Offline only (the long search runs its own archive). The archive search takes over where the beam gives up or stays
         // stuck, and gives a prefix past the spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
@@ -193,7 +196,7 @@ namespace ap::sim {
     };
 
     struct SwiftRules;
-    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    // the click limits at the search's tick rate
     SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
 
     bool menuViolation(Game const& g);

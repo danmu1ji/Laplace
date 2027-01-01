@@ -96,10 +96,9 @@ namespace ap::sim {
         tpsFineScale = (tps > 240.0) ? static_cast<float>(std::clamp(1.0 / tpsScale, 0.05, 1.0)) : 1.f;
         highTpsStride = (tps > 240.0) ? std::clamp(static_cast<int>(std::llround(tps / 240.0)), 1, 8) : 1;
         basePressGap = pressGapAt(opt, tps);
-        if (opt.swift.on && start.world && !start.world->platformer) {
-            swiftRules = swiftRulesOf(opt, tps);
-            swiftTable.fill(swiftRules.maxPresses);
-        }
+        swiftRules = swiftRulesOf(opt, tps);
+        if (start.world && start.world->platformer) swiftRules.on = false;
+        if (swiftRules.on) swiftTable.fill(swiftRules.maxPresses);
         for (int i = 0; i < kNLadder; ++i) {
             scaledLadder[static_cast<size_t>(i)] = kLadder[i];
             scaledLadder[static_cast<size_t>(i)].back = scaleTicks(kLadder[i].back);
@@ -942,10 +941,7 @@ namespace ap::sim {
     }
 
     SwiftRules swiftRulesOf(SearchOptions const& opt, double tps) {
-        int cps = opt.maxCps;
-        if (cps <= 0)
-            cps = std::max(1, static_cast<int>(std::lround((opt.scalePressGap ? 240.0 : tps) / std::max(1, opt.minPressGap))));
-        return SwiftRules(opt.swift, tps, cps);
+        return SwiftRules(opt.swift, tps, opt.maxCps, opt.maxRate);
     }
 
     int search_impl::pressGapAt(SearchOptions const& opt, double tps) {
@@ -958,6 +954,13 @@ namespace ap::sim {
                                    std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
         if (opt.playedTicks || !result.success || result.inputs.empty()) return;
         double const tps = searchTps(start, opt);
+        // moving a click must not bring too many together
+        SwiftRules const rules = swiftRulesOf(opt, tps);
+        uint8_t const held = heldButtons(start);
+        PressMeters const before = metersAfter(opt.priorInputs, rules, start.tick);
+        auto within = [&](std::vector<uint8_t> const& route) {
+            return ticksWithinRules(route, rules, held, true, before, start.tick) == route.size();
+        };
         auto changed = [&] {
             result.endTick = result.startTick + static_cast<int>(result.inputs.size());
             result.presses = countPresses(result.inputs, heldButtons(start));
@@ -968,8 +971,11 @@ namespace ap::sim {
         report(0);
         if (opt.preferFewInputs && !(start.world && start.world->platformer)) {
             int removed = 0;
-            result.inputs = tidyPlan(start, result.inputs, tps, &removed, cancel, 12.0, nullptr, [&](double share) { report(static_cast<int>(share * 50.0)); });
-            if (removed > 0) changed();
+            std::vector<uint8_t> tidy = tidyPlan(start, result.inputs, tps, &removed, cancel, 12.0, nullptr, [&](double share) { report(static_cast<int>(share * 50.0)); });
+            if (removed > 0 && within(tidy)) {
+                result.inputs = std::move(tidy);
+                changed();
+            }
             if (debugOptions().check) std::fprintf(stderr, "[tidy] %d short input(s) removed\n", removed);
         }
         if ((opt.centerClicks || opt.humanClicks) && !(cancel && cancel->load())) {
@@ -985,7 +991,11 @@ namespace ap::sim {
             rOpt.waves = false;
             rOpt.budgetSeconds = 10.0;
             rOpt.progress = [&](double share) { report(75 + static_cast<int>(share * 24.0)); };
-            if (centerWaves(start, result.inputs, tps, rOpt.minPressGap, 10.0, cancel, [&](double share) { report(50 + static_cast<int>(share * 25.0)); }) > 0) changed();
+            std::vector<uint8_t> waves = result.inputs;
+            if (centerWaves(start, waves, tps, rOpt.minPressGap, 10.0, cancel, [&](double share) { report(50 + static_cast<int>(share * 25.0)); }) > 0 && within(waves)) {
+                result.inputs = std::move(waves);
+                changed();
+            }
             RobustReport rep;
             std::vector<uint8_t> centered = robustifyPlan(start, result.inputs, rOpt, &rep, cancel);
             result.robustSegments = rep.segments;
@@ -996,10 +1006,7 @@ namespace ap::sim {
             result.robustRecoveryUsed = rep.recoveryUsed;
             result.robustRecoveryCentered = rep.recoveryCentered;
             result.robustValidated = rep.validated;
-            uint8_t const held = static_cast<uint8_t>((start.p1Btn ? 1 : 0) | (start.p2Btn ? 2 : 0));
-            SwiftRules const rules = swiftRulesOf(opt, tps);
-            if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) &&
-                (!withinSwiftRules(result.inputs, rules, held, true) || withinSwiftRules(centered, rules, held, true))) {
+            if (rep.validated && rep.moved > 0 && !(cancel && cancel->load()) && within(centered)) {
                 result.inputs = std::move(centered);
                 changed();
             }
@@ -1010,7 +1017,7 @@ namespace ap::sim {
             if (lengthenTaps(start, longer, tps, pressGapAt(opt, tps), cancel) > 0) {
                 Game g = start;
                 for (size_t t = 0; t < longer.size() && !g.died && !g.completed; ++t) stepTick(g, longer[t]);
-                if (g.completed && !g.died) {
+                if (g.completed && !g.died && within(longer)) {
                     result.inputs = std::move(longer);
                     changed();
                 }
@@ -1491,6 +1498,7 @@ namespace ap::sim {
             uint8_t gap = 0;
             Game g;
             int score = 0;
+            PressMeters meters{};
         };
         std::vector<SetupNode> arena;
         arena.reserve(16384);
@@ -1536,6 +1544,7 @@ namespace ap::sim {
 
         int const beamW = std::clamp(opt.beamWidth, 64, 256);
         int const minGap = std::clamp(opt.minPressGap, 1, 4);
+        SwiftRules const rules = swiftRulesOf(opt, tps);
         bool haveGated = false;
         for (auto const& c : candidates) haveGated = haveGated || c.writesGated;
         double const softStopAfterGated = std::min(budget, 1.5);
@@ -1556,6 +1565,11 @@ namespace ap::sim {
                 SetupNode const parent = arena[static_cast<size_t>(parentIdx)];
                 for (int b = 0; b < maxBtn; ++b) {
                     if (b != parent.btn && parent.gap < minGap) continue;
+                    if (((b & 1 & ~parent.btn) && !parent.meters[0].allows(parent.g.tick, 1, false, rules)) ||
+                        ((b & 2 & ~parent.btn) && !parent.meters[1].allows(parent.g.tick, 1, false, rules)))
+                        continue;
+                    PressMeters meters = parent.meters;
+                    noteTick(meters, parent.g.tick, parent.btn, static_cast<uint8_t>(b), rules);
                     Game child = parent.g;
                     stepTick(child, static_cast<uint8_t>(b));
                     if (child.died) {
@@ -1607,14 +1621,14 @@ namespace ap::sim {
                             arena[static_cast<size_t>(nextFrontier[static_cast<size_t>(slot)])] =
                                     SetupNode{parentIdx, static_cast<uint8_t>(b),
                                               static_cast<uint8_t>(b == parent.btn ? std::min<int>(255, parent.gap + 1) : 1),
-                                              std::move(child), sc};
+                                              std::move(child), sc, meters};
                         }
                         continue;
                     }
                     int const idx = static_cast<int>(arena.size());
                     arena.push_back(SetupNode{parentIdx, static_cast<uint8_t>(b),
                                               static_cast<uint8_t>(b == parent.btn ? std::min<int>(255, parent.gap + 1) : 1),
-                                              std::move(child), sc});
+                                              std::move(child), sc, meters});
                     seenPos.emplace(key, nextFrontier.size());
                     nextDedup.emplace_back(key, sc);
                     nextFrontier.push_back(idx);
