@@ -201,6 +201,7 @@ namespace ap::sim {
             uint64_t rng = 0;
             int back = 1;  // how many layers before the wall it may restart
             int seenBest = 0;
+            int tries = 0;  // floods since then
             Flood flood;
             CountTable cellCount;
             std::vector<size_t> order;
@@ -320,6 +321,19 @@ namespace ap::sim {
             return std::min(want, std::max<size_t>(64, room));
         }
 
+        // The tick a speed change is met decides where the player is at every later tick, no input in between can shift
+        // it again. Goes back over `count` changes of the stored states, to one second before the last of them.
+        int beforeSpeedChange(int layer, int count) const {
+            float speed = 0.f;
+            for (; layer > 0; --layer) {
+                if (layers[static_cast<size_t>(layer)].empty()) continue;
+                float const s = layers[static_cast<size_t>(layer)].front().node.g.p1.playerSpeed;
+                if (speed != 0.f && s != speed && --count == 0) break;
+                speed = s;
+            }
+            return layer - static_cast<int>(1.0 / kLayerSeconds);
+        }
+
         // restarts from a layer before the wall, further back each time nothing new was reached
         void begin(Worker& w) {
             Flood& f = w.flood;
@@ -328,11 +342,16 @@ namespace ap::sim {
             if (best != w.seenBest) {
                 w.seenBest = best;
                 w.back = 1;
+                w.tries = 0;
             }
             int const wall = static_cast<int>(layers.size()) - 1;
             int layer = std::max(0, wall - static_cast<int>(w.random() % static_cast<uint64_t>(w.back + 1)));
+            if (++w.tries % 3 == 0)
+                layer = beforeSpeedChange(wall, 1 + (w.tries / 3 - 1) % 3) - static_cast<int>(w.random() % 8);
+            else
+                w.back = w.back > wall ? 1 : w.back * 2;
+            layer = std::max(0, layer);
             while (layer > 0 && layers[static_cast<size_t>(layer)].empty()) --layer;
-            w.back = w.back > wall ? 1 : w.back * 2;
             auto const& roots = layers[static_cast<size_t>(layer)];
             f.tick = layer * layerTicks;
             f.base.clear();
