@@ -149,6 +149,7 @@ namespace ap::sim {
         uint8_t latch;
         uint8_t sclOn;
         uint8_t psclOn;
+        uint8_t touched;  // portal handled by an area trigger, even one without effect: the game redraws it (setRScale)
         AreaOff();
     };
 
@@ -1078,6 +1079,8 @@ namespace ap::sim {
     std::vector<int> const* trigCell(Game const& g, int cx, int cy);
     bool trigObjMoved(Game const& g, Obj const& o);
     AreaOff const* trigAreaOff(Game const& g, int idx);
+    // true if an area trigger handles this portal, with or without an effect
+    bool trigAreaTouched(Game const& g, int idx);
     bool trigHasDyn(Game const& g, int idx);
     void trigSharedPos(Game const& g, int idx, double& x, double& y);
     void trigDebugObj(Game const& g, int idx);

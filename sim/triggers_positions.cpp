@@ -625,6 +625,13 @@ namespace ap::sim {
         return rot;
     }
 
+    bool trigAreaTouched(Game const& g, int idx) {
+        if (trigAreaOff(g, idx)) return true;
+        if (!g.trig.on || g.trig.areaOffEmpty()) return false;
+        AreaOff const* off = g.trig.areaOff().find(idx);
+        return off && off->touched;
+    }
+
     // true if a trigger rotated the object (or it must use its oriented box)
     bool trigRotated(Game const& g, int idx) {
         if (auto* off = trigAreaOff(g, idx))

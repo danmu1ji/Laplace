@@ -1280,7 +1280,7 @@ namespace ap::sim::trigger_impl {
                 bits64(a.sx) == bits64(b.sx) && bits64(a.sy) == bits64(b.sy) && bits64(a.pdx) == bits64(b.pdx) &&
                 bits64(a.pdy) == bits64(b.pdy) && bits64(a.psx) == bits64(b.psx) && bits64(a.psy) == bits64(b.psy) &&
                 a.stamp == b.stamp && a.latchStamp == b.latchStamp && a.latch == b.latch && a.sclOn == b.sclOn &&
-                a.psclOn == b.psclOn;
+                a.psclOn == b.psclOn && a.touched == b.touched;
     }
 
     inline bool spOk(MemoEntry const& e) {

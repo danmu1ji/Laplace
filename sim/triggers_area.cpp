@@ -700,6 +700,7 @@ namespace ap::sim {
                 off.psx = off.sx;
                 off.psy = off.sy;
                 off.sclOn = 0;
+                off.touched = 0;
             }
             work->nSorted = work->v.size();
         }
@@ -1106,6 +1107,17 @@ namespace ap::sim {
                         if (def.inbound) value = 1.f - value;
                         if (!(value < 1.f)) return;
                         if (screenTest && !needY && offScreen()) return;
+                        if (w->anyOffsetVaries) {
+                            auto touch = [&](int i) {
+                                if (w->offsetVaries[static_cast<size_t>(i)] && w->objs[static_cast<size_t>(i)].type == TeleportPortal)
+                                    work->get(i).touched = 1;
+                            };
+                            if (!rep)
+                                touch(idx);
+                            else
+                                for (int child : rep->phys)
+                                    if (childUsed(*rep, child)) touch(child);
+                        }
                         AreaOff* slot = nullptr;
                         auto offsetEntry = [&]() -> AreaOff& {
                             if (!slot) {
@@ -1255,7 +1267,7 @@ namespace ap::sim {
             std::shared_ptr<TrigState::AreaOffMap> map;
             for (auto const& e : entries) {
                 AreaOff const& off = e.second;
-                bool const active = off.dx != 0.f || off.dy != 0.f || off.rot != 0.f || off.sclOn;
+                bool const active = off.dx != 0.f || off.dy != 0.f || off.rot != 0.f || off.sclOn || off.touched;
                 if (!active && off.pdx == 0.f && off.pdy == 0.f && !off.psclOn && off.latchStamp < now - 1) continue;
                 if (!map) {
                     map = std::make_shared<TrigState::AreaOffMap>();

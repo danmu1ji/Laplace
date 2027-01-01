@@ -28,8 +28,10 @@ namespace ap::sim {
         struct Screen {
             float left, width, bottom, height;
 
-            // the game only updates objects whose picture touches the screen (GJBaseGameLayer::preUpdateVisibility)
+            // the game only updates objects whose picture touches the screen (GJBaseGameLayer::preUpdateVisibility), and
+            // none of a group that is switched off
             bool shows(Game const& g, GObj object, Point pos) const {
+                if (object.disabled()) return false;
                 if (height <= 0.f) return true;
                 Obj const& o = *object.o;
                 float scaleX = o.scaleX;
@@ -109,7 +111,7 @@ namespace ap::sim {
     Drawn drawnNow(Game const& g, GObj object) {
         Obj const& o = *object.o;
         bool const portal = o.type == TeleportPortal && object.trig();
-        if (portal && trigAreaOff(g, object.index)) return {kRingScale, kRingScale};
+        if (portal && trigAreaTouched(g, object.index)) return {kRingScale, kRingScale};
         DrawnLarger const* larger = portal ? g.drawnLarger.find(object.index) : nullptr;
         if (larger && *larger == DrawnLarger::Now) return {kRingScale, kRingScale};
         if (!o.ignoreEnter && !g.enterEffect.items.empty()) {

@@ -6,6 +6,32 @@ namespace ap::sim {
     namespace trigger_impl {
         // the move step (prepareMoveActions and what follows), dtSec = trigger step, dtPhys = physics step
         namespace {
+            // scale of an object before a scale command: processTransformActions (0x335280) turns the object and makes its
+            // oriented box, which freezes the hitbox offset, before it stores the new scale
+            struct ScaleNow {
+                float sclX, sclY, offX, offY;
+                bool scaled;
+
+                explicit ScaleNow(ObjDyn const& d) : sclX(d.sclX), sclY(d.sclY), offX(d.sclOffX), offY(d.sclOffY), scaled(d.scaled) {}
+
+                static ScaleNow exchange(ObjDyn& d, ScaleNow const& to) {
+                    ScaleNow const old(d);
+                    d.sclX = to.sclX;
+                    d.sclY = to.sclY;
+                    d.sclOffX = to.offX;
+                    d.sclOffY = to.offY;
+                    d.scaled = to.scaled;
+                    return old;
+                }
+
+                void firstTurnWith(Game& g, int idx, ObjDyn& d) const {
+                    if (!g.world->anyOffsetVaries || !g.world->offsetVaries[static_cast<size_t>(idx)]) return;
+                    ScaleNow const after = exchange(d, *this);
+                    firstTurn(g, idx);
+                    exchange(d, after);
+                }
+            };
+
             // The moves of one step (processMoveActions and the rotate, follow and transform actions), done in stages; the state that several stages share is members.
             struct MoveStep {
                 MoveStep(Game& g, double dtSec, float dtPhys) : g(g), dtSec(dtSec), dtPhys(dtPhys) {}
@@ -605,7 +631,8 @@ namespace ap::sim {
                 double const oldY = d.y;
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
-                if (tfObj(o, d, P, cx, cy, pdx, pdy, onlyMove, rotOff)) firstTurn(g, idx);
+                ScaleNow const before(d);
+                if (tfObj(o, d, P, cx, cy, pdx, pdy, onlyMove, rotOff)) before.firstTurnWith(g, idx, d);
                 if (!onlyMove) scaledNow(g, idx);
                 if (isPO(g, idx)) {
                     d.secX = d.x;
@@ -1604,7 +1631,8 @@ namespace ap::sim {
                 ObjDyn& d = dynEntryP(g, idx);
                 if (o.type != Decoration) sclPrev(g, d);
                 stampLast(g, d);
-                if (tfObj(o, d, P, cx, cy, pdx, pdy, op.onlyMove, op.rotObj)) firstTurn(g, idx);
+                ScaleNow const before(d);
+                if (tfObj(o, d, P, cx, cy, pdx, pdy, op.onlyMove, op.rotObj)) before.firstTurnWith(g, idx, d);
                 if (!op.onlyMove) scaledNow(g, idx);
                 d.secX = d.x;
                 d.secY = d.y;
