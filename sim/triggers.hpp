@@ -1045,6 +1045,8 @@ namespace ap::sim {
     bool trigScaleAbs(Game const& g, int idx, float& sx, float& sy);
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy);
     bool trigRotated(Game const& g, int idx);
+    // ticks since a scale trigger last changed the object, -1 if none did
+    int trigTicksSinceScaled(Game const& g, int idx);
     // hitbox offset of an object a trigger turns for the first time, see Game::offsetShift
     void firstTurn(Game& g, int idx);
     bool trigGroupDisabled(Game const& g, Obj const& o);

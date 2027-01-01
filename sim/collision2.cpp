@@ -701,6 +701,20 @@ namespace ap::sim {
 
     void collisionCheckObjects(Game& g, Player& player, std::vector<int> const& objects, float dt);
 
+    // A scale or area trigger makes the game draw rings and portals 1.2 times larger (RingObject::setRScale with 1), the
+    // hitbox keeps its size. Coming in over the edge of the screen puts a portal back to its own size.
+    static bool drawnLarger(Game const& g, GObj object) {
+        constexpr float kEdgeZone = 70.f;
+        if (object.o->type != TeleportPortal || !object.trig()) return false;
+        if (trigAreaOff(g, object.index)) return true;
+        int const ticks = trigTicksSinceScaled(g, object.index);
+        if (ticks < 0) return false;
+        float const width = (g.world->winW > 0.f ? g.world->winW : 569.f) / std::max(g.cameraZoom, 0.1f);
+        float const cameraX = g.cam.on ? g.cam.px : g.p1.x - width * 0.5f + 75.f;
+        float const travelled = (g.p1.x - g.p1.lastX) * static_cast<float>(ticks);
+        return object.getRealPosition().x + travelled < cameraX + width - kEdgeZone;
+    }
+
     // difference between the offset taken now and the one of the level start, as the object is drawn now: flipped by a
     // mirror portal, scaled or turned by triggers
     static Point offsetShiftNow(Game& g, int idx) {
@@ -709,6 +723,10 @@ namespace ap::sim {
         float scaleX = o.scaleX;
         float scaleY = o.scaleY;
         if (object.trig()) trigScaleAbs(g, idx, scaleX, scaleY);
+        if (drawnLarger(g, object)) {
+            scaleX *= 1.2f;
+            scaleY *= 1.2f;
+        }
         float const rot = object.nodeRotX();
         bool const flipX = object.flipXEff() != o.flipX;
         bool const flipY = object.flipYEff() != o.flipY;
