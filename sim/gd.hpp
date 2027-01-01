@@ -941,6 +941,8 @@ namespace ap::sim {
     void collisionCheckObjects(Game& g, Player& p, std::vector<int> const& objects, float dt);
     bool playerCircleCollision(Game& g, Player& p, GObj object);
     OBB objectObb(GObj o);
+    // without the shift of the hitbox offset (GObj::offsetShift), which getObjectRect() adds itself
+    OBB objectObbAtStartOffset(GObj o);
     float getMaxPortalY(Game const& g);
     float getMinPortalY(Game const& g);
 
