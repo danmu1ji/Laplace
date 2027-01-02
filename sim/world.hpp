@@ -948,8 +948,13 @@ namespace ap::sim {
                     return true;
                 };
                 sortedRuns = ok(mov);
-                for (auto const& b : bands)
-                    if (sortedRuns && !ok(b)) sortedRuns = false;
+                if (!sortedRuns) return;
+                for (auto const& b : bands) {
+                    if (!ok(b)) {
+                        sortedRuns = false;
+                        return;
+                    }
+                }
             }
         };
 
