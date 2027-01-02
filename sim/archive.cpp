@@ -37,7 +37,7 @@ namespace ap::sim {
         constexpr float kBackJump = 6000.f;     // a teleport this far back loops
         constexpr int kMaxShift = 20;
         constexpr float kPlaceHeight = 15.f;    // see placeOf
-        constexpr uint64_t kBothEvery = 8;      // one in so many floods of two players with a button each has both at once
+        constexpr long long kBothShare = 8;     // one in so many steps goes to floods with both players at once, when each has a button
         constexpr size_t kWays = 12;            // ways kept of a player alone
         constexpr size_t kPairs = 36;           // pairs of them played together, and how many may pass
         constexpr int kPairsKept = 8;
@@ -260,6 +260,8 @@ namespace ap::sim {
             int seenBest = 0;
             int tries = 0;  // floods since then
             std::array<int, 2> stuck{};  // times a player alone did not get past the goal since then
+            long long bothSteps = 0;     // of floods with two players with a button each at once, and of all with such
+            long long pairSteps = 0;
             Flood flood;
             CountTable cellCount;
             std::vector<size_t> order;
@@ -736,7 +738,7 @@ namespace ap::sim {
             f.trailHist = 0;
             f.avoid = w.random() % 4 != 0;
             f.turns = w.random() % 8 == 0;
-            if (Game const& g = f.cur[0].g; g.twoPlayerMode && g.isDualMode && w.random() % kBothEvery != 0) {
+            if (Game const& g = f.cur[0].g; g.twoPlayerMode && g.isDualMode && w.bothSteps * kBothShare >= w.pairSteps) {
                 // the stored state from where the players were stuck the least
                 auto ends = [&](size_t i, size_t player) {
                     auto const it = rootEnds.find(mix(keys[i], player));
@@ -913,6 +915,10 @@ namespace ap::sim {
                 ++f.nNext;
             }
             steps.fetch_add(n, std::memory_order_relaxed);
+            if (two) {
+                w.pairSteps += n;
+                if (f.stage == Flood::Stage::Both) w.bothSteps += n;
+            }
             return true;
         }
 
