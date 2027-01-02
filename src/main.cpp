@@ -128,9 +128,9 @@ namespace {
                     ap::Overlay::setStatus(withRecording(planner.statusText()));
                 }
             }
+            static unsigned lastVersion = ~0u;
+            static int lastBucket = -1;
             if (settings.overlay) {
-                static unsigned lastVersion = ~0u;
-                static int lastBucket = -1;
                 static auto lastDraw = std::chrono::steady_clock::time_point{};
                 int const liveStep = planner.liveStep();
                 double const tps = std::max(1.0, planner.runTps());
@@ -145,10 +145,13 @@ namespace {
                     lastDraw = now;
                     int const from = std::max(0, bucket * bucketTicks - bucketTicks);
                     int const windowTicks = std::max(1, static_cast<int>(std::llround(tps * 15.0)));
-                    ap::Overlay::drawPoints(planner.plannedPath(from, from + windowTicks), from);
+                    // 120 points per second of level at every TPS
+                    int const stride = std::max(1, static_cast<int>(std::llround(tps / 120.0)));
+                    ap::Overlay::drawPoints(planner.plannedPath(from, from + windowTicks, stride), from);
                 }
             } else {
                 ap::Overlay::clearPath();
+                lastBucket = -1;  // drawn at once when it is turned on again
             }
         } else if (planner.phase() == SimPlanner::Phase::OfflineSearch) {
             ap::Overlay::setStatus(withRecording(planner.statusText()));
@@ -296,6 +299,13 @@ namespace {
     }
 }
 
+namespace {
+    // the engine cuts the completion of a played macro off, so the check ends before that
+    void finishPlaybackCheck() {
+        if (Engine::get().playing() && !Engine::get().active()) ap::PathCheck::get().finish("level complete");
+    }
+}
+
 class $modify(APPlayLayer, PlayLayer){
 // called once the level is loaded, before the first frame
 void setupHasCompleted(){
@@ -376,6 +386,8 @@ void resetLevel() {
     Engine::s_seedNextReset = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
     PlayLayer::resetLevel();
     bool const controlled = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
+    // the attempt after a setup attempt starts from what that one left, which the check doesn't know
+    bool const wasSetup = engine.inSetup();
     safeNewAttempt(this, controlled || engine.active());
     if (controlled && ap::Settings::get().safeMode) {
         safeStatsManager->setStat("2", safeTotalAttempts);
@@ -395,7 +407,7 @@ void resetLevel() {
     ap::Editor::get().onNewAttempt();
     ap::InputRecorder::get().onNewAttempt(this);
     SimPlanner::get().onRealReset(this);
-    ap::PathCheck::get().onReset(controlled);
+    ap::PathCheck::get().onReset(controlled && !(wasSetup && !engine.inSetup()));
     ap::Recorder::get().onReset(this);
 }
 
@@ -424,6 +436,7 @@ void destroyPlayer(PlayerObject* player, GameObject* object) {
 
 // level end: same as destroyPlayer, the completion doesn't count in safe mode
 void levelComplete() {
+    finishPlaybackCheck();
     if (Engine::get().onLevelComplete(this)) return;
     ap::Recorder::get().onComplete(Engine::get().curStep());
     ap::PathCheck::get().finish("level complete");
@@ -457,6 +470,7 @@ void updateProgressbar() {
 
 // no end animation when the engine skipped the completion
 void playEndAnimationToPos(cocos2d::CCPoint pos) {
+    finishPlaybackCheck();
     if (Engine::get().onLevelComplete(this)) return;
     PlayLayer::playEndAnimationToPos(pos);
 }

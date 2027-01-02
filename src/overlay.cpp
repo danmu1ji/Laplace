@@ -133,7 +133,7 @@ namespace ap {
         if (s_path) s_path->setVisible(visible);
     }
 
-    // draws a line through every other point, redraws only if the points changed
+    // draws a line through the points, redraws only if they changed
     void Overlay::drawPoints(std::vector<cocos2d::CCPoint> const& points, int fromStep) {
         if (!s_path) return;
         static std::vector<cocos2d::CCPoint> s_last;
@@ -155,8 +155,8 @@ namespace ap {
         s_path->setVisible(true);
         s_pathSegments = 0;
         if (points.size() < 2) return;
-        for (size_t i = 0; i + 2 < points.size(); i += 2) {
-            s_path->drawSegment(points[i], points[i + 2], kPathRadius, kPathColor);
+        for (size_t i = 0; i + 1 < points.size(); ++i) {
+            s_path->drawSegment(points[i], points[i + 1], kPathRadius, kPathColor);
             ++s_pathSegments;
         }
     }
