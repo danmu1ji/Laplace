@@ -542,7 +542,7 @@ namespace ap {
     void SimPlanner::setMacroFromInputs(std::vector<uint8_t> const& inputs) {
         forgetRoute();
         m_macro.clear();
-        m_macro.tps = m_runTps.load();
+        m_macro.tps = Settings::get().effectiveTps();
         m_macro.toggles = togglesOf(inputs);
         m_macroTicks = static_cast<int>(inputs.size());
     }
@@ -1429,6 +1429,12 @@ namespace ap {
 
     // every frame on the game thread: picks up the offline result, saves the macro and plays it
     void SimPlanner::frame(PlayLayer* pl) {
+        if (running() && Settings::get().effectiveTps() != m_runTps.load()) {
+            // the world, the plan and the search are for the TPS they started with
+            stop();
+            Notification::create("Laplace: the TPS changed, start the bot again", NotificationIcon::Warning)->show();
+            return;
+        }
         applyResync(pl);
         if (m_phase == Phase::OfflineSearch && m_threadDone.load()) {
             joinThread();
