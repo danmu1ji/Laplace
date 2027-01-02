@@ -107,8 +107,6 @@ namespace ap::sim {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = true;  // in two player parts also a hard rule, see PortalRule
-        bool findSecretWays = false;  // the opposite, see secretWayOptions: never together with antiSecretWay
-        int secretPortalCost = 150;   // for every portal taken while looking for them
         SwiftLimits swift;
         // Click limits of each player, as the Impossible Levels List has them. They hold on every rung, whatever minPressGap
         // (a preference) is lowered to. 0: no limit.
@@ -177,10 +175,7 @@ namespace ap::sim {
         bool robustValidated = false;
     };
 
-    // the options without anything that keeps the bot on the way of the level; searchPath does it by itself for findSecretWays
-    SearchOptions secretWayOptions(SearchOptions opt);
-
-    // part of a route that leaves the way the creator made
+    // part of a level where the player can leave the way the creator made
     struct SecretWay {
         int fromTick = 0;
         int toTick = 0;
@@ -188,8 +183,14 @@ namespace ap::sim {
         double to = 0.0;
         int portals = 0;    // game mode and speed portals flown past, in two player parts size and gravity portals too
         bool outside = false;
+        std::vector<uint8_t> inputs;  // a route that takes it and is back on the way at its end, empty: the searched route does
     };
+    // the parts where this route itself leaves the way
     std::vector<SecretWay> findSecretWays(Game const& start, std::vector<uint8_t> const& inputs);
+    // Those and every detour from `route`, which finishes the level, that can be proved with the options of a search.
+    // `whole`: false when the time limit or `cancel` ended it early.
+    std::vector<SecretWay> searchSecretWays(Game const& start, std::vector<uint8_t> const& route, SearchOptions const& opt,
+                                            std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {}, bool* whole = nullptr);
     std::string secretWayText(SecretWay const& way);  // "34.6-38.0%: 12 portals skipped"
 
     struct DeathGimmickInfo {
@@ -228,6 +229,7 @@ namespace ap::sim {
     // `progress` gets the tick and the number of states; once the path is found it gets the percent of the click clean-up
     // and this instead of the number of states
     inline constexpr int kPolishing = -1;
+    inline constexpr int kSecretWays = -2;  // the same for the percent of searchSecretWays
 
     SearchResult searchPath(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {});
     DeathGimmickInfo detectDeathGimmick(World const& w);

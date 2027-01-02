@@ -243,15 +243,14 @@ namespace ap::sim {
             if (opt.keepLane && !start.world->platformer) cues.lane.build(*start.world);
             if (opt.awayKill > 0 && !start.world->platformer && !start.world->twoPlayer)
                 cues.presence.build(*start.world);
-            if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.findSecretWays || opt.humanClicks) &&
+            if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.humanClicks) &&
                 !start.world->platformer) {
                 cues.structure.build(*start.world);
                 if (opt.antiSecretWay) {
                     cues.portals.build(*start.world);
                     cues.structure.buildIntent(*start.world);
                     cues.intent.build(*start.world);
-                } else if (opt.findSecretWays)
-                    cues.structure.buildIntent(*start.world);
+                }
             }
             if (!start.world->platformer) {
                 constexpr float kEndSlack = 900.f;
@@ -1074,7 +1073,6 @@ namespace ap::sim {
     }
 
     SearchResult searchPath(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
-        if (opt.findSecretWays && (opt.antiSecretWay || opt.portalDebt)) return searchPath(start, secretWayOptions(opt), cancel, progress);
         if (opt.carryOver.valid) {
             Game carryStart = start;
             resetGameWithCarryOver(carryStart, opt.carryOver);

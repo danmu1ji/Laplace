@@ -209,7 +209,7 @@
 		},
 		"find-secret-ways": {
 			"name": "Find secret ways",
-			"description": "For level creators: the opposite of Anti-secret-way, which it turns off. The bot tries to skip portals and to leave the intended way on purpose, then lists the parts where it got away with it. Used by live, whole level and long search.",
+			"description": "For level creators: once the bot has a route, it tries other clicks all along it and lists where the player can skip portals or fly outside of the level and still get back. Takes the place of Anti-secret-way. Used by live, whole level and long search.",
 			"type": "bool",
 			"default": false
 		},

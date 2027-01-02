@@ -1229,6 +1229,7 @@ namespace {
         }
 
         SearchOptions opt;
+        bool secretWays = false;
         opt.maxBeamWidth = 0;
         ap::render::RenderOptions renderOpt;
         auto parseRenderOpt = [&](int& i) -> bool {
@@ -1395,7 +1396,7 @@ namespace {
             else if (!std::strcmp(argv[i], "--no-anti-secret-way"))
                 opt.antiSecretWay = false;
             else if (!std::strcmp(argv[i], "--find-secret-ways"))
-                opt.findSecretWays = true, opt.antiSecretWay = false;
+                secretWays = opt.antiSecretWay = true;
             else if (!std::strcmp(argv[i], "--nofragile")) {
                 opt.fragileCost = 0;
                 opt.fragileObbCost = 0;
@@ -1841,8 +1842,12 @@ namespace {
             size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
             if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
             else std::printf("portals : all taken\n");
-            auto const ways = findSecretWays(g, r.inputs);
-            std::printf("secret ways : %zu\n", ways.size());
+            bool whole = true;
+            auto const waysFrom = std::chrono::steady_clock::now();
+            if (opt.timeLimit > 0) opt.timeLimit = std::max(0.01, opt.timeLimit - std::chrono::duration<double>(waysFrom - tSolve0).count());
+            auto const ways = secretWays && r.success ? searchSecretWays(g, r.inputs, opt, nullptr, {}, &whole) : findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu (%s, %.1f s)\n", ways.size(), !secretWays ? "of this route" : whole ? "whole level searched" : "time ran out",
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - waysFrom).count());
             for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
@@ -5557,12 +5562,12 @@ namespace {
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
 
             // find secret ways: leaves the corridor by itself, also with the other option left on, and says so
-            SearchOptions optFind = optOn;
-            optFind.findSecretWays = true;
-            SearchResult const rFind = searchPath(gOpen, optFind);
-            Game const repFind = replayCheck(gOpen, rFind.inputs);
-            check(rFind.success && repFind.completed && !hitGravityPortal(gOpen, rFind.inputs),
-                  "secret_ways : the search goes past the portal on purpose");
+            // find secret ways: a route through the corridor, and the detour over the roof past both portals proved
+            std::vector<SecretWay> const found = searchSecretWays(gOpen, rOn.inputs, optOn);
+            check(rOn.success && !found.empty() && std::all_of(found.begin(), found.end(), [&](SecretWay const& way) {
+                      Game const rep = replayCheck(gOpen, way.inputs);
+                      return !way.inputs.empty() && !rep.died && way.to > way.from && ticksWithinRules(way.inputs, swiftRulesOf(optOn, wOpen.tps), 0, true) == way.inputs.size();
+                  }), "secret_ways : detours from a normal route are found and replay alive");
 
             // a ship flying over a level that is closed at the top, and one that leaves out a mode portal
             auto waysOf = [&](bool roof, float portalY) {
@@ -5595,6 +5600,44 @@ namespace {
             check(over.size() == 1 && over[0].outside && over[0].portals == 0 && over[0].to > over[0].from, "secret_ways : flying over the level is found");
             check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
             check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
+
+            // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
+            auto corridor = [&](bool hole, int threads) {
+                World w;
+                w.levelName = "secret_corridor";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 130.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = -60.f; x <= 2700.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (!hole || x < 600.f || x > 1000.f) w.objs.push_back(makeBlock(uid++, x, 255.f, Solid, 30.f, 30.f));
+                }
+                Obj portal = makeBlock(uid++, 1500.f, 145.f, UfoPortal, 36.f, 190.f);
+                portal.id = 111;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                SearchOptions o;
+                o.threads = threads;
+                SearchResult const r = searchPath(g, o);
+                if (!r.success) return std::string("no route");
+                std::string text;
+                for (SecretWay const& way : searchSecretWays(g, r.inputs, o)) {
+                    Game rep = g;
+                    for (uint8_t b : way.inputs) stepTick(rep, b);
+                    text += secretWayText(way) + (rep.died || way.inputs.empty() ? " not proved" : "") + "; ";
+                }
+                return text;
+            };
+            std::string const closed = corridor(false, 1);
+            std::string const open = corridor(true, 1);
+            check(closed.empty(), ("secret_ways : nothing found in a closed corridor " + closed).c_str());
+            check(open.find("1 portal skipped") != std::string::npos && open.find("not proved") == std::string::npos,
+                  ("secret_ways : the detour through a hole in the roof is found and proved: " + open).c_str());
+            check(corridor(true, 3) == open, "secret_ways : the same ways with more threads");
 
             // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
             auto keeps = [&](bool wall, float portalY, bool teleport = false) {
@@ -6125,6 +6168,7 @@ namespace {
             return 2;
         }
         CampaignOptions opt;
+        bool secretWays = false;
         std::string dir;
         double tps = 240.0;
         for (int i = 3; i < argc; ++i) {
@@ -6133,7 +6177,7 @@ namespace {
             else if (is("--no-swift")) opt.swift.on = false;
             else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
             else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
-            else if (is("--find-secret-ways")) opt.beam.findSecretWays = true, opt.beam.antiSecretWay = false;
+            else if (is("--find-secret-ways")) secretWays = opt.beam.antiSecretWay = true;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;
@@ -6165,7 +6209,7 @@ namespace {
         w.setTps(tps);
         Game start;
         setupGame(start, w);
-        opt.file = campaignFile(dir, start, 0, opt.beam.findSecretWays);
+        opt.file = campaignFile(dir, start);
         opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
         auto print = [](CampaignStatus const& s) {
             std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
@@ -6190,7 +6234,8 @@ namespace {
         route.replace_extension(".route.txt");
         std::ofstream(route) << routeText(r.inputs) << "\n";
         if (r.completed)
-            for (auto const& way : findSecretWays(start, r.inputs)) std::printf("secret way : %s\n", secretWayText(way).c_str());
+            for (auto const& way : secretWays ? searchSecretWays(start, r.inputs, opt.beam, &g_campaignStop) : findSecretWays(start, r.inputs))
+                std::printf("secret way : %s\n", secretWayText(way).c_str());
         std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
         return r.completed ? 0 : 3;
     }

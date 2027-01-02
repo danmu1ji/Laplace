@@ -3023,8 +3023,6 @@ namespace ap::sim::search_impl {
             bool const& prevObbFragile;
             float const& prevHaz;
             float const& prevSpeed;
-            uint8_t const& prevModeBit;
-            uint8_t const& prevModeBit2;  // 0 without a second player
             SmallVec<std::pair<int, bool>, 8>& openPortals;
             bool const& prevRotAmb;
             RingList const& prevRings1;
