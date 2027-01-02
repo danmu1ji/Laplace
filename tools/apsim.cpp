@@ -5763,9 +5763,14 @@ namespace {
                 o.swift = limits;
                 o.maxCps = maxCps;
                 o.maxRate = 0.0;
-                ArchiveSearch search(from, o);
-                (void)search.run(1.0);
-                return search.routes(200);
+                // one seed may run only a flood or two in that time, and every second one goes without swifts
+                std::vector<std::vector<uint8_t>> out;
+                for (o.seed = 1; o.seed <= 4; ++o.seed) {
+                    ArchiveSearch search(from, o);
+                    (void)search.run(0.5);
+                    for (auto& r : search.routes(200)) out.push_back(std::move(r));
+                }
+                return out;
             };
             using Routes = std::vector<std::vector<uint8_t>>;
             // most swifts and most presses in one tick on a route
