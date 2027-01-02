@@ -1229,6 +1229,7 @@ namespace {
         }
 
         SearchOptions opt;
+        bool secretWays = false;
         opt.maxBeamWidth = 0;
         ap::render::RenderOptions renderOpt;
         auto parseRenderOpt = [&](int& i) -> bool {
@@ -1395,7 +1396,7 @@ namespace {
             else if (!std::strcmp(argv[i], "--no-anti-secret-way"))
                 opt.antiSecretWay = false;
             else if (!std::strcmp(argv[i], "--find-secret-ways"))
-                opt.findSecretWays = true, opt.antiSecretWay = false;
+                secretWays = opt.antiSecretWay = true;
             else if (!std::strcmp(argv[i], "--nofragile")) {
                 opt.fragileCost = 0;
                 opt.fragileObbCost = 0;
@@ -1841,8 +1842,10 @@ namespace {
             size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
             if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
             else std::printf("portals : all taken\n");
-            auto const ways = findSecretWays(g, r.inputs);
-            std::printf("secret ways : %zu\n", ways.size());
+            auto const waysFrom = std::chrono::steady_clock::now();
+            if (opt.timeLimit > 0) opt.timeLimit = std::max(0.01, opt.timeLimit - std::chrono::duration<double>(waysFrom - tSolve0).count());
+            auto const ways = secretWays && r.success ? searchSecretWays(g, r.inputs, opt) : findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu (%.1f s)\n", ways.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - waysFrom).count());
             for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
@@ -5557,12 +5560,12 @@ namespace {
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
 
             // find secret ways: leaves the corridor by itself, also with the other option left on, and says so
-            SearchOptions optFind = optOn;
-            optFind.findSecretWays = true;
-            SearchResult const rFind = searchPath(gOpen, optFind);
-            Game const repFind = replayCheck(gOpen, rFind.inputs);
-            check(rFind.success && repFind.completed && !hitGravityPortal(gOpen, rFind.inputs),
-                  "secret_ways : the search goes past the portal on purpose");
+            // find secret ways: a route through the corridor, and the detour over the roof past both portals proved
+            std::vector<SecretWay> const found = searchSecretWays(gOpen, rOn.inputs, optOn);
+            check(rOn.success && !found.empty() && std::all_of(found.begin(), found.end(), [&](SecretWay const& way) {
+                      Game const rep = replayCheck(gOpen, way.inputs);
+                      return !way.inputs.empty() && !rep.died && way.to > way.from && ticksWithinRules(way.inputs, swiftRulesOf(optOn, wOpen.tps), 0, true) == way.inputs.size();
+                  }), "secret_ways : detours from a normal route are found and replay alive");
 
             // a ship flying over a level that is closed at the top, and one that leaves out a mode portal
             auto waysOf = [&](bool roof, float portalY) {
@@ -6044,6 +6047,7 @@ namespace {
             return 2;
         }
         CampaignOptions opt;
+        bool secretWays = false;
         std::string dir;
         double tps = 240.0;
         for (int i = 3; i < argc; ++i) {
@@ -6052,7 +6056,7 @@ namespace {
             else if (is("--no-swift")) opt.swift.on = false;
             else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
             else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
-            else if (is("--find-secret-ways")) opt.beam.findSecretWays = true, opt.beam.antiSecretWay = false;
+            else if (is("--find-secret-ways")) secretWays = opt.beam.antiSecretWay = true;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;
@@ -6084,7 +6088,7 @@ namespace {
         w.setTps(tps);
         Game start;
         setupGame(start, w);
-        opt.file = campaignFile(dir, start, 0, opt.beam.findSecretWays);
+        opt.file = campaignFile(dir, start);
         opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
         auto print = [](CampaignStatus const& s) {
             std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
@@ -6109,7 +6113,8 @@ namespace {
         route.replace_extension(".route.txt");
         std::ofstream(route) << routeText(r.inputs) << "\n";
         if (r.completed)
-            for (auto const& way : findSecretWays(start, r.inputs)) std::printf("secret way : %s\n", secretWayText(way).c_str());
+            for (auto const& way : secretWays ? searchSecretWays(start, r.inputs, opt.beam, &g_campaignStop) : findSecretWays(start, r.inputs))
+                std::printf("secret way : %s\n", secretWayText(way).c_str());
         std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
         return r.completed ? 0 : 3;
     }

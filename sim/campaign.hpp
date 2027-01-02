@@ -38,7 +38,7 @@ namespace ap::sim {
     // level content, start and settings that decide whether an old route still means anything
     uint64_t campaignLevelHash(Game const& start);
     // checkpoint path of this level inside `dir`, at the level's TPS unless given
-    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps = 0, bool secretWays = false);
+    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps = 0);
     // writes a temp file, then renames it over the old one: a crash leaves one of the two whole
     bool saveCheckpoint(std::filesystem::path const& file, CampaignCheckpoint const& checkpoint, std::string* err = nullptr);
     CheckpointLoad loadCheckpoint(std::filesystem::path const& file, Game const& start, CampaignCheckpoint& out,

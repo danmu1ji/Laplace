@@ -53,7 +53,7 @@ namespace ap {
         auto const& planner = SimPlanner::get();
         if (!planner.hasWorld()) return false;
         std::error_code ec;
-        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps(), Settings::get().findSecretWays), ec);
+        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
     }
 
     bool LongSearch::start(PlayLayer* pl, std::string& why) {
@@ -86,8 +86,7 @@ namespace ap {
         options.beam.beamWidth = settings.beamWidth;
         options.beam.centerClicks = settings.centerClicks;
         options.beam.humanClicks = settings.humanClicks;
-        options.beam.antiSecretWay = settings.antiSecretWay;
-        options.beam.findSecretWays = settings.findSecretWays;
+        options.beam.antiSecretWay = settings.antiSecretWay || settings.findSecretWays;  // the detours start from a normal route
         options.beam.minPressGap = settings.minGapTicks();
         options.beam.scalePressGap = false;
         options.swift.on = settings.swiftClicks;
@@ -97,7 +96,7 @@ namespace ap {
         options.threads = backgroundSearchThreads();
         options.threadInit = platform::lowerThreadPriority;
         options.memoryMb = memoryLimitMb();
-        options.file = sim::campaignFile(searchDir(), m_start, 0, settings.findSecretWays);
+        options.file = sim::campaignFile(searchDir(), m_start);
         options.resume = true;
         options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
         options.progress = [this](sim::CampaignStatus const& status) {
@@ -130,7 +129,7 @@ namespace ap {
                 options.resume = false;
                 result = sim::runCampaign(m_start, options, &m_cancel);
             }
-            finish(std::move(result));
+            finish(std::move(result), options.beam);
         });
         return true;
     }
@@ -143,7 +142,7 @@ namespace ap {
     }
 
     // end of the search thread: status, macro file, and the macro itself on the game thread
-    void LongSearch::finish(sim::CampaignResult result) {
+    void LongSearch::finish(sim::CampaignResult result, sim::SearchOptions options) {
         bool const failed = !result.started && !m_cancel.load();
         {
             std::lock_guard<std::mutex> const lock(m_mx);
@@ -155,10 +154,7 @@ namespace ap {
                     duration(result.status.elapsed), result.status.walls);
         if (result.completed) {
             m_route.finish(m_start, result.inputs);
-            if (m_secretWays)
-                Loader::get()->queueInMainThread([text = secret_report::check(m_levelName, m_start, result.inputs)] {
-                    Notification::create(text, NotificationIcon::Info, 6.f)->show();
-                });
+            std::vector<uint8_t> const route = m_secretWays ? result.inputs : std::vector<uint8_t>{};
             Loader::get()->queueInMainThread([name = m_levelName, id = m_levelId, tps = m_world->tps, seed = m_start.rngSeed,
                                               random = m_world->hasRandom || m_world->tpMulti, known = result.alreadyComplete,
                                               route = m_route.points(),
@@ -177,6 +173,19 @@ namespace ap {
                                           : fmt::format("Laplace: route found for {}! Load it from the menu", name),
                                      NotificationIcon::Success, 5.f)->show();
             });
+            if (m_secretWays) {
+                options.threads = backgroundSearchThreads();
+                options.threadInit = platform::lowerThreadPriority;
+                std::string const text = secret_report::check(m_levelName, m_start, route, options, m_cancel, [this](int percent, int) {
+                    std::lock_guard<std::mutex> const lock(m_mx);
+                    m_note = fmt::format("Looking for secret ways... {}%", percent);
+                });
+                {
+                    std::lock_guard<std::mutex> const lock(m_mx);
+                    m_note.clear();
+                }
+                if (!text.empty()) Loader::get()->queueInMainThread([text] { Notification::create(text, NotificationIcon::Info, 6.f)->show(); });
+            }
         }
         m_running = false;
     }

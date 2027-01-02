@@ -1,80 +1,471 @@
-// Find secret ways: the opposite of the anti-secret-way. The search is free to leave the way of the level and pays for the
-// portals it takes, and a finished route is checked for the parts where it left the way, for the creator of the level.
+// Find secret ways, for the creator of a level: detours from a finished route that skip its portals or go outside of the
+// level. Each one is listed only when the search gets it back on the way, or through the level, alive.
 
 #include "search_internal.hpp"
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <tuple>
+#include <unordered_set>
 
 namespace ap::sim {
 
-    SearchOptions secretWayOptions(SearchOptions opt) {
-        opt.findSecretWays = true;
-        opt.antiSecretWay = false;
-        opt.missedPortalCost = 0;
-        opt.lateSpeedCost = 0;
-        opt.flyExitTries = false;
-        opt.flyMissKill = 0;
-        opt.outsideMiss = false;
-        opt.portalDebt = false;
-        opt.bandCost = 0;
-        opt.boundCost = 0;
-        opt.extentCost = 0;
-        opt.emptyCost = 0;
-        opt.awayKill = 0;
-        opt.awayCost = 0;
-        opt.escapeKill = 0;
-        opt.escapeCost = 0;
-        opt.escapeRoofCost = 0;
-        opt.payTolls = false;
-        opt.keepLane = false;
-        return opt;
+    namespace {
+        using search_impl::PortalRule;
+        using search_impl::StructureMap;
+
+        constexpr double kOutsideSeconds = 0.25;  // shorter than that outside is only a wide turn
+        constexpr double kBackSeconds = 0.1;      // as long in the state of the route: back on the way
+        constexpr double kAliveSeconds = 1.0;     // and that long alive after it
+        constexpr float kBackHeight = 45.f;
+        constexpr float kColumn = 30.f;
+        constexpr float kSameGate = 22.f;
+
+        struct Detector {
+            World const& w;
+            PortalRule rule;
+            StructureMap structure;
+
+            explicit Detector(World const& world) : w(world) {
+                rule.build(w);
+                structure.build(w);
+                structure.buildIntent(w);
+            }
+
+            double percent(float x) const {
+                return w.length > 0.f ? std::clamp(100.0 * static_cast<double>(x) / static_cast<double>(w.length), 0.0, 100.0) : 0.0;
+            }
+
+            bool outside(Game& g) const {
+                auto beyond = [&](Player const& p) {
+                    if (!structure.beyondEverything(p)) return false;
+                    if (!g.trig.on) return true;
+                    // moved objects are not in the map: further out than the player they are still level
+                    long const c = static_cast<long>(std::floor((p.x - structure.x0) / kColumn));
+                    bool const above = p.y > structure.intentHi[static_cast<size_t>(c)];
+                    return !trigMovedGameplayIn(g, p.x - 150.f, p.x + 150.f, above ? p.y : -1e6f, above ? 1e6f : p.y);
+                };
+                return beyond(g.p1) || (g.isDualMode && beyond(g.p2));
+            }
+
+            int atLeast() const { return static_cast<int>(kOutsideSeconds * w.tps); }
+        };
+
+        int kindOf(Obj const& o) { return o.isSpeedPortal() ? 1 : o.type == NormalGravityPortal || o.type == InverseGravityPortal ? 2 : 0; }
+
+        // what only portals change, and the button-made gravity
+        unsigned formOf(Game const& g) {
+            auto one = [](Player const& p) {
+                return static_cast<unsigned>(search_impl::modeBitOf(p)) | (p.isUpsideDown ? 256u : 0u) | (p.vehicleSize < 1.f ? 512u : 0u) | (p.isGoingLeft ? 1024u : 0u) |
+                       (p.isSideways ? 2048u : 0u) | (static_cast<unsigned>(std::lround(p.playerSpeed * 10.f)) << 12);
+            };
+            return g.isDualMode ? one(g.p1) * 65599u + one(g.p2) + 1u : one(g.p1);
+        }
+
+        // the route the detours start from, which shows what belongs to the way
+        struct Way {
+            struct Spot {
+                float x, y, y2;
+                unsigned form;
+                bool outside;
+            };
+            std::vector<Spot> spots;                       // after each tick
+            std::vector<std::vector<int>> columns;         // ticks by x
+            std::vector<int> gates;                        // taken portals, sorted
+            Detector const& detector;
+
+            Way(Detector const& d, Game g, std::vector<uint8_t> const& inputs) : detector(d) {
+                for (size_t t = 0; t < inputs.size() && !g.died && !g.completed; ++t) {
+                    stepTick(g, inputs[t]);
+                    size_t const c = columnOf(g.p1.x);
+                    if (columns.size() <= c) columns.resize(c + 1);
+                    columns[c].push_back(static_cast<int>(t));
+                    spots.push_back({g.p1.x, g.p1.y, g.isDualMode ? g.p2.y : 0.f, formOf(g), detector.outside(g)});
+                }
+                for (auto const& [x, i] : detector.rule.fixed)
+                    if (search_impl::portalTakenBy(g, i)) gates.push_back(i);
+                for (int const i : detector.rule.moving)
+                    if (search_impl::portalTakenBy(g, i)) gates.push_back(i);
+                std::sort(gates.begin(), gates.end());
+            }
+
+            static size_t columnOf(float x) { return static_cast<size_t>(std::max(0.f, x) / kColumn); }
+
+            // the portal the route took there, -1: it is not on the way
+            int gateOf(int portal) const {
+                if (std::binary_search(gates.begin(), gates.end(), portal)) return portal;
+                Obj const& o = detector.w.objs[static_cast<size_t>(portal)];
+                if (o.movable) return -1;
+                for (int const i : gates) {
+                    Obj const& other = detector.w.objs[static_cast<size_t>(i)];
+                    if (!other.movable && kindOf(other) == kindOf(o) && std::fabs(other.rect.midX() - o.rect.midX()) <= kSameGate) return i;
+                }
+                return -1;
+            }
+
+            template <class F>
+            bool anyAt(float x, F&& f) const {
+                size_t const c = columnOf(x);
+                return c < columns.size() && std::any_of(columns[c].begin(), columns[c].end(), [&](int t) { return f(spots[static_cast<size_t>(t)]); });
+            }
+            bool outsideAt(float x) const {
+                return anyAt(x, [](Spot const& s) { return s.outside; });
+            }
+            bool isOn(Game const& g) const {
+                unsigned const form = formOf(g);
+                return anyAt(g.p1.x, [&](Spot const& s) {
+                    return s.form == form && std::fabs(s.y - g.p1.y) <= kBackHeight && (!g.isDualMode || std::fabs(s.y2 - g.p2.y) <= kBackHeight);
+                });
+            }
+        };
+
+        // a detour that has just left the way
+        struct Exit {
+            int key = 0;  // gate left out, or below 0 a place outside
+            Game game;
+            std::vector<uint8_t> inputs;  // from the start
+            float y = 0.f;
+        };
+
+        // Follows the route tick by tick with a layer of states that left it by other clicks, and collects those that go past
+        // a portal of the route or outside of the level.
+        class Sweep {
+        public:
+            static constexpr size_t kExits = 4;  // tries for one place
+
+            Sweep(Way const& way, Game const& start, std::vector<uint8_t> const& route, SwiftRules const& rules, size_t width, uint64_t salt)
+                : m_way(way), m_d(way.detector), m_start(start), m_route(route), m_rules(rules), m_width(width), m_salt(salt),
+                  m_stride(std::max(1, static_cast<int>(std::lround(way.detector.w.tps / 60.0)))) {}
+
+            // `done(key)`: no more exits wanted there; `go(tick)`: false stops
+            template <class Done, class Go>
+            std::vector<Exit> run(Done&& done, Go&& go) {
+                Game on = m_start;
+                PressMeters meters{};
+                for (size_t t = 0; t < m_way.spots.size(); ++t) {
+                    if (t % 64 == 0 && !go(static_cast<int>(t))) break;
+                    if (t % static_cast<size_t>(m_stride) == 0) {
+                        reduce(on);
+                        branch(on, meters);
+                    }
+                    size_t out = 0;
+                    for (size_t i = 0; i < m_layer.size(); ++i) {
+                        if (!advance(m_layer[i], done)) continue;
+                        if (out != i) std::swap(m_layer[out], m_layer[i]);
+                        ++out;
+                    }
+                    m_layer.resize(out);
+                    noteTick(meters, on.tick, search_impl::heldButtons(on), m_route[t], m_rules);
+                    stepTick(on, m_route[t]);
+                }
+                return std::move(m_exits);
+            }
+
+            long steps = 0;
+
+        private:
+            struct State {
+                Game game;
+                PressMeters meters;
+                int log = -1;
+                int outside = 0;
+                uint8_t buttons = 0;
+            };
+            // a change of buttons, `from` -1: on the route before it
+            struct Change {
+                int from;
+                int tick;
+                uint8_t buttons;
+            };
+
+            bool change(State& s, uint8_t buttons) {
+                uint8_t const held = search_impl::heldButtons(s.game);
+                for (int p = 0; p < 2; ++p)
+                    if ((buttons >> p & 1) && !(held >> p & 1) && !s.meters[static_cast<size_t>(p)].allows(s.game.tick, 1, false, m_rules)) return false;
+                m_log.push_back({s.log, s.game.tick - m_start.tick, buttons});
+                s.log = static_cast<int>(m_log.size()) - 1;
+                s.buttons = buttons;
+                return true;
+            }
+
+            void branch(Game const& on, PressMeters const& meters) {
+                auto others = [&](Game const& g, uint8_t buttons, auto&& add) {
+                    int const last = g.isDualMode && g.twoPlayerMode ? 3 : 1;
+                    for (int flip = 1; flip <= last; ++flip) add(static_cast<uint8_t>(buttons ^ flip));
+                };
+                size_t const n = m_layer.size();
+                for (size_t i = 0; i < n; ++i)
+                    others(m_layer[i].game, m_layer[i].buttons, [&](uint8_t b) {
+                        State next = m_layer[i];
+                        if (change(next, b)) m_layer.push_back(std::move(next));
+                    });
+                uint8_t const held = search_impl::heldButtons(on);
+                auto seed = [&](uint8_t b) {
+                    State next{on, meters, -1, 0, held};
+                    if (change(next, b)) m_layer.push_back(std::move(next));
+                };
+                seed(held);
+                others(on, held, seed);
+            }
+
+            template <class Done>
+            bool advance(State& s, Done&& done) {
+                Game& g = s.game;
+                PortalRule::Near before;
+                m_d.rule.look(g, before);
+                noteTick(s.meters, g.tick, search_impl::heldButtons(g), s.buttons, m_rules);
+                stepTick(g, s.buttons);
+                ++steps;
+                if (g.died || g.completed) return false;
+                if (int const i = m_d.rule.missed(g, before); i >= 0)
+                    if (int const gate = m_way.gateOf(i); gate >= 0) {
+                        leave(s, gate, done);
+                        return false;
+                    }
+                s.outside = m_d.outside(g) ? s.outside + 1 : 0;
+                if (s.outside < m_d.atLeast()) return true;
+                if (!m_way.outsideAt(g.p1.x)) leave(s, -1 - static_cast<int>(Way::columnOf(g.p1.x) / 20), done);
+                return false;
+            }
+
+            template <class Done>
+            void leave(State& s, int key, Done&& done) {
+                if (done(key)) return;
+                size_t same = 0;
+                for (Exit const& e : m_exits)
+                    if (e.key == key && (std::fabs(e.y - s.game.p1.y) < kColumn || ++same >= kExits)) return;
+                Exit e{key, s.game, {}, s.game.p1.y};
+                int end = s.game.tick - m_start.tick;
+                std::vector<Change> changes;
+                for (int i = s.log; i >= 0; i = m_log[static_cast<size_t>(i)].from) changes.push_back(m_log[static_cast<size_t>(i)]);
+                e.inputs.assign(m_route.begin(), m_route.begin() + changes.back().tick);
+                for (size_t i = changes.size(); i-- > 0;) e.inputs.resize(static_cast<size_t>(i > 0 ? changes[i - 1].tick : end), changes[i].buttons);
+                m_exits.push_back(std::move(e));
+            }
+
+            // one state of each kind, and no more than the width, spread over the heights
+            void reduce(Game const& on) {
+                auto keyOf = [](Game const& g, double scaleX) {
+                    auto cell = [](double v, double size) { return static_cast<uint64_t>(std::llround(v / size)); };
+                    uint64_t h = formOf(g) * 4u + search_impl::heldButtons(g);
+                    for (uint64_t v : {cell(g.p1.x, scaleX), cell(g.p1.y, 3.0), cell(g.p1.yVelocity, 1.0), cell(g.isDualMode ? g.p2.y : 0.0, 3.0),
+                                       cell(g.isDualMode ? g.p2.yVelocity : 0.0, 1.0), static_cast<uint64_t>(g.p1.isOnGround) + 2u * static_cast<uint64_t>(g.p1.isDashing)})
+                        h = KeyHash::splitmix(h ^ v);
+                    return h;
+                };
+                m_seen.clear();
+                m_seen.insert(keyOf(on, 6.0));
+                std::erase_if(m_layer, [&](State const& s) { return !m_seen.insert(keyOf(s.game, 6.0)).second; });
+                if (m_layer.size() <= m_width) return;
+                struct Rank {
+                    uint64_t cell;
+                    uint64_t order;
+                    size_t at;
+                    size_t place;
+                };
+                std::vector<Rank> ranks;
+                for (size_t i = 0; i < m_layer.size(); ++i) {
+                    Game const& g = m_layer[i].game;
+                    uint64_t const cell = formOf(g) * 1000003ull + Way::columnOf(g.p1.y) * 4099ull + (g.isDualMode ? Way::columnOf(g.p2.y) : 0u);
+                    ranks.push_back({cell, KeyHash::splitmix(keyOf(g, 6.0) ^ m_salt), i, 0});
+                }
+                std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.cell, a.order, a.at) < std::tie(b.cell, b.order, b.at); });
+                for (size_t i = 1; i < ranks.size(); ++i) ranks[i].place = ranks[i].cell == ranks[i - 1].cell ? ranks[i - 1].place + 1 : 0;
+                std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.place, a.order, a.at) < std::tie(b.place, b.order, b.at); });
+                ranks.resize(m_width);
+                std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return a.at < b.at; });
+                for (size_t i = 0; i < ranks.size(); ++i)
+                    if (ranks[i].at != i) std::swap(m_layer[i], m_layer[ranks[i].at]);
+                m_layer.resize(m_width);
+            }
+
+            Way const& m_way;
+            Detector const& m_d;
+            Game const& m_start;
+            std::vector<uint8_t> const& m_route;
+            SwiftRules const& m_rules;
+            size_t m_width;
+            uint64_t m_salt;
+            int m_stride;
+            std::vector<State> m_layer;
+            std::vector<Change> m_log;
+            std::vector<Exit> m_exits;
+            std::unordered_set<uint64_t> m_seen;
+        };
+
+        // The part of a route outside of the way: from the first thing it leaves out to where it is back in the state of the
+        // way and stays alive. False when it never gets there.
+        bool measure(Way const& way, Game g, std::vector<uint8_t> const& inputs, size_t from, SecretWay& out) {
+            Detector const& d = way.detector;
+            int const back = std::max(1, static_cast<int>(kBackSeconds * d.w.tps));
+            int const alive = static_cast<int>(kAliveSeconds * d.w.tps);
+            for (size_t t = 0; t < from; ++t) stepTick(g, inputs[t]);
+            out = {};
+            bool left = false;
+            int outsideFor = 0;
+            int onFor = 0;
+            std::vector<int> gates;
+            PortalRule::Near before;
+            for (size_t t = from; t < inputs.size(); ++t) {
+                d.rule.look(g, before);
+                float const x = g.p1.x;
+                stepTick(g, inputs[t]);
+                if (g.died) return false;
+                auto leaves = [&](int tick, float at) {
+                    if (!left) {
+                        out.fromTick = tick;
+                        out.from = d.percent(at);
+                    }
+                    left = true;
+                    onFor = 0;
+                };
+                if (g.completed) {
+                    if (left && onFor == 0) {
+                        out.toTick = static_cast<int>(t);
+                        out.to = 100.0;
+                    }
+                    return left;
+                }
+                if (int const i = d.rule.missed(g, before); i >= 0)
+                    if (int const gate = way.gateOf(i); gate >= 0 && std::find(gates.begin(), gates.end(), gate) == gates.end()) {
+                        gates.push_back(gate);
+                        ++out.portals;
+                        leaves(static_cast<int>(t), x);
+                    }
+                outsideFor = d.outside(g) && !way.outsideAt(g.p1.x) ? outsideFor + 1 : 0;
+                if (outsideFor >= d.atLeast()) {
+                    out.outside = true;
+                    leaves(static_cast<int>(t) - outsideFor + 1, x);
+                }
+                if (!left) continue;
+                if (onFor >= back) {
+                    if (++onFor >= back + alive) return true;
+                } else if (outsideFor == 0 && way.isOn(g)) {
+                    if (onFor++ == 0) {
+                        out.toTick = static_cast<int>(t);
+                        out.to = std::max(out.from, d.percent(g.p1.x));
+                    }
+                } else
+                    onFor = 0;
+            }
+            return false;
+        }
+
+        bool lasting(SecretWay const& a, SecretWay const& b) { return a.fromTick != b.fromTick ? a.fromTick < b.fromTick : a.toTick < b.toTick; }
     }
 
     std::vector<SecretWay> findSecretWays(Game const& start, std::vector<uint8_t> const& inputs) {
         std::vector<SecretWay> out;
         if (!start.world || start.world->platformer) return out;
-        World const& w = *start.world;
-        search_impl::PortalRule rule;
-        rule.build(w);
-        search_impl::StructureMap structure;
-        structure.build(w);
-        structure.buildIntent(w);
-
-        int const join = static_cast<int>(1.5 * w.tps);     // ticks back on the way that still belong to the same part
-        int const atLeast = static_cast<int>(0.25 * w.tps);  // shorter than that outside is only a wide turn
-        auto percent = [&](float x) { return w.length > 0.f ? std::clamp(100.0 * static_cast<double>(x) / static_cast<double>(w.length), 0.0, 100.0) : 0.0; };
+        Detector const d(*start.world);
+        int const join = static_cast<int>(1.5 * d.w.tps);  // ticks back on the way that still belong to the same part
         auto note = [&](int tick0, double at0, int tick, double at) -> SecretWay& {
-            if (out.empty() || tick0 - out.back().toTick > join) out.push_back({tick0, tick, at0, at, 0, false});
+            if (out.empty() || tick0 - out.back().toTick > join) out.push_back({tick0, tick, at0, at, 0, false, {}});
             out.back().toTick = tick;
             out.back().to = std::max(out.back().to, at);
             return out.back();
         };
 
         Game g = start;
-        search_impl::PortalRule::Near before;
+        PortalRule::Near before;
         std::vector<int> seen;
         int outSince = -1;
         double outFrom = 0.0;
         for (size_t t = 0; t < inputs.size() && !g.died && !g.completed; ++t) {
-            rule.look(g, before);
+            d.rule.look(g, before);
             stepTick(g, inputs[t]);
             if (g.died || g.completed) break;
             int const tick = static_cast<int>(t);
-            double const at = percent(g.p1.x);
-            bool const outside = structure.beyondEverything(g.p1) &&
-                                 !(g.trig.on && trigMovedGameplayIn(g, g.p1.x - 150.f, g.p1.x + 150.f, g.p1.y - 120.f, g.p1.y + 120.f));
+            double const at = d.percent(g.p1.x);
+            bool const outside = d.outside(g);
             if (!outside) outSince = -1;
             else if (outSince < 0) {
                 outSince = tick;
                 outFrom = at;
             }
-            if (outside && tick - outSince >= atLeast) note(outSince, outFrom, tick, at).outside = true;
-            if (int const i = rule.missed(g, before); i >= 0 && std::find(seen.begin(), seen.end(), i) == seen.end()) {
+            if (outside && tick - outSince >= d.atLeast()) note(outSince, outFrom, tick, at).outside = true;
+            if (int const i = d.rule.missed(g, before); i >= 0 && std::find(seen.begin(), seen.end(), i) == seen.end()) {
                 seen.push_back(i);
                 ++note(tick, at, tick, at).portals;
             }
         }
+        return out;
+    }
+
+    std::vector<SecretWay> searchSecretWays(Game const& start, std::vector<uint8_t> const& route, SearchOptions const& opt,
+                                            std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
+        std::vector<SecretWay> out = findSecretWays(start, route);
+        if (!start.world || start.world->platformer) return out;
+        auto const began = std::chrono::steady_clock::now();
+        auto left = [&] { return opt.timeLimit > 0 ? opt.timeLimit - std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() : 1e9; };
+        auto stopped = [&] { return (cancel && cancel->load(std::memory_order_relaxed)) || left() <= 0; };
+
+        double const tps = search_impl::searchTps(start, opt);
+        SwiftRules const rules = swiftRulesOf(opt, tps);
+        Detector const d(*start.world);
+        Way const way(d, start, route);
+        if (way.spots.empty()) return out;
+
+        SearchOptions proof = opt;
+        proof.antiSecretWay = false;
+        proof.portalDebt = proof.flyExitTries = proof.archive = false;
+        proof.preferFewInputs = proof.centerClicks = proof.humanClicks = false;
+        proof.onRoute = nullptr;
+        proof.onPrefix = nullptr;
+        // the real search goes on from the exit, further each time, until the detour is back or ends the level
+        auto prove = [&](Exit const& e, SecretWay& found) {
+            proof.priorInputs = e.inputs;
+            int const whole = static_cast<int>(way.spots.size());
+            for (int horizon = static_cast<int>(4.0 * tps);; horizon *= 2) {
+                if (stopped()) return false;
+                bool const last = horizon >= 2 * whole;
+                proof.horizonTicks = last ? 0 : horizon;
+                proof.maxTicks = 300L * horizon;
+                proof.timeLimit = opt.timeLimit > 0 ? std::max(0.01, left()) : 0.0;
+                SearchResult const r = searchPath(e.game, proof, cancel);
+                if (!r.success) return false;
+                std::vector<uint8_t> inputs = e.inputs;
+                inputs.insert(inputs.end(), r.inputs.begin(), r.inputs.end());
+                size_t const same = static_cast<size_t>(std::mismatch(route.begin(), route.end(), inputs.begin(), inputs.end()).first - route.begin());
+                if (measure(way, start, inputs, same, found)) {
+                    if (ticksWithinRules(inputs, rules, search_impl::heldButtons(start), true, {}, start.tick) != inputs.size()) return false;
+                    found.inputs = std::move(inputs);
+                    return true;
+                }
+                if (last || static_cast<int>(r.inputs.size()) < horizon) return false;
+            }
+        };
+
+        std::vector<int> proven;
+        auto known = [&](int key) { return std::find(proven.begin(), proven.end(), key) != proven.end(); };
+        constexpr std::array<size_t, 2> kWidths{192, 768};
+        for (size_t pass = 0; pass < kWidths.size() && !stopped(); ++pass) {
+            int const base = static_cast<int>(pass * 100 / kWidths.size());
+            auto report = [&](size_t done, size_t of, int share) {
+                if (progress) progress(base + static_cast<int>((done * 25 / std::max<size_t>(1, of)) + static_cast<size_t>(share)), kSecretWays);
+            };
+            Sweep sweep(way, start, route, rules, kWidths[pass], KeyHash::splitmix(pass));
+            std::vector<Exit> const exits = sweep.run(known, [&](int tick) {
+                report(static_cast<size_t>(tick), way.spots.size(), 0);
+                return !stopped();
+            });
+            if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "sweep %zu: %ld steps, %zu exits, left %.2f\n", pass, sweep.steps, exits.size(), -left());
+            for (size_t i = 0; i < exits.size() && !stopped(); ++i) {
+                report(i, exits.size(), 25);
+                SecretWay found;
+                if (known(exits[i].key) || !prove(exits[i], found)) continue;
+                proven.push_back(exits[i].key);
+                // the route itself may leave the same part, and two places outside may be one way
+                if (std::none_of(out.begin(), out.end(), [&](SecretWay const& w) { return w.fromTick <= found.fromTick && w.toTick >= found.toTick && w.portals >= found.portals && w.outside == found.outside; }))
+                    out.push_back(std::move(found));
+            }
+            if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "proofs %zu: %zu proven, left %.2f\n", pass, proven.size(), -left());
+        }
+        std::stable_sort(out.begin(), out.end(), lasting);
         return out;
     }
 

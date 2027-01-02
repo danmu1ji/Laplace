@@ -36,7 +36,7 @@ namespace ap {
 
     private:
         LongSearch() = default;
-        void finish(sim::CampaignResult result);
+        void finish(sim::CampaignResult result, sim::SearchOptions options);
 
         std::shared_ptr<sim::World> m_world;  // own copy: the game keeps changing the planner's
         sim::Game m_start;

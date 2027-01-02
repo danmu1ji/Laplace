@@ -622,11 +622,11 @@ namespace ap {
         return true;
     }
 
-    // lists where a route leaves the intended way, from a search thread
-    static void announceSecretWays(std::string const& level, sim::Game const& start, std::vector<uint8_t> const& inputs) {
-        Loader::get()->queueInMainThread([text = secret_report::check(level, start, inputs)] {
-            Notification::create(text, NotificationIcon::Info, 6.f)->show();
-        });
+    // looks for the secret ways next to a finished route, on a search thread
+    static void announceSecretWays(std::string const& level, sim::Game const& start, std::vector<uint8_t> const& inputs, sim::SearchOptions const& options,
+                                   std::atomic<bool> const& cancel, std::function<void(int, int)> const& progress) {
+        std::string const text = secret_report::check(level, start, inputs, options, cancel, progress);
+        if (!text.empty()) Loader::get()->queueInMainThread([text] { Notification::create(text, NotificationIcon::Info, 6.f)->show(); });
     }
 
     // offline search thread
@@ -641,8 +641,7 @@ namespace ap {
         options.tps = tps;
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;
-        options.antiSecretWay = settings.antiSecretWay;
-        options.findSecretWays = settings.findSecretWays;
+        options.antiSecretWay = settings.antiSecretWay || settings.findSecretWays;  // the detours start from a normal route
         options.minPressGap = minGapForTps(settings, tps);
         options.maxCps = settings.maxCps;
         options.maxRate = settings.maxStintRate;
@@ -675,6 +674,10 @@ namespace ap {
         auto progress = [this, tps](int tick, int layer) {
             if (layer == sim::kPolishing) {
                 setStatus(fmt::format("Laplace: path found, cleaning up its clicks... {}%", tick));
+                return;
+            }
+            if (layer == sim::kSecretWays) {
+                setStatus(fmt::format("Laplace: path found, looking for secret ways... {}%", tick));
                 return;
             }
             setStatus(fmt::format("Laplace: searching... tick {} ({:.1f} s of level), {} states", tick, tick / tps, layer));
@@ -710,7 +713,7 @@ namespace ap {
             if (m_offlineResult.hasSetup) sim::resetGameWithCarryOver(g, m_offlineResult.carryOver);
             m_route.finish(g, m_offlineResult.inputs);
             if (settings.findSecretWays && m_offlineResult.success && !m_offlineResult.menuDone)
-                announceSecretWays(m_world ? m_world->levelName : std::string(), g, m_offlineResult.inputs);
+                announceSecretWays(m_world ? m_world->levelName : std::string(), g, m_offlineResult.inputs, options, m_cancel, progress);
         }
         if (!m_offlineResult.success && !m_cancel.load()) diagnose();
         m_threadDone = true;
@@ -1211,8 +1214,7 @@ namespace ap {
                 options.tps = tps;
                 options.humanClicks = settings.humanClicks;
                 options.centerClicks = settings.centerClicks;
-                options.antiSecretWay = settings.antiSecretWay;
-                options.findSecretWays = settings.findSecretWays;
+                options.antiSecretWay = settings.antiSecretWay || settings.findSecretWays;  // the detours start from a normal route
                 options.minPressGap = minGapForTps(settings, tps);
                 options.maxCps = settings.maxCps;
                 options.maxRate = settings.maxStintRate;
@@ -1307,7 +1309,6 @@ namespace ap {
                 generation = m_generation.load();
                 if (result.success) {
                     publishPlan(result.inputs, true);
-                    if (settings.findSecretWays) announceSecretWays(m_world->levelName, freshGame(), result.inputs);
                     m_searchComplete = true;
                     Log::printf("live: full plan ({} ticks, {} presses) found in {:.1f} s ({} threads in use)",
                                 result.inputs.size(), result.presses, result.stats.seconds, result.stats.threadsUsed);
@@ -1315,6 +1316,18 @@ namespace ap {
                             fmt::format("Laplace: live - full plan to the end of the level ({} presses, "
                                         "{:.1f} s of search)",
                                         result.presses, result.stats.seconds));
+                    if (settings.findSecretWays) {
+                        options.playedTicks = options.waitFor = nullptr;
+                        options.starving = nullptr;
+                        options.holding = nullptr;
+                        options.priorInputs.clear();
+                        announceSecretWays(m_world->levelName, freshGame(), result.inputs, options, m_searchCancel, {});
+                        if (m_restartSearch.exchange(false)) {
+                            m_searchCancel = false;
+                            haveResult = false;
+                            continue;
+                        }
+                    }
                 } else if (result.fromStart && startMenuAttempt(options, progress)) {
                 } else {
                     publishPlan(result.inputs, false);
