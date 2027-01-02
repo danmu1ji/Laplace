@@ -266,7 +266,7 @@ namespace ap::sim {
             return hash;
         }
 
-        inline void cellCacheReset() {
+        [[gnu::noinline]] void cellCacheReset() {
             tl_cellEvict = 0;
             tl_cellGen += 2;
             if (++tl_cellL2Stamp == 0) {
@@ -777,7 +777,7 @@ namespace ap::sim {
     }
 
     // collisionCheckObjects on the objects close to the player on y (and x via BandHot) only
-    [[gnu::flatten]] static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt) {
+    static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt) {
         ColTls& col = tl_col;
         World const& world = *g.world;
         Rect const playerBox = playerRect(player);
@@ -1449,7 +1449,7 @@ namespace ap::sim {
     }
 
     // same as GJBaseGameLayer::checkCollisions
-    [[gnu::flatten]] static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
+    static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
         bool const wasTeleported = player.wasTeleported;
         player.wasTeleported = false;
         player.ringJumpRelated = false;
