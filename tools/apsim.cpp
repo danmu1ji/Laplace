@@ -5749,6 +5749,50 @@ namespace {
             check(!wentAround(true, false) && !wentAround(false, true), "anti_secret_way : without a wall, or on another way from the start, one that changes nothing is ignored");
             check(!wentAround(true, true, true), "anti_secret_way : a corridor the other player is in belongs to that one");
 
+            // Player 1 took a wave portal at y 300 that leads into the lane below a platform, the players are at y1 and y2.
+            // `plug`: spikes fill that lane somewhere.
+            auto laneLeft = [&](bool took, float y1, float y2, bool plug) {
+                World w;
+                w.levelName = "anti_secret_lane";
+                w.length = 1500.f;
+                w.startY = 300.f;
+                w.startMode = 4;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 540.f, 300.f, WavePortal, 36.f, 60.f);
+                portal.id = 660;
+                w.objs.push_back(portal);
+                w.objs.push_back(makeBlock(2, 600.f, 270.f, Solid, 300.f, 30.f));
+                w.objs.push_back(makeBlock(3, 660.f, 360.f, Solid, 90.f, 15.f));
+                w.objs.push_back(makeBlock(4, 660.f, 300.f, Hazard, 6.f, plug ? 130.f : 50.f));
+                w.build();
+                Game g;
+                setupGame(g, w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (took && w.objs[i].type == WavePortal) g.osMut(static_cast<int>(i)).activatedByPlayer1 = true;
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p2 = g.p1;
+                g.p1.y = y1;
+                g.p2.y = y2;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                float const left = g.p1.x - playerRect(g.p1).x;
+                bool found = false;
+                bool alone = false;
+                for (float x = 560.f; x < 640.f; x += 2.f) {
+                    search_impl::PortalRule::Near before;
+                    g.p1.x = g.p2.x = x + left;
+                    rule.look(g, before);
+                    g.p1.x = g.p2.x = x + 2.f + left;
+                    found = found || rule.missed(g, before) >= 0;
+                    alone = alone || rule.missedBy(g, before, 1, y2) >= 0;
+                }
+                return found && alone;
+            };
+            check(laneLeft(true, 420.f, 450.f, false), "anti_secret_way : a wave that leaves the lane its portal leads into for the one of the other player is refused");
+            check(!laneLeft(false, 420.f, 450.f, false) && !laneLeft(true, 320.f, 450.f, false) && !laneLeft(true, 420.f, 320.f, false), "anti_secret_way : a lane somebody is in, or nobody was led into, is fine");
+            check(!laneLeft(true, 420.f, 450.f, true), "anti_secret_way : a lane closed by spikes is no lane");
+
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then
             struct Flight {

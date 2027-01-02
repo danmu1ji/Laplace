@@ -28,6 +28,9 @@ namespace ap::sim {
             constexpr float kWall = 7.5f;      // the same for the walls: steep lanes must not jump over one between two columns
             constexpr int kAround = 20;        // of those to both sides, there a way shows something of its own
             constexpr float kEntry = 150.f;    // a portal this far back, in line with this one, led to it
+            constexpr float kSlice = 3.f;      // steps in x to look for spikes with
+            constexpr float kThin = 3.5f;      // a mini wave just fits through less than its size: it dives past single spikes
+            constexpr float kRoom = 30.f;      // room for a player behind a wall
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
             bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
@@ -112,6 +115,16 @@ namespace ap::sim {
 
             bool meets(Rect const& box, Rect const& r) {
                 return box.x < r.maxX() && box.maxX() > r.x;
+            }
+
+            // it went on ahead of the player instead of being left behind
+            bool overtook(Obj const& o, Rect const& r, Player const& p) { return o.movable && r.midX() > p.x; }
+
+            // distance in height of a portal a player has just parted from; one that moves may be level with it only now or only
+            // before, so that is next to it, and 0 is for flown through without any effect
+            float partedBy(Obj const& o, Rect const& r, float y, float yBefore) {
+                float const now = awayFrom(r, y);
+                return now <= 0.f && o.movable && awayFrom(r, yBefore) > 0.f ? 0.1f : now;
             }
 
             // f(index, rect, height of the player next to it) for the portals a player has just passed without anyone taking them
@@ -258,13 +271,32 @@ namespace ap::sim {
                 return found;
             }
 
+            // The wave portal of a player led into a gap between walls that it did not fly into, nor did the other player, who is
+            // in the same corridor as it: one of the two lanes is left empty. -1, or that portal.
+            int emptyLane(PortalRule const& rule, Game const& g, float from, int who, float otherY) {
+                Player const& p = who == 1 ? g.p1 : g.p2;
+                if (rule.lanes.empty() || !p.isDart) return -1;
+                float const to = playerRect(p).x;
+                if (to <= from || to > from + rule.reach) return -1;
+                auto it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
+                for (; it != rule.lanes.end() && it->x <= to; ++it) {
+                    auto const outside = [&](float y) { return y < it->lo || y > it->hi; };
+                    if (outside(p.y) && outside(otherY) && (p.y > it->hi) == (otherY > it->hi) && !anyIn(columnAt(rule.walls, it->x, kWall), std::min(p.y, otherY), std::max(p.y, otherY)) && takenBy(g, it->portal, who)) return it->portal;
+                }
+                return -1;
+            }
+            bool crossesLane(PortalRule const& rule, float from, float to) {
+                auto const it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
+                return it != rule.lanes.end() && it->x <= to;
+            }
+
             bool applies(PortalRule const& rule, Game const& g, PortalRule::Near const& before) {
                 if (g.isPlatformer || g.completed) return false;
                 if (before.n > 0) return true;
                 auto const crosses = [&](Player const& p, float from) {
                     float const to = playerRect(p).x;
                     size_t const k = rule.firstFrom(from);
-                    return to > from && k < rule.fixed.size() && rule.fixed[k].first <= to;
+                    return to > from && ((k < rule.fixed.size() && rule.fixed[k].first <= to) || crossesLane(rule, from, to));
                 };
                 return crosses(g.p1, before.back[0]) || (g.isDualMode && crosses(g.p2, before.back[1]));
             }
@@ -348,6 +380,65 @@ namespace ap::sim {
                     break;
                 }
             std::sort(repeated.begin(), repeated.end());
+            findLanes(w);
+        }
+
+        void PortalRule::findLanes(World const& w) {
+            lanes.clear();
+            if (!w.twoPlayer) return;
+            // spikes leave some height open all the way from x0 to x1
+            auto passable = [&](float x0, float x1, float lo, float hi) {
+                std::vector<Rect> spikes;
+                for (Obj const& o : w.objs)
+                    if (o.type == Hazard && !o.disabled && !o.movable && o.rect.x < x1 && o.rect.maxX() > x0 && o.rect.y < hi && o.rect.maxY() > lo) spikes.push_back(o.rect);
+                std::sort(spikes.begin(), spikes.end(), [](Rect const& a, Rect const& b) { return a.y < b.y; });
+                for (float x = x0; x <= x1; x += kSlice) {
+                    float top = lo;
+                    bool free = false;
+                    for (Rect const& s : spikes) {
+                        if (s.x > x || s.maxX() < x) continue;
+                        free = free || s.y - top >= kThin;
+                        top = std::max(top, s.maxY());
+                    }
+                    if (!free && hi - top < kThin) return false;
+                }
+                return true;
+            };
+            for (auto const& [end, i] : fixed) {
+                if (w.objs[static_cast<size_t>(i)].type != WavePortal) continue;
+                Rect const& r = w.objs[static_cast<size_t>(i)].rect;
+                float const mid = r.midY();
+                auto const gapOn = [&](float x) { return gapAt(columnAt(walls, x, kWall), mid, mid); };
+                auto const within = [&](std::pair<float, float> const& gap) { return gap.first < mid && gap.second > mid; };
+                // its outer side may be of blocks that can move, where they are at the start
+                auto const laneOn = [&](float x) {
+                    auto const gap = gapOn(x);
+                    auto const all = gapAt(columnAt(built, x), mid, mid);
+                    return std::pair{std::max(gap.first, all.first), std::min(gap.second, all.second)};
+                };
+                auto const closed = [&](std::pair<float, float> const& gap) { return within(gap) && gap.second - gap.first <= kOutside; };
+                auto last = gapOn(r.midX());
+                for (float x = r.midX() + kWall; within(last) && x < r.midX() + kEntry; x += kWall) {
+                    auto const gap = gapOn(x);
+                    if (!within(gap)) break;
+                    Spans const* const col = columnAt(walls, x, kWall);
+                    // the rest of the corridor goes on behind the wall
+                    bool split = false;
+                    for (size_t k = 0; col && k < col->size(); ++k) {
+                        auto const& [lo, hi] = (*col)[k];
+                        float const next = k + 1 < col->size() ? (*col)[k + 1].first : 1e30f;
+                        float const before = k > 0 ? (*col)[k - 1].second : -1e30f;
+                        split = split || (lo == gap.second && std::min(next, last.second) - hi > kRoom) || (hi == gap.first && lo - std::max(before, last.first) > kRoom);
+                    }
+                    last = gap;
+                    auto const lane = laneOn(x);
+                    if (!split || !closed(lane)) continue;
+                    float to = x;
+                    while (closed(laneOn(to)) && to < x + kRepeat) to += kWall;
+                    if (within(laneOn(to)) && passable(x, to, lane.first, lane.second)) lanes.push_back({x, lane.first, lane.second, i});
+                }
+            }
+            std::sort(lanes.begin(), lanes.end(), [](Lane const& a, Lane const& b) { return a.x < b.x; });
         }
 
         // index in `fixed` of the first portal that ends after x
@@ -388,10 +479,11 @@ namespace ap::sim {
                 Player const& p = who == 1 ? g.p1 : g.p2;
                 Player const& other = who == 1 ? g.p2 : g.p1;
                 if (sideways(p)) return;
+                if (two && std::fabs(p.x - other.x) < kTogether) found = emptyLane(*this, g, before.back[static_cast<size_t>(who - 1)], who, other.y);
                 eachPassed(*this, g, before, who, [&](int i, Rect const& r, float y) {
                     if (found >= 0) return;
                     Obj const& o = g.world->objs[static_cast<size_t>(i)];
-                    float const mine = awayFrom(r, y);
+                    float const mine = partedBy(o, r, y, before.y[static_cast<size_t>(who - 1)]);
                     float const theirs = g.isDualMode ? awayFrom(r, other.y) : 1e30f;
                     if (std::min(mine, theirs) > kFar) return;
                     if (!two && (sizeOnly(o) || isGravity(o) || sunk(*this, r) || std::binary_search(repeated.begin(), repeated.end(), i))) return;
@@ -399,7 +491,7 @@ namespace ap::sim {
                         found = i;
                         return;
                     }
-                    bool const passedToo = g.isDualMode && playerRect(other).x >= r.maxX();
+                    bool const passedToo = g.isDualMode && (overtook(o, r, p) ? r.x >= playerRect(other).maxX() : playerRect(other).x >= r.maxX());
                     // flown through without any effect: it does nothing
                     // not next to it, and the other one is still to come: that one decides
                     bool const later = two && !passedToo && mine > kLaneGap && std::fabs(p.x - other.x) > kTogether;
@@ -453,7 +545,7 @@ namespace ap::sim {
             if (!applies(*this, g, before)) return -1;
             Player const& p = who == 1 ? g.p1 : g.p2;
             if (sideways(p)) return -1;
-            int found = -1;
+            int found = emptyLane(*this, g, before.back[static_cast<size_t>(who - 1)], who, otherY);
             eachPassed(*this, g, before, who, [&](int i, Rect const& r, float y) {
                 if (found >= 0) return;
                 if (wentAround(*this, g, r, y, otherY, who)) {
@@ -461,7 +553,7 @@ namespace ap::sim {
                     return;
                 }
                 if (changesNothing(p, g.world->objs[static_cast<size_t>(i)]) || excused(*this, r, y, true)) return;
-                float const mine = awayFrom(r, y);
+                float const mine = partedBy(g.world->objs[static_cast<size_t>(i)], r, y, before.y[static_cast<size_t>(who - 1)]);
                 if (mine <= 0.f || mine > kFar || mine > awayFrom(r, otherY)) return;
                 if (!gateOf(*this, g, i, r).took[static_cast<size_t>(who - 1)]) found = i;
             });

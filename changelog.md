@@ -4,7 +4,7 @@
 - **Find secret ways** works differently: once the bot has a route, it tries other clicks all along it and lists where a player can skip portals or fly outside of the level and still get back. Each one is replayed before it is listed. It finishes wherever the normal search does.
 
 ### How the route looks
-- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, who leave a corridor right after the portal that leads into it, and two players in one corridor where the level has one for each.
+- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, who leave a corridor right after the portal that leads into it, portals in moving structures that overtake a player, waves that leave an empty lane behind, and two players in one corridor where the level has one for each.
 
 ### Searching
 - Searches need up to 1.4 times fewer instructions for each simulated tick, large levels load in about half the time, and the long search needs less memory.
