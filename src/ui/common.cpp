@@ -109,7 +109,8 @@ namespace ap::ui {
             "- <cy>flies between two saws</c>, not around them, unless there is clearly more room around\n"
             "- <cy>never squeezes through a row of spikes</c>\n"
             "- in two player parts, <cy>one player in each path</c> when there are two\n\n"
-            "These are preferences: if the bot gets stuck, it <co>relaxes them</c> to finish the level.",
+            "In two player parts, flying past a game mode or size portal of your path <cr>counts as dead</c>. The rest is "
+            "<co>relaxed</c> where the bot is stuck.",
             "OK", nullptr, 360.f)->show();
     }
 

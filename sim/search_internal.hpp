@@ -1041,6 +1041,36 @@ namespace ap::sim::search_impl {
         float y = 0;
     };
 
+    // The hard part of the anti-secret-way: nobody flies past a game mode or size portal of their way without taking it.
+    // See search_portals.cpp.
+    struct PortalRule {
+        std::vector<std::pair<float, int>> fixed;  // right end and index, by x
+        std::vector<int> moving;
+        float reach = 0.f;  // most a player moves in the ticks between two checks
+
+        std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
+        std::vector<std::vector<std::pair<float, float>>> dividers;  // the same with the hazards
+
+        // the moving portals next to the players before a tick: those may overtake a player, so they are passed when they part
+        struct Near {
+            std::array<std::pair<int, float>, 8> portals;  // and the x of the player
+            std::array<uint8_t, 8> who;
+            int n = 0;
+        };
+
+        void build(World const& w);
+        bool empty() const { return fixed.empty() && moving.empty(); }
+        void look(Game const& g, Near& near) const;
+        // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
+        // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
+        int missed(Game const& g, Near const& before, bool solo = true) const;
+        // the same for player `who` (1 or 2) planned alone, while the other one is at the height `otherY`
+        int missedBy(Game const& g, Near const& before, int who, float otherY) const;
+    };
+
+    // how many ticks of a route go by before it leaves out a portal, all of them if it never does
+    size_t ticksWithPortals(Game const& start, std::vector<uint8_t> const& inputs, bool solo = true);
+
     // where the level means the player to go, see search_intent.cpp
     struct IntentMap {
         // gap between two free standing obstacles, one above the other, and the walls around them
@@ -1091,6 +1121,7 @@ namespace ap::sim::search_impl {
         std::vector<Attract> attract;
         LaneMap lane;
         TollMap tolls;
+        PortalRule portals;
         LevelPresence presence;
         StructureMap structure;
         float endZoneX = std::numeric_limits<float>::infinity();
@@ -2983,6 +3014,7 @@ namespace ap::sim::search_impl {
             bool hold;
             bool isPress;
             Game* game;
+            PortalRule::Near portals;
             bool inEndZone;
             int cAway;
             Span cSpan;

@@ -102,7 +102,7 @@ namespace ap::sim {
         uint64_t tieSalt = 0;  // other order among equal states, for another try at the same place
         bool centerClicks = false;
         bool humanClicks = false;
-        bool antiSecretWay = false;
+        bool antiSecretWay = true;  // in two player parts also a hard rule, see PortalRule
         SwiftLimits swift;
         // Click limits of each player, as the Impossible Levels List has them. They hold on every rung, whatever minPressGap
         // (a preference) is lowered to. 0: no limit.

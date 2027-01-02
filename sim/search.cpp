@@ -247,6 +247,7 @@ namespace ap::sim {
                 !start.world->platformer) {
                 cues.structure.build(*start.world);
                 if (opt.antiSecretWay) {
+                    cues.portals.build(*start.world);
                     cues.structure.buildIntent(*start.world);
                     cues.intent.build(*start.world);
                 }
@@ -958,8 +959,10 @@ namespace ap::sim {
         SwiftRules const rules = swiftRulesOf(opt, tps);
         uint8_t const held = heldButtons(start);
         PressMeters const before = metersAfter(opt.priorInputs, rules, start.tick);
+        bool const portals = opt.antiSecretWay && ticksWithPortals(start, result.inputs) == result.inputs.size();
         auto within = [&](std::vector<uint8_t> const& route) {
-            return ticksWithinRules(route, rules, held, true, before, start.tick) == route.size();
+            return ticksWithinRules(route, rules, held, true, before, start.tick) == route.size() &&
+                   (!portals || ticksWithPortals(start, route) == route.size());
         };
         auto changed = [&] {
             result.endTick = result.startTick + static_cast<int>(result.inputs.size());

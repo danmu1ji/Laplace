@@ -2,6 +2,7 @@
 
 #include "thread.hpp"
 #include "campaign.hpp"
+#include "search_internal.hpp"
 #include "swift.hpp"
 
 #include <algorithm>
@@ -511,10 +512,11 @@ namespace ap::sim {
                 }
                 if (result.load != CheckpointLoad::Ok) return false;
                 std::vector<Route> routes;
-                // the limits may have been lowered since: only the part within them is used
+                // the rules may have become stricter since: only the part within them is used
                 SwiftRules const rules(m_opt.swift, m_tps, m_opt.beam.maxCps, m_opt.beam.maxRate);
                 for (auto const& inputs : saved.routes) {
-                    size_t const ok = ticksWithinRules(inputs, rules, 0, true);
+                    size_t ok = ticksWithinRules(inputs, rules, 0, true);
+                    if (m_opt.beam.antiSecretWay) ok = std::min(ok, search_impl::ticksWithPortals(m_start, inputs, false));
                     auto r = measure({inputs.begin(), inputs.begin() + static_cast<long>(ok)});
                     if (!r) {
                         result.error = "stopped while loading";
@@ -525,7 +527,7 @@ namespace ap::sim {
                 bool const whole = saved.routes.empty() || (routes.front().inputs.size() == saved.routes.front().size() &&
                                                             routes.front().completed == saved.completed);
                 if (!whole) {
-                    // another simulator version or start state, or stricter click limits: go on with what still replays, but keep the file
+                    // another simulator version or start state, or stricter rules: go on with what still replays, but keep the file
                     std::filesystem::path moved;
                     if (!setCheckpointAside(m_opt.file, &moved)) {
                         result.error = "the saved route no longer replays and its checkpoint cannot be renamed";
@@ -610,7 +612,6 @@ namespace ap::sim {
                 o.tieSalt = n == 0 ? 0 : m_opt.seed * 1000003u + static_cast<uint64_t>(m_state.walls) * 1009u + static_cast<uint64_t>(n);
                 if (n % 4 == 2) o.pressCost = 0;
                 if (n % 4 == 3) o.minPressGap = std::max(1, o.minPressGap / 4);
-                if (n >= 4 && n % 2 == 1) o.antiSecretWay = false;
                 o.onRoute = [&](std::vector<uint8_t> const& tail, float x) {
                     std::vector<uint8_t> whole = inputs;
                     whole.insert(whole.end(), tail.begin(), tail.end());
@@ -687,6 +688,8 @@ namespace ap::sim {
                     o.swift = m_opt.swift;
                     if (longOnes % 3 == 1) o.swift.on = false;
                     o.maxCps = m_opt.beam.maxCps;
+                    o.antiSecretWay = m_opt.beam.antiSecretWay;
+                    o.soloPortals = build == 0;
                     o.maxRate = m_opt.beam.maxRate;
                     o.threadInit = m_opt.threadInit;
                     m_archive = std::make_unique<ArchiveSearch>(m_start, o);

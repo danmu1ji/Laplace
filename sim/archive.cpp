@@ -244,6 +244,7 @@ namespace ap::sim {
         LevelPresence presence;
         LaneMap lane;
         TollMap tolls;
+        PortalRule portals;
         SwiftRules rules;
         SwiftTable swifts;
         std::vector<std::array<float, 3>> closed;  // teleports not to take
@@ -278,6 +279,7 @@ namespace ap::sim {
                 presence.build(*world);
                 if (opt.keepLane) lane.build(*world);
                 if (opt.payTolls) tolls.build(*world);
+                if (opt.antiSecretWay) portals.build(*world);
                 float const endX = endActivationX(*world);
                 endZoneX = (std::isfinite(endX) ? endX : world->length - 300.f) - 900.f;
             }
@@ -593,7 +595,11 @@ namespace ap::sim {
                 }
             }
             bool const follows = f.stage == Flood::Stage::Follow && static_cast<size_t>(f.tick - f.from) < f.plan.size();
+            PortalRule::Near before;
+            portals.look(g, before);
             auto const lost = [&](Game const& c) {
+                if (c.p1.x < endZoneX && (leads ? portals.missedBy(c, before, f.lead, (f.lead == 1 ? f.root.g.p2 : f.root.g.p1).y)
+                                                : portals.missed(c, before, opt.soloPortals)) >= 0) return true;
                 if (leads) return lane.left(f.lead == 1 ? c.p1 : c.p2) || tolls.missedBy(c, f.lead, f.owner);
                 return lane.left(c) || tolls.missed(c);
             };
@@ -846,8 +852,10 @@ namespace ap::sim {
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
             float const speed = n.g.p1.playerSpeed;
             float const speed2 = n.g.p2.playerSpeed;
+            PortalRule::Near before;
+            m.portals.look(n.g, before);
             stepTick(n.g, b);
-            if (n.g.died || (!n.g.completed && (m.lane.left(n.g) || m.tolls.missed(n.g)))) break;
+            if (n.g.died || (!n.g.completed && (m.lane.left(n.g) || m.tolls.missed(n.g) || m.portals.missed(n.g, before, m.opt.soloPortals) >= 0))) break;
             if (n.g.p1.playerSpeed != speed || (n.g.isDualMode && n.g.p2.playerSpeed != speed2)) {
                 n.phaseBefore = std::exchange(n.phase, phaseOf(n.g));
             }

@@ -333,6 +333,7 @@ namespace ap::sim {
             c.game = wk.arena.alloc();
             *c.game = *pn.parentGame;
         }
+        cues.portals.look(*c.game, c.portals);
         stepTick(*c.game, c.act);
         ++wk.nSteps;
         if (c.act == 0) pn.relItemDelta = c.game->itemChanges - pn.prevItemChanges;
@@ -569,6 +570,10 @@ namespace ap::sim {
         bool const roofOn = opt.escapeRoofCost > 0 && !c.game->died && !c.game->isPlatformer && !c.inEndZone && !dual2P;
         if (!c.game->died && !c.game->isPlatformer && !c.inEndZone) c.cSpan.tpNote(*c.game);
         if (dual2P && opt.keepLane && currentRung <= 2 && !c.game->died && !c.inEndZone && cues.lane.left(*c.game)) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
+        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, c.portals, currentRung <= 2) >= 0) {
             c.game->died = true;
             c.game->killerUid = kEscapeKiller;
         }
