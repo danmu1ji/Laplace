@@ -577,7 +577,7 @@ namespace ap::sim {
                 static constexpr auto all = [](int) { return true; };
                 void finishState();
                 std::shared_ptr<TrigState::AreaOffMap const> prevAreaOff;
-                const std::vector<std::pair<int, AreaOff>>* items = nullptr;
+                const std::vector<Entry<int, AreaOff>>* items = nullptr;
                 // nothing to do without area triggers or active areas: only the moves of the advanced follows are kept
                 Flow skipWithoutAreas();
                 // steps the value animations of the areas (memoized per step for the states with the same areas)

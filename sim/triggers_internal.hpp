@@ -872,7 +872,7 @@ namespace ap::sim::trigger_impl {
     }
 
     struct AreaWork {
-        std::vector<std::pair<int, AreaOff>> v;
+        std::vector<Entry<int, AreaOff>> v;
         size_t nSorted = 0;
         std::vector<int> slot;
         std::vector<uint32_t> gen;
@@ -1046,7 +1046,7 @@ namespace ap::sim::trigger_impl {
         RefPtr<Journal> jr;
         std::vector<std::pair<uint64_t, bool>> spTests;
         bool fyMode = false;
-        std::vector<std::pair<int, ObjDyn>> dynW;
+        std::vector<Entry<int, ObjDyn>> dynW;
         uint64_t baseKey = 0;
         RefPtr<TrigDyn> dynB;
         void const* excl = nullptr;
@@ -1247,6 +1247,7 @@ namespace ap::sim::trigger_impl {
             RefTraits<ChunkMap<int, ObjDyn, 32, 16>::Chunk>::trimEpoch(32);
             RefTraits<Journal>::trimEpoch(32);
             RefTraits<TrigMotion::CellVec>::trimEpoch(64);
+            RefTraits<decltype(TrigMotion::cellOv)::Chunk>::trimEpoch(64);
             return;
         }
         if (tl_memoTick != g.tick || tl_memoWorld != g.world) {
@@ -1364,9 +1365,9 @@ namespace ap::sim::trigger_impl {
 
     inline thread_local Game* tl_applyGame = nullptr;
 
-    void applyDynW(TrigState& trig, std::vector<std::pair<int, ObjDyn>> const& writes);
+    void applyDynW(TrigState& trig, std::vector<Entry<int, ObjDyn>> const& writes);
 
-    bool dynDiff(TrigDyn const& a, TrigDyn const& b, std::vector<std::pair<int, ObjDyn>>& out);
+    bool dynDiff(TrigDyn const& a, TrigDyn const& b, std::vector<Entry<int, ObjDyn>>& out);
 
     inline thread_local int tl_mwLook = 0;
 

@@ -41,7 +41,7 @@ namespace ap::sim {
         }
 
         // applies the dyn writes (object, new value) of a memo entry to the state
-        void applyDynW(TrigState& trig, std::vector<std::pair<int, ObjDyn>> const& writes) {
+        void applyDynW(TrigState& trig, std::vector<Entry<int, ObjDyn>> const& writes) {
             if (writes.empty()) return;
             TrigDyn& dyn = trig.wd();
             for (auto const& e : writes) {
@@ -63,7 +63,7 @@ namespace ap::sim {
         }
 
         // entries added or changed from a (before) to b (after), false if one was removed
-        bool dynDiff(TrigDyn const& a, TrigDyn const& b, std::vector<std::pair<int, ObjDyn>>& out) {
+        bool dynDiff(TrigDyn const& a, TrigDyn const& b, std::vector<Entry<int, ObjDyn>>& out) {
             out.clear();
             if (&a == &b) return true;
             if (a.afPhys.size() != b.afPhys.size() || a.afObjs != b.afObjs) return false;
@@ -93,21 +93,21 @@ namespace ap::sim {
             hash = hashVec(hash, motion.cmds);
             if (motion.pset) hash = mix64(hash, motion.pset->sig);
             hash = mix64(hash, motion.cellOv.size());
-            for (auto const& e : motion.cellOv.items) {
+            for (auto const& e : motion.cellOv) {
                 hash = mix64(hash, static_cast<uint64_t>(static_cast<uint32_t>(e.first)));
                 auto const& cell = e.second;
-                if (!cell.valid) {
-                    uint64_t cellHash = 0x9e3779b97f4a7c15ull;
+                uint64_t cellHash = cell.hash.v.load(std::memory_order_relaxed);
+                if (cellHash == 0) {
+                    cellHash = 0x9e3779b97f4a7c15ull;
                     if (cell.v) {
                         cellHash = mix64(cellHash, cell.v->v.size());
                         for (int v : cell.v->v) {
                             cellHash = mix64(cellHash, static_cast<uint64_t>(static_cast<uint32_t>(v)));
                         }
                     }
-                    cell.hash = cellHash;
-                    cell.valid = true;
+                    cell.hash.v.store(cellHash, std::memory_order_relaxed);
                 }
-                hash = mix64(hash, cell.hash);
+                hash = mix64(hash, cellHash);
             }
             if (!motion.movedHashValid.load(std::memory_order_acquire)) {
                 uint64_t movedHash = mix64(0xbe5466cf34e90c6cull, motion.movedGroups.size());
@@ -546,7 +546,7 @@ namespace ap::sim {
         for (int id : pItems) {
             if (id < 0 || id > 9999) continue;
             int const val = trigger_impl::countForItem(*src, id);
-            if (val != 0) out.items.emplace_back(id, val);
+            if (val != 0) out.items.push_back({id, val});
         }
         std::vector<int> pTimers = H.persistTimers;
         std::sort(pTimers.begin(), pTimers.end());

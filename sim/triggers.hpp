@@ -463,7 +463,7 @@ namespace ap::sim {
         FlatMap<short, GroupOff> groupOff;
         std::vector<GroupCmd> cmds;
         struct CellVec : RefHdr {
-            static constexpr size_t kRecycleCap = 512;
+            static constexpr size_t kRecycleCap = 4096;
             std::vector<int> v;
             CellVec() = default;
             CellVec(CellVec const& o) : RefHdr(o), v(o.v) {}
@@ -476,12 +476,22 @@ namespace ap::sim {
             void onRecycle() noexcept {}
             bool oversized() const noexcept { return v.capacity() > 1024; }
         };
+        // hash of a cell list, 0: not known yet. States in several threads can share it.
+        struct CellHash {
+            std::atomic<uint64_t> v{0};
+            CellHash() = default;
+            CellHash(CellHash const& o) : v(o.v.load(std::memory_order_relaxed)) {}
+            CellHash& operator=(CellHash const& o) {
+                v.store(o.v.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                return *this;
+            }
+        };
         struct CellOv {
             RefPtr<CellVec> v;
-            mutable uint64_t hash = 0;
-            mutable bool valid = false;
+            mutable CellHash hash;
         };
-        FlatMap<int, CellOv> cellOv;
+        // in chunks: most steps change one or two of the cells
+        ChunkMap<int, CellOv, 8, 1> cellOv;
         std::shared_ptr<PSet const> pset;
         std::vector<uint64_t> movedGroups;
         std::vector<AdvInst> advs;

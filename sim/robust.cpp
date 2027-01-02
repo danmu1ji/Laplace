@@ -157,8 +157,7 @@ namespace ap::sim {
                 if (!s || e.second.activated != s->activated ||
                     e.second.activatedByPlayer1 != s->activatedByPlayer1 ||
                     e.second.activatedByPlayer2 != s->activatedByPlayer2 ||
-                    e.second.destroyed != s->destroyed ||
-                    e.second.spawnStored != s->spawnStored)
+                    e.second.destroyed != s->destroyed)
                     return false;
             }
             if (x.objCold && x.objCold != y.objCold) {
@@ -168,8 +167,7 @@ namespace ap::sim {
                     if (!s || e.second.activated != s->activated ||
                         e.second.activatedByPlayer1 != s->activatedByPlayer1 ||
                         e.second.activatedByPlayer2 != s->activatedByPlayer2 ||
-                        e.second.destroyed != s->destroyed ||
-                        e.second.spawnStored != s->spawnStored)
+                        e.second.destroyed != s->destroyed)
                         return false;
                 }
             }

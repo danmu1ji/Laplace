@@ -659,10 +659,10 @@ namespace ap::sim::search_impl {
                 }
             }
             auto const& overrides = g.trig.r().M().cellOv;
-            if (overrides.items.empty()) return 0;
+            if (overrides.empty()) return 0;
             for (int c = c0; c <= c1; ++c) {
-                auto it = overrides.lower(World::cellKey(c, 0));
-                for (; it != overrides.items.end() && it->first < World::cellKey(c + 1, 0); ++it) {
+                auto it = overrides.from(World::cellKey(c, 0));
+                for (; it != overrides.end() && it->first < World::cellKey(c + 1, 0); ++it) {
                     if (!it->second.v) continue;
                     if (ySec) {
                         float const cellY = static_cast<float>(it->first - World::cellKey(c, 0)) * 100.f;
@@ -689,8 +689,8 @@ namespace ap::sim::search_impl {
             if (g.trig.on && g.trig.h) {
                 World const& w = *g.world;
                 auto const& overrides = g.trig.r().M().cellOv;
-                auto it = overrides.lower(World::cellKey(c0, 0));
-                for (; it != overrides.items.end() && it->first < World::cellKey(c1 + 1, 0); ++it)
+                auto it = overrides.from(World::cellKey(c0, 0));
+                for (; it != overrides.end() && it->first < World::cellKey(c1 + 1, 0); ++it)
                     if (it->second.v)
                         for (int idx : it->second.v->v)
                             if (idx >= 0 && static_cast<size_t>(idx) < w.objs.size() &&

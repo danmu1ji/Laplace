@@ -90,9 +90,10 @@ namespace ap::sim {
 
     inline std::atomic<bool> g_spillEnabled{false};
 
+    // an archive flood frees the parts of up to a few thousand states at once and needs them again in the next tick
     template <typename T>
     struct RefCapOf {
-        static constexpr size_t value = 128;
+        static constexpr size_t value = 4096;
     };
     template <typename T>
         requires requires { T::kRecycleCap; }
@@ -431,9 +432,17 @@ namespace ap::sim {
         }
     };
 
+    // std::pair without its assignment operators: those keep a vector from copying its items as one block
+    template <typename K, typename V>
+    struct Entry {
+        K first;
+        V second;
+        friend bool operator==(Entry const&, Entry const&) = default;
+    };
+
     template <typename K, typename V, int BW = 1>
     struct FlatMap {
-        std::vector<std::pair<K, V>> items;
+        std::vector<Entry<K, V>> items;
 
         struct Bloom {
             uint64_t w[BW] = {};
@@ -549,7 +558,7 @@ namespace ap::sim {
         V& operator[](K const& key) {
             bloom.set(bloomHash(key));
             auto it = lower(key);
-            if (it == items.end() || it->first != key) it = items.insert(it, std::make_pair(key, V{}));
+            if (it == items.end() || it->first != key) it = items.insert(it, Entry<K, V>{key, V{}});
             return it->second;
         }
 
@@ -562,7 +571,7 @@ namespace ap::sim {
 
     template <typename K, typename V, int CH = 32, int BW = 16>
     struct ChunkMap {
-        using Item = std::pair<K, V>;
+        using Item = Entry<K, V>;
 
         struct HashSlot {
             std::atomic<uint64_t> v{0};
@@ -575,6 +584,7 @@ namespace ap::sim {
         };
 
         struct Chunk : RefHdr {
+            static constexpr size_t kRecycleCap = sizeof(Item) * CH < 1024 ? 8192 : 4096;
             Item e[CH];
             HashSlot hash;
             HashSlot keys;
@@ -760,7 +770,7 @@ namespace ap::sim {
             bloom.set(FlatMap<K, V, BW>::bloomHash(key));
             size_t const i = lowerIdx(key);
             if (i < n && keyAt(i) == key) return mut(i).second;
-            insertAt(i, Item(key, V{}));
+            insertAt(i, Item{key, V{}});
             return mut(i).second;
         }
 
@@ -806,6 +816,8 @@ namespace ap::sim {
         };
         ConstIter begin() const { return {this, 0}; }
         ConstIter end() const { return {this, n}; }
+        // first entry with a key not below key
+        ConstIter from(K const& key) const { return {this, lowerIdx(key)}; }
 
         struct View {
             ChunkMap const* m;

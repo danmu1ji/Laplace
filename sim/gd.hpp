@@ -151,12 +151,11 @@ namespace ap::sim {
     enum class DrawnLarger : uint8_t { Now, Unseen, Stays };
 
     struct ObjState {
+        int lastTouchedCommandIndex = -1;
         bool activated = false;
         bool activatedByPlayer1 = false;
         bool activatedByPlayer2 = false;
-        int lastTouchedCommandIndex = -1;
         bool destroyed = false;
-        double spawnStored = 0;
     };
 
     struct Game;
