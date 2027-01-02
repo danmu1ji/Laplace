@@ -20,16 +20,6 @@ namespace ap {
     namespace {
         std::filesystem::path searchDir() { return saveDir() / "long-search"; }
 
-        // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
-        size_t memoryLimitMb() {
-            size_t const total = platform::totalMemoryMb();
-            if (total == 0) return platform::kTouch ? 512 : 1024;
-            size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
-            if (!platform::kTouch) return limit;
-            size_t const free = platform::freeMemoryMb();
-            return std::clamp<size_t>(std::min(limit, free / 2), 192, 1024);
-        }
-
         std::string duration(double seconds) {
             long long const s = static_cast<long long>(seconds);
             if (s < 60) return fmt::format("{} s", s);
@@ -72,11 +62,13 @@ namespace ap {
         auto& planner = SimPlanner::get();
         if (planner.running()) planner.stop();
         stop();
+        planner.readAttemptContext(pl);
         m_world = planner.copyStart(m_start);
         if (!m_world) {
             why = "This level could not be loaded into the simulator.";
             return false;
         }
+        m_world->attempts = pl->m_attempts + 1;
         m_levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : "level";
         m_levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
 
@@ -84,6 +76,7 @@ namespace ap {
         sim::CampaignOptions options;
         m_secretWays = settings.findSecretWays;
         options.beam.beamWidth = settings.beamWidth;
+        options.beam.tps = m_world->tps;
         options.beam.centerClicks = settings.centerClicks;
         options.beam.humanClicks = settings.humanClicks;
         options.beam.antiSecretWay = settings.antiSecretWay || settings.findSecretWays;  // the detours start from a normal route
@@ -91,11 +84,14 @@ namespace ap {
         options.beam.scalePressGap = false;
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
+        options.beam.swift = options.swift;
         options.beam.maxCps = settings.maxCps;
         options.beam.maxRate = settings.maxStintRate;
-        options.threads = backgroundSearchThreads();
+        ThreadPlan const plan = backgroundThreadPlan();
+        options.threads = plan.threads;
+        options.beam.threadChoices = plan.choices;
         options.threadInit = platform::lowerThreadPriority;
-        options.memoryMb = memoryLimitMb();
+        options.memoryMb = searchMemoryLimitMb();
         options.file = sim::campaignFile(searchDir(), m_start);
         options.resume = true;
         options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
@@ -174,7 +170,9 @@ namespace ap {
                                      NotificationIcon::Success, 5.f)->show();
             });
             if (m_secretWays) {
-                options.threads = backgroundSearchThreads();
+                ThreadPlan const plan = backgroundThreadPlan();
+                options.threads = plan.threads;
+                options.threadChoices = plan.choices;
                 options.threadInit = platform::lowerThreadPriority;
                 std::string const text = secret_report::check(m_levelName, m_start, route, options, m_cancel, [this](int percent, int) {
                     std::lock_guard<std::mutex> const lock(m_mx);

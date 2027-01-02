@@ -33,11 +33,6 @@ namespace ap {
             return std::max(1, static_cast<int>(std::llround(tps / static_cast<double>(settings.maxCps))));
         }
 
-        struct ThreadPlan {
-            int threads = 1;
-            std::vector<int> choices;
-        };
-
         // chooses how many search threads to use
         ThreadPlan searchThreads(bool live, bool fastSearch) {
             int const logical = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
@@ -83,7 +78,19 @@ namespace ap {
         }
     }
 
-    int backgroundSearchThreads() { return searchThreads(true, Settings::get().fastSearch).threads; }
+    ThreadPlan backgroundThreadPlan() { return searchThreads(true, Settings::snapshot().fastSearch); }
+
+    int backgroundSearchThreads() { return backgroundThreadPlan().threads; }
+
+    // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
+    size_t searchMemoryLimitMb() {
+        size_t const total = platform::totalMemoryMb();
+        if (total == 0) return platform::kTouch ? 512 : 1024;
+        size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
+        if (!platform::kTouch) return limit;
+        size_t const freeMb = platform::freeMemoryMb();
+        return std::clamp<size_t>(std::min(limit, freeMb / 2), 192, 1024);
+    }
 
     // true if game option "0010" swaps the players' buttons (2 player mode only)
     static bool flipTwoPlayer() {
@@ -701,6 +708,7 @@ namespace ap {
         options.threadInit = platform::lowerThreadPriority;
         options.beamWidth = settings.beamWidth;
         options.maxBeamWidth = widestBeam(settings.beamWidth);
+        options.archiveMemoryMb = searchMemoryLimitMb();
         options.tps = tps;
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;

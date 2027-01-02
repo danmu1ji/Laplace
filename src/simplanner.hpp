@@ -23,9 +23,15 @@
 
 namespace ap {
 
-    // makes the calling search thread run below the game's priority
-    // search threads that leave the game a free core
+    struct ThreadPlan {
+        int threads = 1;
+        std::vector<int> choices;
+    };
+    // search threads (and auto-tune choices when Fastest search is on) that leave the game a free core
+    ThreadPlan backgroundThreadPlan();
     int backgroundSearchThreads();
+    // memory budget in MB for archive searches (offline and long search)
+    size_t searchMemoryLimitMb();
     // macro from one byte per tick
     Macro macroFromInputs(std::vector<uint8_t> const& inputs, double tps, bool hasSeed, uint32_t seed);
 
