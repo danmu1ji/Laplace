@@ -18,6 +18,7 @@ namespace ap::sim {
             constexpr float kFar = 300.f;      // higher or lower than that it is another part of the level
             constexpr float kPair = 200.f;     // two portals of a pair are at most this far apart
             constexpr float kCol = 30.f;
+            constexpr float kRepeat = 600.f;   // the same portal again within that
             constexpr float kOutside = 250.f;  // no wall for that long on the other side: outside
             constexpr float kLaneGap = 40.f;   // spikes closer than that to both belong to the same lane
             constexpr float kFastest = 800.f;  // units a second, with some slack
@@ -154,6 +155,15 @@ namespace ap::sim {
                     fixed.emplace_back(o.rect.maxX(), static_cast<int>(i));
             }
             std::sort(fixed.begin(), fixed.end());
+            repeated.clear();
+            auto typeOf = [&](size_t k) { return w.objs[static_cast<size_t>(fixed[k].second)].type; };
+            for (size_t k = 0; k < fixed.size(); ++k)
+                for (size_t n = k + 1; n < fixed.size() && fixed[n].first < fixed[k].first + kRepeat; ++n) {
+                    if (fixed[n].first < fixed[k].first + kSameGate || !isGameModePortal(typeOf(n))) continue;
+                    if (typeOf(n) == typeOf(k)) repeated.push_back(fixed[k].second);
+                    break;
+                }
+            std::sort(repeated.begin(), repeated.end());
         }
 
         void PortalRule::look(Game const& g, Near& near) const {
@@ -184,7 +194,7 @@ namespace ap::sim {
                     float const mine = awayFrom(r, p.y);
                     float const theirs = g.isDualMode ? awayFrom(r, other.y) : 1e30f;
                     if (std::min(mine, theirs) > kFar) return;
-                    if (!two && sizeOnly(g.world->objs[static_cast<size_t>(i)])) return;
+                    if (!two && (sizeOnly(g.world->objs[static_cast<size_t>(i)]) || std::binary_search(repeated.begin(), repeated.end(), i))) return;
                     bool const passedToo = g.isDualMode && playerRect(other).x >= r.maxX();
                     // flown through without any effect: it does nothing
                     bool const mayTake = mine > 0.f && !changesNothing(p, type) && !walledOff(*this, p, r);

@@ -1046,6 +1046,7 @@ namespace ap::sim::search_impl {
     struct PortalRule {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
         std::vector<int> moving;
+        std::vector<int> repeated;  // the next game mode portal does the same, sorted
         float reach = 0.f;  // most a player moves in the ticks between two checks
 
         std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
