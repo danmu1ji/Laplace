@@ -362,22 +362,32 @@ namespace ap::sim {
                 return h;
             }
 
-            // One state of each cell, and no more than the width, spread over the heights; a quarter of it for each place left
-            // at. A state like the one of the route itself is none of a detour.
+            // One state of each cell, and no more than the width; a quarter of it for each place left at. The forms take turns,
+            // in each of them the heights, and there the speeds: a few that hold on to a form the route has lost, and the one
+            // that dives early enough for a tunnel, stay in. A state like the one of the route itself is none of a detour.
             void reduce(Game const* on) {
-                auto ofKey = [](uint64_t h, int key) { return key == kOnWay ? h : KeyHash::splitmix(h + static_cast<uint32_t>(key)); };
+                constexpr double kSpeedStep = 3.0;
+                auto const mix = [](uint64_t h, uint64_t v) { return KeyHash::splitmix(h ^ v); };
                 m_seen.clear();
-                if (on) m_seen.insert(cellOf(*on));
+                if (on) m_seen.insert(mix(cellOf(*on), static_cast<uint32_t>(kOnWay)));
                 m_ranks.clear();
                 for (size_t i = 0; i < m_layer.size(); ++i) {
                     Game const& g = m_layer[i]->game;
+                    uint64_t const key = static_cast<uint32_t>(m_layer[i]->key);
                     uint64_t const cell = cellOf(g);
-                    if (!m_seen.insert(ofKey(cell, m_layer[i]->key)).second) continue;
-                    uint64_t const height = formOf(g) * 1000003ull + Way::columnOf(g.p1.y) * 4099ull + (g.isDualMode ? Way::columnOf(g.p2.y) : 0u);
-                    m_ranks.push_back({ofKey(height, m_layer[i]->key), KeyHash::splitmix(cell ^ m_salt), i, 0});
+                    if (!m_seen.insert(mix(cell, key)).second) continue;
+                    auto const speed = [](Player const& p) { return static_cast<uint64_t>(std::lround(p.yVelocity / kSpeedStep)); };
+                    uint64_t const form = mix(KeyHash::splitmix(key), formOf(g));
+                    uint64_t const height = mix(form, Way::columnOf(g.p1.y) * 4099ull + (g.isDualMode ? Way::columnOf(g.p2.y) : 0u));
+                    m_ranks.push_back({{mix(height, speed(g.p1) * 4099ull + (g.isDualMode ? speed(g.p2) : 0u)), height, form}, KeyHash::splitmix(cell ^ m_salt), i, 0});
                 }
-                std::sort(m_ranks.begin(), m_ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.height, a.order, a.at) < std::tie(b.height, b.order, b.at); });
-                for (size_t i = 1; i < m_ranks.size(); ++i) m_ranks[i].place = m_ranks[i].height == m_ranks[i - 1].height ? m_ranks[i - 1].place + 1 : 0;
+                for (size_t k = 0; k < std::tuple_size_v<decltype(Rank::groups)>; ++k) {
+                    std::sort(m_ranks.begin(), m_ranks.end(), [k](Rank const& a, Rank const& b) { return std::tie(a.groups[k], a.place, a.order, a.at) < std::tie(b.groups[k], b.place, b.order, b.at); });
+                    for (size_t i = 0, n = 0; i < m_ranks.size(); ++i) {
+                        n = i > 0 && m_ranks[i].groups[k] == m_ranks[i - 1].groups[k] ? n + 1 : 0;
+                        m_ranks[i].place = n;
+                    }
+                }
                 std::sort(m_ranks.begin(), m_ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.place, a.order, a.at) < std::tie(b.place, b.order, b.at); });
                 m_taken.clear();
                 std::vector<Slot> kept;
@@ -390,7 +400,7 @@ namespace ap::sim {
             }
 
             struct Rank {
-                uint64_t height;
+                std::array<uint64_t, 3> groups;  // speed, height, form
                 uint64_t order;
                 size_t at;
                 size_t place;
