@@ -22,6 +22,7 @@ namespace ap::sim {
             constexpr float kRepeat = 600.f;   // the same portal again within that
             constexpr float kOutside = 250.f;  // no wall for that long on the other side: outside
             constexpr float kLaneGap = 40.f;   // spikes closer than that to both belong to the same lane
+            constexpr float kBehind = 60.f;    // this close behind a teleport, its lane ends before the portal
             constexpr float kFastest = 800.f;  // units a second, with some slack
 
             bool isGravity(Obj const& o) { return o.type == NormalGravityPortal || o.type == InverseGravityPortal; }
@@ -153,6 +154,15 @@ namespace ap::sim {
         }
 
         void PortalRule::build(World const& w) {
+            std::vector<Rect> teleports;
+            for (Obj const& o : w.objs)
+                if (o.type == TeleportPortal && !o.disabled && !o.movable) teleports.push_back(o.rect);
+            // whoever flies in the lane of the portal is somewhere else before reaching it
+            auto behindTeleport = [&](Rect const& r) {
+                return std::any_of(teleports.begin(), teleports.end(), [&](Rect const& t) {
+                    return t.x < r.x && t.x > r.x - kBehind && t.y <= r.y && t.maxY() >= r.maxY();
+                });
+            };
             fixed.clear();
             moving.clear();
             walls.clear();
@@ -169,7 +179,7 @@ namespace ap::sim {
                             (*cols)[c].emplace_back(o.rect.y, o.rect.y + o.rect.h);
                     }
                 }
-                if (!counts(o) || o.disabled) continue;
+                if (!counts(o) || o.disabled || (!o.movable && behindTeleport(o.rect))) continue;
                 if (o.movable)
                     moving.push_back(static_cast<int>(i));
                 else

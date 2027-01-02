@@ -5552,7 +5552,7 @@ namespace {
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
 
             // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
-            auto keeps = [&](bool wall, float portalY) {
+            auto keeps = [&](bool wall, float portalY, bool teleport = false) {
                 World w;
                 w.levelName = "anti_secret_portal";
                 w.length = 1500.f;
@@ -5563,6 +5563,7 @@ namespace {
                 Obj portal = makeBlock(uid++, 600.f, portalY, BallPortal, 36.f, 60.f);
                 portal.id = 47;
                 w.objs.push_back(portal);
+                if (teleport) w.objs.push_back(makeBlock(uid++, 570.f, portalY, TeleportPortal, 25.f, 90.f));
                 for (float x = 300.f; x <= 900.f; x += 30.f) {
                     w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
                     if (wall) w.objs.push_back(makeBlock(uid++, x, 300.f, Solid, 30.f, 30.f));
@@ -5573,8 +5574,8 @@ namespace {
                 std::vector<uint8_t> const none(900, 0);
                 return search_impl::ticksWithPortals(g, none) == none.size();
             };
-            check(!keeps(false, 360.f) && keeps(true, 360.f) && keeps(false, 120.f),
-                  "anti_secret_way : a mode portal of the way has to be taken, one behind a wall not");
+            check(!keeps(false, 360.f) && keeps(true, 360.f) && keeps(false, 120.f) && keeps(false, 360.f, true),
+                  "anti_secret_way : a mode portal of the way has to be taken, one behind a wall or a teleport not");
 
             // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
             auto leftOut = [&](int type, int id) {
