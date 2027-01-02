@@ -61,6 +61,9 @@ namespace ap {
         auto* pl = PlayLayer::get();
         auto const& planner = SimPlanner::get();
         if (!pl || !planner.hasWorld()) return false;
+        // the copy and its hash take a while on large levels; only the files of local levels have the hash in their name
+        if (std::error_code ec; pl->m_level && pl->m_level->m_levelID.value() > 0 &&
+                                !std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec)) return false;
         std::vector<std::pair<int, int>> items;
         std::vector<std::pair<int, double>> timers;
         readPersistentContext(pl, items, timers);
