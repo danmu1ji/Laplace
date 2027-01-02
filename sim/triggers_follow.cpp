@@ -478,7 +478,7 @@ namespace ap::sim {
                             ObjDyn& d = dynEntry(g, idx);
                             d.rotAcc = rot + d.rotAcc;
                             d.rotAccY = rot + d.rotAccY;
-                            d.rotated = true;
+                            if (!std::exchange(d.rotated, true)) firstTurn(g, idx);
                         }
                     } else {
                         double baseX, baseY;
@@ -505,7 +505,7 @@ namespace ap::sim {
                                 ObjDyn& d = dynEntry(g, child);
                                 d.rotAcc = rot + d.rotAcc;
                                 d.rotAccY = rot + d.rotAccY;
-                                d.rotated = true;
+                                if (!std::exchange(d.rotated, true)) firstTurn(g, child);
                             }
                         }
                     }
@@ -967,7 +967,7 @@ namespace ap::sim {
             PSet const* prev = T.r().M().pset.get();
             if (prev && prev->sig == pset->sig) return;
             World const& w = *g.world;
-            std::atomic_ref<bool>(w.pBorn).store(true, std::memory_order_release);
+            w.pBorn.set();
             TrigMotion& HM = T.wm().Mw();
             HM.pset = pset;
             T.h->anyMotion = true;
@@ -1043,7 +1043,8 @@ namespace ap::sim {
         }
 
         // applies a matrix to an object and reads back its scale and rotation
-        void tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff) {
+        // true if this turned the object for the first time
+        bool tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff) {
             double const bx = d.x - static_cast<double>(o.posOffX);
             double const by = d.y - static_cast<double>(o.posOffY);
             float const rX = o.rotX + d.rotAcc;
@@ -1071,7 +1072,7 @@ namespace ap::sim {
                 float const newRotY = -static_cast<float>(static_cast<double>(angleY) * 57.29577951308232);
                 d.rotAcc = static_cast<float>(static_cast<double>(d.rotAcc) + (static_cast<double>(newRotX) - static_cast<double>(rX)));
                 d.rotAccY = static_cast<float>(static_cast<double>(d.rotAccY) + (static_cast<double>(newRotY) - static_cast<double>(rY)));
-                if (o.type != Decoration) d.outerOb = true;
+                bool const firstTime = o.type != Decoration && !std::exchange(d.outerOb, true) && !d.rotated;
                 float const ex = (newSclX - d.sclX) + 0.f;
                 float const ey = (newSclY - d.sclY) + 0.f;
                 d.sclOffX = ex + d.sclOffX;
@@ -1079,11 +1080,13 @@ namespace ap::sim {
                 d.sclX = ex + d.sclX;
                 d.sclY = ey + d.sclY;
                 d.scaled = true;
+                return firstTime;
             } else if (rotOff != 0.f) {
                 d.rotAcc = rotOff + d.rotAcc;
                 d.rotAccY = rotOff + d.rotAccY;
-                if (o.type != Decoration) d.rotated = true;
+                return o.type != Decoration && !std::exchange(d.rotated, true);
             }
+            return false;
         }
 
     }

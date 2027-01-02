@@ -123,6 +123,10 @@ namespace ap::sim {
             }
             if (!motion.drots.empty()) hash = mix64(hashVec(hash, motion.drots), 0x5d0e1a3bull);
             if (!motion.kfSnap.empty()) hash = mix64(hashVec(hash, motion.kfSnap), 0x2f1d6b07ull);
+            if (!motion.nodes.marks.empty()) {
+                hash = hashVec(hash, motion.nodes.marks);
+                for (uint8_t b : motion.nodes.buckets) hash = mix64(hash, b);
+            }
             if (!motion.blkCell.items.empty()) {
                 hash = mix64(hash, motion.blkCell.size());
                 for (auto const& e : motion.blkCell.items) {

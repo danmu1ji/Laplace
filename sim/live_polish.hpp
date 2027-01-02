@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include "robust.hpp"
 #include "search.hpp"
+#include "swift.hpp"
 
 #include <atomic>
 #include <functional>
@@ -27,12 +29,14 @@ namespace ap::sim {
             std::vector<uint8_t> shown;  // cleaned route up to there
             size_t from;                 // where the next block starts
             Game at;                     // state of the cleaned route there
+            size_t changed = SIZE_MAX;   // first input this block changed
         };
 
         Game const& m_start;
         SearchOptions const& m_opt;
         double m_tps;
         int m_gap;
+        SwiftRules m_rules;
         std::atomic<bool> const* m_cancel;
         std::vector<uint8_t> m_route;  // as searched
         std::vector<Version> m_done;
@@ -42,6 +46,8 @@ namespace ap::sim {
         void take(std::vector<uint8_t> const& route);
         std::vector<uint8_t> shown() const;
         bool cleanBlock(bool last);
+        bool dropDeadly();
+        bool withinRules(std::vector<uint8_t> const& route) const;
     };
 
 }

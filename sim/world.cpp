@@ -2,11 +2,13 @@
 
 #include <string_view>
 #include <cstdio>
+#include "thread.hpp"
 #include "world.hpp"
 #include <cstdlib>
 #include "timeline.hpp"
 #include "triggers.hpp"
 #include "jsonl.hpp"
+#include "k4_loader.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -334,6 +336,7 @@ namespace ap::sim {
             if (ob.moveOpt) moveOptObjs.push_back(static_cast<int>(i));
             if (ob.grpLen != 0) groupedObjs.push_back(static_cast<int>(i));
         }
+        markEnterTriggers();
     }
 
     // builds spatial cells, compact HotObj/BandHot collision records, and portal clusters (once after analyzeTriggers)
@@ -350,6 +353,10 @@ namespace ap::sim {
         cells.clear();
         extended.clear();
         checkedItems.assign(10000, 0);
+        bool const hasMirror = std::any_of(objs.begin(), objs.end(), [](Obj const& o) { return o.type == InverseMirrorPortal || o.type == NormalMirrorPortal; });
+        offsetVaries.assign(objs.size(), 0);
+        offsetCells.clear();
+        anyOffsetVaries = false;
         hotObjs.resize(objs.size());
         hotObbs.clear();
         hotObbs.reserve(std::min<size_t>(objs.size(), 16384));
@@ -371,6 +378,11 @@ namespace ap::sim {
             }
             bool const mayDyn = i < mayHaveDyn.size() && mayHaveDyn[i] != 0;
             bool const areaTgt = i < areaTarget.size() && areaTarget[i] != 0;
+            if ((o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && !o.hasObb && o.type != Decoration &&
+                (hasMirror || mayDyn || areaTgt || (enterScales && hasEnterOffset(o)) || (i < scaleTarget.size() && scaleTarget[i]))) {
+                offsetVaries[i] = 1;
+                anyOffsetVaries = true;
+            }
             bool const dynTl = useTimeline && i < timeline->dynOf.size() && timeline->dynOf[i] >= 0;
             int obbIdx = -1;
             if (o.hasObb && o.type != Decoration) {
@@ -401,6 +413,7 @@ namespace ap::sim {
             ho.idx = static_cast<int>(i);
             ho.obbIdx = obbIdx;
             ho.flags = buildHotFlags(o, mayDyn, areaTgt, dynTl);
+            if (offsetVaries[i]) ho.flags = (ho.flags & ~HF_SimpleStatic) | HF_WideBand;
             ho.type = static_cast<uint16_t>(o.type);
             ho.cls = static_cast<uint8_t>(o.cls);
             ho.slopeDir = static_cast<uint8_t>(o.slopeDir);
@@ -420,6 +433,12 @@ namespace ap::sim {
             auto& column = cells[static_cast<size_t>(cx)];
             if (column.size() <= static_cast<size_t>(cy)) column.resize(static_cast<size_t>(cy) + 1);
             column[static_cast<size_t>(cy)].push_back(static_cast<int>(i));
+            if (offsetVaries[i]) {
+                if (offsetCells.size() <= static_cast<size_t>(cx)) offsetCells.resize(static_cast<size_t>(cx) + 1);
+                auto& offsetColumn = offsetCells[static_cast<size_t>(cx)];
+                if (offsetColumn.size() <= static_cast<size_t>(cy)) offsetColumn.resize(static_cast<size_t>(cy) + 1);
+                offsetColumn[static_cast<size_t>(cy)].push_back(static_cast<int>(i));
+            }
         }
         canPruneBehind = !platformer;
         if (canPruneBehind) {
@@ -617,6 +636,35 @@ namespace ap::sim {
         std::sort(clusterPassX.begin(), clusterPassX.end());
     }
 
+    // finds the enter effects that matter: only objects with a hitbox off their centre keep something of how they were drawn
+    void World::markEnterTriggers() {
+        enterScales = false;
+        for (int i : trigObjs) objs[static_cast<size_t>(i)].enterTrigger = false;
+        if (!enterExported) return;
+        auto channelOf = [&](Obj const& o) {
+            auto const* ext = extOf(o);
+            return ext ? static_cast<int>(ext->num(344)) : 0;
+        };
+        std::array<bool, 101> scaled{};
+        bool any = false;
+        for (int i : trigObjs) {
+            Obj const& o = objs[static_cast<size_t>(i)];
+            int const channel = channelOf(o);
+            if ((o.id == ObjId::EnterScaleIn || o.id == ObjId::EnterScaleOut || o.id == ObjId::EnterRotateTrigger || o.id == ObjId::EnterScaleTrigger) && channel >= 0 && channel <= 100)
+                any = scaled[static_cast<size_t>(channel)] = true;
+        }
+        if (!any) return;
+        std::array<bool, 101> used{};
+        for (Obj const& o : objs)
+            if (hasEnterOffset(o) && scaled[static_cast<size_t>(o.enterChannel)]) enterScales = used[static_cast<size_t>(o.enterChannel)] = true;
+        if (!enterScales) return;
+        for (int i : trigObjs) {
+            Obj& o = objs[static_cast<size_t>(i)];
+            int const channel = channelOf(o);
+            o.enterTrigger = isEnterEffect(o.id) && channel >= 0 && channel <= 100 && used[static_cast<size_t>(channel)];
+        }
+    }
+
     // brings every object back to its start state and builds the grid, collision index and portal clusters
     void World::build() {
         buildStatic();
@@ -646,6 +694,11 @@ namespace ap::sim {
     }
 
     // object ids whose raw properties are kept
+    // enter and exit effects: how objects come in and leave at the edges of the screen
+    bool isEnterEffect(int id) {
+        return (id >= 22 && id <= 28) || (id >= 55 && id <= 59) || id == 1915 || (id >= 3017 && id <= 3021) || id == 3023;
+    }
+
     bool wantsExtProps(int id) {
         switch (id) {
         case 3607:
@@ -686,7 +739,7 @@ namespace ap::sim {
         case 287:
             return true;
         default:
-            return id >= 3006 && id <= 3017;
+            return (id >= 3006 && id <= 3017) || isEnterEffect(id);
         }
     }
 
@@ -1731,6 +1784,22 @@ namespace ap::sim {
                         if (key == "lnk") { if (readOptNumber(p, end, d)) { tr.linkedGroup = static_cast<int>(d); hasTrig = true; } }
                         else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
                         break;
+                    case kh("boxk"):
+                        if (key == "boxk") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.offsetKept = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
+                    case kh("noen"):
+                        if (key == "noen") {
+                            if (readBoolOrFallback(p, end, b, ok)) o.ignoreEnter = b;
+                            if (!ok) return LineKind::Invalid;
+                        } else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
+                    case kh("ech"):
+                        if (key == "ech") { if (readOptNumber(p, end, d)) o.enterChannel = static_cast<short>(d); }
+                        else if (!jsonl::skipJsonValue(p, end)) return LineKind::Invalid;
+                        break;
                     case kh("mopt"):
                         if (key == "mopt") {
                             if (readBoolOrFallback(p, end, b, ok)) o.moveOpt = b;
@@ -1999,6 +2068,7 @@ namespace ap::sim {
                 world.sortGroups = json.boolOr("sortGroups");
                 world.areaParExported = json.boolOr("areaPar");
                 world.moveOptExported = json.boolOr("mopt");
+                world.enterExported = json.boolOr("enter");
                 world.startX = static_cast<float>(json.numOr("startX", 0.0));
                 world.startY = static_cast<float>(json.numOr("startY", 105.0));
                 world.hasTriggerData = json.boolOr("trig", false) || json.intOr("trig") != 0;
@@ -2196,7 +2266,29 @@ namespace ap::sim {
     }
 
     // loads a Recorder export (levels/<level>.objects.jsonl), fills err on failure
+#if defined(__linux__) && !defined(__ANDROID__)
+    // a level kept as gzip: unpacked in memory, then read like any other; false if it isn't one
+    static bool loadPacked(std::string const& path, World& world, std::string* err, bool& loaded) {
+        std::ifstream file(path, std::ios::binary);
+        char magic[2] = {};
+        if (!file.read(magic, 2) || magic[0] != '\x1f' || magic[1] != '\x8b') return false;
+        file.seekg(0);
+        std::vector<uint8_t> const packed((std::istreambuf_iterator<char>(file)), {});
+        std::string text;
+        int const fd = k4_detail::decompressBytes(packed, text, err, size_t{4} << 30) ? ::memfd_create("level", 0) : -1;
+        size_t done = 0;
+        for (ssize_t n = 1; fd >= 0 && n > 0 && done < text.size(); done += static_cast<size_t>(std::max<ssize_t>(n, 0)))
+            n = ::write(fd, text.data() + done, text.size() - done);
+        loaded = fd >= 0 && done == text.size() && loadLevel("/proc/self/fd/" + std::to_string(fd), world, err);
+        if (fd >= 0) ::close(fd);
+        return true;
+    }
+#endif
+
     bool loadLevel(std::string const& path, World& world, std::string* err) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (bool loaded = false; loadPacked(path, world, err, loaded)) return loaded;
+#endif
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             if (err) *err = "cannot open " + path;
@@ -2211,6 +2303,7 @@ namespace ap::sim {
 
         constexpr size_t kParallelThreshold = 2u * 1024u * 1024u;
         size_t nChunks = 1;
+#if !defined(__EMSCRIPTEN__)
         if (fileSize > kParallelThreshold) {
             unsigned hw = std::thread::hardware_concurrency();
 #if defined(__linux__)
@@ -2223,6 +2316,7 @@ namespace ap::sim {
 #endif
             nChunks = std::min<size_t>(8, std::max<size_t>(1, hw ? hw : 1));
         }
+#endif
 
         std::vector<LoadChunk> chunks(nChunks);
         char const* mapped = nullptr;
@@ -2263,7 +2357,7 @@ namespace ap::sim {
                     prevEnd = chunks[c].end;
                 }
                 while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
-                std::vector<std::thread> threads;
+                std::vector<Thread> threads;
                 threads.reserve(chunks.size() - 1);
                 for (size_t c = 1; c < chunks.size(); ++c)
                     threads.emplace_back([mapped, &ch = chunks[c]] { parseChunkBuffer(mapped, ch); });
@@ -2309,7 +2403,7 @@ namespace ap::sim {
             file.close();
             // Drop empty trailing chunks if any split landed on EOF.
             while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
-            std::vector<std::thread> threads;
+            std::vector<Thread> threads;
             threads.reserve(chunks.size() - 1);
             for (size_t c = 1; c < chunks.size(); ++c)
                 threads.emplace_back([&path, &ch = chunks[c]] { parseChunkStream(path, ch); });

@@ -2,7 +2,6 @@
 // and writes it to levels/ as jsonl for apsim.
 
 #include "world_export.hpp"
-#include "offsets.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -191,8 +190,7 @@ namespace ap {
             if (!object) continue;
             auto it = g_areaRi.find(object->m_uniqueID);
             if (it != g_areaRi.end()) {
-                *reinterpret_cast<short*>(reinterpret_cast<uintptr_t>(object) + offsets::kObjVarianceIndex) =
-                        it->second;
+                object->m_varianceIndex = it->second;
             }
         }
     }
@@ -311,7 +309,7 @@ namespace ap {
             if (!o) continue;
             if (o == pl->m_anticheatSpike) continue;
             sim::Obj data;
-            data.areaRi = *reinterpret_cast<short*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjVarianceIndex);
+            data.areaRi = o->m_varianceIndex;
             data.material = o->m_objectMaterial;
             data.uid = o->m_uniqueID;
             data.id = o->m_objectID;
@@ -327,6 +325,7 @@ namespace ap {
             data.rotY = o->getRotationY();
             data.scaleX = o->m_scaleX;
             data.scaleY = o->m_scaleY;
+            bool const offsetPending = o->m_boxOffsetCalculated;  // true until the game has worked the offset out
             auto rect = o->getObjectRect();
             data.rect = sim::Rect{rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
             data.width = o->m_width;
@@ -386,6 +385,17 @@ namespace ap {
                         data.obb[i * 2] = box->m_corners[i].x;
                         data.obb[i * 2 + 1] = box->m_corners[i].y;
                     }
+                }
+            }
+            if (data.boxOffX != 0.f || data.boxOffY != 0.f) {
+                data.offsetKept = !offsetPending;
+                data.ignoreEnter = o->m_ignoreEnter || o->m_isDontEnter;
+                data.enterChannel = o->m_enterChannel;
+                if (offsetPending) {
+                    // reading the hitbox above made the game keep this offset, a player coming by has to be the first to ask
+                    o->m_boxOffsetCalculated = true;
+                    o->setObjectRectDirty(true);
+                    o->setOrientedRectDirty(true);
                 }
             }
             std::vector<int> localRemaps;
@@ -525,9 +535,7 @@ namespace ap {
             if (o->m_hasGroupParent) data.tflags |= sim::Obj::TF_GroupParent;
             if (o->m_hasAreaParent) data.tflags |= sim::Obj::TF_AreaParent;
             w.trigMut(data).linkedGroup = o->m_linkedGroup;
-#ifdef GEODE_IS_WINDOWS
-            data.moveOpt = *reinterpret_cast<bool const*>(reinterpret_cast<uintptr_t>(o) + offsets::kObjOptimized);
-#endif
+            data.moveOpt = o->m_isDecoration2;
             {
                 auto* teleport = effectClass ? typeinfo_cast<TeleportPortalObject*>(o) : nullptr;
                 if (!teleport && (o->m_objectID == 3022 || o->m_objectID == 3027 || o->m_objectType == GameObjectType::TeleportPortal || o->m_objectType == GameObjectType::TeleportOrb)) {
@@ -606,9 +614,8 @@ namespace ap {
         }
         fillExtProps(pl, w, extWant);
         w.hasTriggerData = true;
-#ifdef GEODE_IS_WINDOWS
         w.moveOptExported = true;
-#endif
+        w.enterExported = true;
         if (pl->m_parentGroupsDict) {
             int maxGroup = 0;
             for (short group : w.objGroups) maxGroup = std::max(maxGroup, static_cast<int>(group));
@@ -634,19 +641,16 @@ namespace ap {
             w.spawnRemaps.push_back(std::move(pairs));
             w.trigMut(w.objs[idx]).remapIdx = static_cast<int>(w.spawnRemaps.size()) - 1;
         }
-        w.areaRand.resize(2000);
-        std::memcpy(w.areaRand.data(),
-                    reinterpret_cast<void const*>(reinterpret_cast<uintptr_t>(pl) + offsets::kLayerVarianceValues),
-                    2000 * sizeof(float));
+        w.areaRand.assign(pl->m_varianceValues.begin(), pl->m_varianceValues.end());
         w.buildStatic();
         sim::analyzeTriggers(w);
         w.buildPostAnalysis();
-        if (w.hasAreaEffects || !w.advDefs.empty()) {
+        if (w.hasAreaEffects || !w.advDefs.empty() || w.enterScales) {
             std::unordered_map<int, short> keep;
             size_t i = 0;
             for (auto* o : CCArrayExt<GameObject*>(pl->m_objects)) {
                 if (!o || o == pl->m_anticheatSpike) continue;
-                if (i < w.objs.size() && w.areaTarget[i] && w.objs[i].uid == o->m_uniqueID) {
+                if (i < w.objs.size() && (w.areaTarget[i] || w.offsetVaries[i]) && w.objs[i].uid == o->m_uniqueID) {
                     keep[o->m_uniqueID] = w.objs[i].areaRi;
                 }
                 ++i;
@@ -682,7 +686,7 @@ namespace ap {
                 R"(,"fixNegScale":{},"staticRotate":{},"trig":{},"winW":{},"winH":{},"endPortal":{},"kA23":{})"
                 R"(,"kA24":{},"unk322a":{},"testMode":{},"sortGroups":{},"startFlip":{},"startRev":{})"
                 R"(,"areaPar":true,"gdv":{},"startYVel":{},"startSpawnId":{},"startMirror":{},"startFree":{},"p2Spawn":{})"
-                R"(,"mopt":{}}})"
+                R"(,"mopt":{},"enter":{}}})"
                 "\n",
                 w.levelName, w.levelId, f32(w.length), w.objs.size(), f32(w.groundP1), f32(w.groundShip),
                 f32(w.minPortalY), f32(w.maxPortalY), w.platformer, f32(w.maxGameplayY), w.twoPlayer, w.gridSnapOff,
@@ -693,11 +697,7 @@ namespace ap {
                 f32(w.winH), w.hasEndPortal, w.camClampA, w.camClampB, w.camUnk322a, w.camTestMode, w.sortGroups,
                 w.startFlipped, w.startReverse, w.gdVersion, f32(w.startYVelocity), w.startSpawnGroupId, w.startMirror,
                 w.startFreeMode, w.p2SpawnGroup,
-#ifdef GEODE_IS_WINDOWS
-                true);
-#else
-                false);
-#endif
+                true, true);
         {
             std::string parents;
             for (size_t group = 0; group < w.exportParents.size(); ++group)
@@ -718,7 +718,7 @@ namespace ap {
                                 "\n",
                                 w.startPos.order, w.startPos.channel, w.startPos.resetCamera, f32(w.startPos.loadTime), path);
         }
-        if ((w.hasAreaEffects || !w.advDefs.empty()) && !w.areaRand.empty()) {
+        if ((w.hasAreaEffects || !w.advDefs.empty() || w.enterScales) && !w.areaRand.empty()) {
             std::string values;
             for (size_t k = 0; k < w.areaRand.size(); ++k) {
                 values += fmt::format("{}{}", k ? "," : "", f32(w.areaRand[k]));
@@ -853,6 +853,9 @@ namespace ap {
             if (o.animOnTrigger) extra += R"(,"aot":true)";
             if (ot.linkedGroup) extra += fmt::format(R"(,"lnk":{})", ot.linkedGroup);
             if (o.moveOpt) extra += R"(,"mopt":true)";
+            if (o.offsetKept) extra += R"(,"boxk":true)";
+            if (o.ignoreEnter) extra += R"(,"noen":true)";
+            if (o.enterChannel != 0) extra += fmt::format(R"(,"ech":{})", o.enterChannel);
             if (o.endWaits) extra += R"(,"ew":true)";
             if (o.posOffX != 0.f || o.posOffY != 0.f) {
                 extra += fmt::format(R"(,"po":[{},{}])", f32(o.posOffX), f32(o.posOffY));
@@ -877,7 +880,7 @@ namespace ap {
                                     f32(ot.dashSpeed), f32(ot.endBoost), f32(ot.maxDuration), o.allowCollide, o.stopSlide);
             extra += fmt::format(R"(,"sp":[{},{}])", f32(o.startX), f32(o.startY));
             if (size_t const index = static_cast<size_t>(&o - w.objs.data());
-                o.areaRi >= 0 && index < w.areaTarget.size() && w.areaTarget[index])
+                o.areaRi >= 0 && index < w.areaTarget.size() && (w.areaTarget[index] || w.offsetVaries[index]))
                 extra += fmt::format(R"(,"ri":{})", o.areaRi);
             if (o.material != 0) extra += fmt::format(R"(,"mat":{})", o.material);
             if (o.hasStartRS)

@@ -61,7 +61,7 @@ namespace ap::sim {
         float awayRy = 300.f;
         bool revisitKill = true;
         std::vector<std::array<float, 3>> priorPath;
-        std::vector<uint8_t> priorInputs;  // played before the start state, their presses count for the swift limits
+        std::vector<uint8_t> priorInputs;  // played before the start state, their clicks count for the limits
         std::vector<int> mustTouch;
         bool pruneVoid = true;
         bool learnTouch = true;
@@ -91,6 +91,8 @@ namespace ap::sim {
         int escapeCost = 0;
         int escapeGrace = 60;
         int escapeRoofCost = 3;
+        bool payTolls = true;  // takes every orb of a set that only together opens a gate
+        bool keepLane = true;  // two player duals: nobody flies far above or below the orbs and portals
         int adaptBeamK = 4;
         int adaptBeamMin = 40;
         bool speedSepGround = true;
@@ -100,17 +102,24 @@ namespace ap::sim {
         uint64_t tieSalt = 0;  // other order among equal states, for another try at the same place
         bool centerClicks = false;
         bool humanClicks = false;
-        bool antiSecretWay = false;
+        bool antiSecretWay = true;  // in two player parts also a hard rule, see PortalRule
+        bool findSecretWays = false;  // the opposite, see secretWayOptions: never together with antiSecretWay
+        int secretPortalCost = 150;   // for every portal taken while looking for them
         SwiftLimits swift;
-        int maxCps = 0;  // presses per second around swifts, 0: from minPressGap
+        // Click limits of each player, as the Impossible Levels List has them. They hold on every rung, whatever minPressGap
+        // (a preference) is lowered to. 0: no limit.
+        int maxCps = 16;        // clicks in any second
+        double maxRate = 48.0;  // clicks per second over any stint of 5 clicks or more
         bool twoPhaseDeath = true;
-        // Offline only, and off by default: within 60 s it completes no more levels than the beam alone (the long search
-        // runs its own archive). The archive search takes over where the beam gives up or stays stuck, and gives a prefix past the
-        // spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
-        bool archive = false;
+        // Offline only (the long search runs its own archive). The archive search takes over where the beam gives up or stays
+        // stuck, and gives a prefix past the spot back to the beam. Needs a time limit or a cancel flag, and is off for searches bounded by ticks.
+        bool archive = true;
         size_t archiveMemoryMb = 1024;
         CarryOverState carryOver;
         std::function<void(std::vector<uint8_t> const& prefix)> onPrefix;
+        // The furthest route of a running search and its x, about once a second. Not called for the final result, nor for
+        // routes that start after a setup death.
+        std::function<void(std::vector<uint8_t> const& route, float x)> onRoute;
         std::function<void()> threadInit;
     };
 
@@ -164,6 +173,21 @@ namespace ap::sim {
         bool robustValidated = false;
     };
 
+    // the options without anything that keeps the bot on the way of the level; searchPath does it by itself for findSecretWays
+    SearchOptions secretWayOptions(SearchOptions opt);
+
+    // part of a route that leaves the way the creator made
+    struct SecretWay {
+        int fromTick = 0;
+        int toTick = 0;
+        double from = 0.0;  // percent
+        double to = 0.0;
+        int portals = 0;    // game mode and speed portals flown past, in two player parts size and gravity portals too
+        bool outside = false;
+    };
+    std::vector<SecretWay> findSecretWays(Game const& start, std::vector<uint8_t> const& inputs);
+    std::string secretWayText(SecretWay const& way);  // "34.6-38.0%: 12 portals skipped"
+
     struct DeathGimmickInfo {
         bool hasOnDeath = false;
         bool hasPersistent = false;
@@ -189,13 +213,17 @@ namespace ap::sim {
     };
 
     struct SwiftRules;
-    // the swift limits at the search's tick rate; without an explicit clicks per second limit, the press gap gives it
+    // the click limits at the search's tick rate
     SwiftRules swiftRulesOf(SearchOptions const& opt, double tps);
 
     bool menuViolation(Game const& g);
     bool menuGoalReached(Game const& g);
     bool menuWanted(World const& w);
     std::vector<std::pair<int, int>> persistAfterOf(Game const& g);
+
+    // `progress` gets the tick and the number of states; once the path is found it gets the percent of the click clean-up
+    // and this instead of the number of states
+    inline constexpr int kPolishing = -1;
 
     SearchResult searchPath(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {});
     DeathGimmickInfo detectDeathGimmick(World const& w);

@@ -1,7 +1,10 @@
 {
 	"geode": "6.1.0",
 	"gd": {
-		"win": "2.2091"
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
 	},
 	"version": "v1.1.0",
 	"id": "danmu1ji.laplace",
@@ -25,48 +28,56 @@
 	"settings": {
 		"keys-title": {
 			"type": "title",
-			"name": "Keys"
+			"name": "Keys",
+			"platforms": ["win", "mac"]
 		},
 		"key-menu": {
 			"name": "Open the menu",
 			"description": "Opens the Laplace menu. Press again to close it.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F1"
 		},
 		"key-live": {
 			"name": "Find the path while playing",
 			"description": "In a level: the attempt restarts from the beginning and the bot plays it while it searches for the path alongside (the level only waits if the search falls behind). Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F2"
 		},
 		"key-edit": {
 			"name": "Edit the path",
 			"description": "While the bot plays (or a macro plays): stops the level. Left / A goes back one tick, Right / D plays one tick (hold to go faster); the jump button held while a tick plays is written in the path. Press again to let the bot go on from there.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F3"
 		},
 		"key-offline": {
 			"name": "Find the whole path first",
 			"description": "In a level: the game waits while the bot searches the whole level in the simulator, as fast as your CPU allows (like Fastest search), then plays the path it found. Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F4"
 		},
 		"key-play-macro": {
 			"name": "Play the macro",
 			"description": "Plays the current macro (the last path found, edited or loaded) from the start of the level.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F5"
 		},
 		"key-save-macro": {
 			"name": "Save the macro",
 			"description": "Saves the current macro in GDR format in the mod's save folder (macros/).",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F6"
 		},
 		"key-record-game": {
 			"name": "Record the game (bug reports)",
 			"description": "While you play: writes the exact player state and your inputs tick by tick (recordings/), plus the level's objects (levels/). Attach these files to bug reports. Press again to stop.",
 			"type": "keybind",
+			"platforms": ["win", "mac"],
 			"default": "F7"
 		},
 		"progress-title": {
@@ -124,13 +135,25 @@
 			"type": "title",
 			"name": "Search"
 		},
-		"max-cps": {
+		"click-limit-second": {
 			"name": "Max clicks per second",
-			"description": "Minimum gap between two presses. When the search gets stuck on a part that needs faster presses, it halves this gap, then quarters it, until it gets through.",
+			"description": "The most clicks each player may make in any second. A hard limit: the bot never goes past it, a part that needs more has no path. The default (16) is the limit of the Impossible Levels List.",
 			"type": "int",
-			"default": 12,
+			"default": 16,
 			"min": 2,
 			"max": 60,
+			"control": {
+				"slider": true,
+				"slider-step": 1
+			}
+		},
+		"click-limit-stint": {
+			"name": "Max click rate in short bursts",
+			"description": "The highest rate, in clicks per second, of 5 or more clicks of a player in a row. A hard limit. The default (48) is the limit of the Impossible Levels List: 5 clicks take at least 4/48 of a second.",
+			"type": "int",
+			"default": 48,
+			"min": 2,
+			"max": 240,
 			"control": {
 				"slider": true,
 				"slider-step": 1
@@ -150,7 +173,7 @@
 		},
 		"search-time-limit": {
 			"name": "Offline search time budget (s)",
-			"description": "Past this time, the offline search stops and keeps the best partial path. 0 = unlimited (default): the search only stops when it has found a path or tried everything; pressing its key again (F4 by default) interrupts it.",
+			"description": "Past this time, the offline search stops and keeps the best partial path. 0 = unlimited (default): the search only stops when it has found a path or tried everything; starting it again interrupts it.",
 			"type": "int",
 			"default": 0,
 			"min": 0,
@@ -180,9 +203,15 @@
 		},
 		"anti-secret-way": {
 			"name": "Anti-secret-way",
-			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. Relaxed where the bot finds no other way through.",
+			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. In two player parts, flying past a game mode, size, speed or gravity portal counts as dead, unless it would change nothing; the rest is relaxed where the bot finds no other way through. Used by live, whole level and long search.",
 			"type": "bool",
 			"default": true
+		},
+		"find-secret-ways": {
+			"name": "Find secret ways",
+			"description": "For level creators: the opposite of Anti-secret-way, which it turns off. The bot tries to skip portals and to leave the intended way on purpose, then lists the parts where it got away with it. Used by live, whole level and long search.",
+			"type": "bool",
+			"default": false
 		},
 		"swift-clicks": {
 			"name": "Swift clicks",
@@ -192,7 +221,7 @@
 		},
 		"max-presses-per-tick": {
 			"name": "Max presses per tick",
-			"description": "With Swift clicks on: the most presses the bot may make inside one tick. Max clicks per second still applies.",
+			"description": "With Swift clicks on: the most presses each player may make inside one tick. A hard limit, and the two other click limits still apply. The default (3) is the limit of the Impossible Levels List.",
 			"type": "int",
 			"default": 3,
 			"min": 1,

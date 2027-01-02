@@ -2,6 +2,7 @@
 // can move gameplay objects.
 
 #include "triggers_internal.hpp"
+#include <iterator>
 
 namespace ap::sim {
     namespace trigger_impl {
@@ -1548,9 +1549,9 @@ namespace ap::sim {
             };
             auto posObservable = [&](Obj const& o, std::vector<char> const& relevant) {
                 if (o.type == Decoration) return false;
-                bool const isTrigger = o.cls == 1 && isSpawnableTrigger(o.id);
+                bool const isTrigger = o.cls == 1 && isSpawnableTrigger(o);
                 if (!isTrigger) return true;
-                if (!hasSimEffect(o.id)) return false;
+                if (!hasSimEffect(o)) return false;
                 if (o.spawnTriggered && !o.touchTriggered) {
                     for (short gr : w.groupsOf(o)) {
                         if (gr >= 0 && gr <= w.maxGroup && orderedGroups[static_cast<size_t>(gr)]) return true;
@@ -1576,9 +1577,9 @@ namespace ap::sim {
             for (int ti : w.trigObjs) {
                 size_t const i = static_cast<size_t>(ti);
                 Obj const& o = w.objs[i];
-                if (o.type == Decoration || !isSpawnableTrigger(o.id)) continue;
+                if (o.type == Decoration || !isSpawnableTrigger(o)) continue;
                 uint8_t cls;
-                if (!hasSimEffect(o.id)) {
+                if (!hasSimEffect(o)) {
                     cls = kObsFalse;
                 } else if (o.spawnTriggered && !o.touchTriggered) {
                     bool any = false;
@@ -1680,7 +1681,7 @@ namespace ap::sim {
                 for (int ti : w.trigObjs) {
                     size_t const i = static_cast<size_t>(ti);
                     Obj const& o = w.objs[i];
-                    if (o.type == Decoration || !isSpawnableTrigger(o.id)) continue;
+                    if (o.type == Decoration || !isSpawnableTrigger(o)) continue;
                     bool obs;
                     uint8_t const cls = obsClass[i];
                     if (cls == kObsTrue) obs = true;
@@ -2360,7 +2361,7 @@ namespace ap::sim {
         w.trigSlot.assign(w.objs.size(), -1);
         w.nTrigSlots = 0;
         for (int oi : w.trigObjs) {
-            if (isSpawnableTrigger(w.objs[static_cast<size_t>(oi)].id) && hasSimEffect(w.objs[static_cast<size_t>(oi)].id))
+            if (isSpawnableTrigger(w.objs[static_cast<size_t>(oi)]) && hasSimEffect(w.objs[static_cast<size_t>(oi)]))
                 w.trigSlot[static_cast<size_t>(oi)] = w.nTrigSlots++;
         }
     }
@@ -2566,9 +2567,20 @@ namespace ap::sim {
                 if ((o.id == ObjId::StaticCameraTrigger || o.id == ObjId::EdgeCameraTrigger) && o.ext < 0)
                     camOld = true;
             }
-            if (w.hasAreaEffects) cam = true;
+            if (w.hasAreaEffects || w.enterScales) cam = true;
             if (camOld) cam = false;
             w.needsCamera = cam;
+        }
+        {
+            bool dynamicMove = false;
+            bool folds = false;
+            for (int oi : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(oi)];
+                if (o.type == Decoration || o.cls != 1) continue;
+                if (o.id == ObjId::MoveTrigger && o.tf(Obj::TF_Dynamic) && (o.tf(Obj::TF_UseMoveTarget) || o.tf(Obj::TF_DirSnap))) dynamicMove = true;
+                if ((o.id == ObjId::RotateTrigger || o.id == ObjId::ScaleTrigger || o.id == ObjId::KeyframeAnimTrigger) && w.relevantGroup(w.trigOf(o).targetGroup)) folds = true;
+            }
+            w.moveNodes = w.hasTriggerData && dynamicMove && folds;
         }
         if (w.hasTriggerData) {
             for (int oi : w.trigObjs) {

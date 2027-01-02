@@ -33,12 +33,14 @@ namespace ap::sim {
 
     // stops when no tick record was beaten for stallSeconds, or when the tick or time budget is used up
     auto SearchRun::checkBudget() -> Flow {
-        if ((opt.stallSeconds > 0 || stuckSeconds > 0) && (tick & 63) == 0) {
+        if ((opt.stallSeconds > 0 || stuckTicks > 0) && (tick & 63) == 0) {
             auto const now = std::chrono::steady_clock::now();
             if (tick > recordTick) {
                 recordTick = tick;
                 recordTime = now;
-            } else if (stuckSeconds > 0 && std::chrono::duration<double>(now - recordTime).count() > stuckSeconds) {
+                recordSim = simulated.load();
+                recordRung = 0;
+            } else if (stuckTicks > 0 && recordRung >= kStuckRung && simulated.load() - recordSim > stuckTicks) {
                 if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
                 finalResult = finish(-1, false, "stuck (record tick " + std::to_string(recordTick) + ")");
                 paused = true;
@@ -92,7 +94,9 @@ namespace ap::sim {
                     completedSettleStart = tick;
                     completedBestDebt = minDebtAll;
                 }
-                if (tick - completedSettleStart < scaleTicks(120)) anyCompleted = false;
+                // a way past several parts of the level is over sooner than the level itself, which may take much longer
+                bool const shortcut = opt.antiSecretWay && minDebtDone - minDebtAll >= 3;
+                if (tick - completedSettleStart < scaleTicks(shortcut ? 7200 : 120)) anyCompleted = false;
             } else {
                 completedSettleStart = -1;
                 completedBestDebt = (1 << 30);
@@ -1297,13 +1301,13 @@ namespace ap::sim {
             bool ringSincePress;
         };
         Game probe = g0;
-        probe.timingMargin = true;
         Span span = lead->span;
         int cost = lead->cost;
         int frag = lead->frag;
         int lastPress = lead->lastPress;
         int lastRelease = lead->lastRelease;
         bool ringSincePress = lead->ringSincePress;
+        PressMeter meter = lead->meters[0];
         unsigned const baseItemChanges = g0.itemChanges;
         uint16_t const baseTp1 = p0.tpCount;
         float const startX = p0.x;
@@ -1415,6 +1419,15 @@ namespace ap::sim {
             }
             float const prevX = probe.p1.x;
             bool const holdBefore = probe.p1.holdingJump;
+            if ((act & 1) && !holdBefore) {
+                if (!meter.allows(curTick, 1, false, swiftRules)) {
+                    earlyStop = true;
+                    break;
+                }
+                meter.note(curTick, 1, false, swiftRules);
+            }
+            PortalRule::Near portals;
+            cues.portals.look(probe, portals);
             stepTick(probe, act);
             ++simSteps;
             bool const holdNow = (act & 1) != 0;
@@ -1441,6 +1454,10 @@ namespace ap::sim {
                 break;
             }
             if (!inEnd && escapeSide(probe, span) != 0) {
+                earlyStop = true;
+                break;
+            }
+            if (!inEnd && !cues.portals.empty() && cues.portals.missed(probe, portals) >= 0) {
                 earlyStop = true;
                 break;
             }
@@ -1567,12 +1584,10 @@ namespace ap::sim {
         node.ringSincePress = finalSnap.ringSincePress;
         node.ringSincePress2 = false;
         node.meters = lead->meters;
-        if (swiftRules.on) {
-            uint8_t held = g0.p1.holdingJump ? 1 : 0;
-            for (int k = 0; k < accepted; ++k) {
-                noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
-                held = acts[static_cast<size_t>(k)] & 3;
-            }
+        uint8_t held = g0.p1.holdingJump ? 1 : 0;
+        for (int k = 0; k < accepted; ++k) {
+            noteTick(node.meters, tick + k, held, acts[static_cast<size_t>(k)], swiftRules);
+            held = acts[static_cast<size_t>(k)] & 3;
         }
         node.backX = lead->backX;
         node.backSig = lead->backSig;
@@ -1629,6 +1644,15 @@ namespace ap::sim {
         live.swap(liveNext);
         ++tick;
         if (progress && (tick & 31) == 0) progress(tick, static_cast<int>(live.size()));
+        if (opt.onRoute && tick > reportedTick && (tick & 15) == 0) {
+            auto const now = std::chrono::steady_clock::now();
+            if (now - reportedAt < std::chrono::seconds(1)) return;
+            int const best = bestOf(false);
+            if (best < 0) return;
+            reportedAt = now;
+            reportedTick = tick;
+            opt.onRoute(pathTo(best), live[static_cast<size_t>(best)]->g->p1.x);
+        }
     }
 
     // debug (APSIM_CHECK >= 2): replays the best path from the start and compares it with its state

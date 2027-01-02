@@ -161,6 +161,7 @@ namespace ap::sim {
         std::memset(static_cast<void*>(this), 0, sizeof *this);
         stamp = -1000000;
         latchStamp = -1000000;
+        homeStamp = -1000000;
     }
 
     SpawnAction::SpawnAction() {

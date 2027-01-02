@@ -700,6 +700,7 @@ namespace ap::sim {
                 off.psx = off.sx;
                 off.psy = off.sy;
                 off.sclOn = 0;
+                off.touched = 0;
             }
             work->nSorted = work->v.size();
         }
@@ -1066,8 +1067,11 @@ namespace ap::sim {
                         }
                         float const bx = static_cast<float>(baseXd);
                         float const by = static_cast<float>(baseYd);
-                        int const cellX = World::cellOfF(movedThisTick ? bx : shownX);
-                        int const cellY = w->cellYOfF(movedThisTick ? by : shownY);
+                        // the first area trigger that handles an object takes the last offset off and files the object
+                        // again, also when the trigger has no effect there (3308a0, then 4c0)
+                        bool const handled = movedThisTick || (prevOff && prevOff->homeStamp == now);
+                        int const cellX = World::cellOfF(handled ? bx : shownX);
+                        int const cellY = w->cellYOfF(handled ? by : shownY);
                         bool const inRange = cellX0 <= cellX && cellX <= cellX1 && cellY0 <= cellY && cellY <= cellY1;
                         if (!inRange && !view.on && std::fabs(bx - p1->x) >= 900.f) return;
                         bool const screenTest = !inRange && view.on;
@@ -1104,8 +1108,23 @@ namespace ap::sim {
                         float const lenVar = v[1] != 0.f ? v[1] * randomOf(0) : 0.f;
                         float value = areaValueFromDist(dist, static_cast<int>(lenVar + v[0]), v[6]);
                         if (def.inbound) value = 1.f - value;
-                        if (!(value < 1.f)) return;
+                        bool const refiled =
+                            !handled && prevOff && (World::cellOfF(bx) != cellX || w->cellYOfF(by) != cellY);
+                        if (!(value < 1.f) && !refiled) return;
                         if (screenTest && !needY && offScreen()) return;
+                        if (refiled) work->get(idx).homeStamp = now;
+                        if (!(value < 1.f)) return;
+                        if (w->anyOffsetVaries) {
+                            auto touch = [&](int i) {
+                                if (w->offsetVaries[static_cast<size_t>(i)] && w->objs[static_cast<size_t>(i)].type == TeleportPortal)
+                                    work->get(i).touched = 1;
+                            };
+                            if (!rep)
+                                touch(idx);
+                            else
+                                for (int child : rep->phys)
+                                    if (childUsed(*rep, child)) touch(child);
+                        }
                         AreaOff* slot = nullptr;
                         auto offsetEntry = [&]() -> AreaOff& {
                             if (!slot) {
@@ -1255,7 +1274,7 @@ namespace ap::sim {
             std::shared_ptr<TrigState::AreaOffMap> map;
             for (auto const& e : entries) {
                 AreaOff const& off = e.second;
-                bool const active = off.dx != 0.f || off.dy != 0.f || off.rot != 0.f || off.sclOn;
+                bool const active = off.dx != 0.f || off.dy != 0.f || off.rot != 0.f || off.sclOn || off.touched;
                 if (!active && off.pdx == 0.f && off.pdy == 0.f && !off.psclOn && off.latchStamp < now - 1) continue;
                 if (!map) {
                     map = std::make_shared<TrigState::AreaOffMap>();
@@ -1460,9 +1479,12 @@ namespace ap::sim {
                 for (int k = 0; k < 3; ++k) {
                     if (!(heavyW.areasUnsorted & (1u << k))) continue;
                     auto& list = heavyW.areasW(k);
-                    msvc::sort(list.begin(), list.end(), [&](AreaInst const& x, AreaInst const& y) {
+                    auto const before = [&](AreaInst const& x, AreaInst const& y) {
                         return w->areaDefs[static_cast<size_t>(x.def)].priority > w->areaDefs[static_cast<size_t>(y.def)].priority;
-                    });
+                    };
+                    // libc++ sorts short lists by insertion, which keeps equal elements in order
+                    if constexpr (kGameLibcxx) std::stable_sort(list.begin(), list.end(), before);
+                    else msvc::sort(list.begin(), list.end(), before);
                 }
                 heavyW.areasUnsorted = 0;
             }

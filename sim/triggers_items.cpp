@@ -177,7 +177,8 @@ namespace ap::sim {
                 timer.uid = uid;
                 timer.control = control;
                 if (keys) timer.keys = *keys;
-                msvcHashInsert(heavy.timers, heavy.timerBuckets, timer, [](TimerItem const& x) { return x.id; });
+                if constexpr (kGameLibcxx) libcxxHashInsert(heavy.timers, heavy.timerBuckets, timer, [](TimerItem const& x) { return x.id; });
+                else msvcHashInsert(heavy.timers, heavy.timerBuckets, timer, [](TimerItem const& x) { return x.id; });
             } else {
                 TimerItem& timer = heavy.timers[static_cast<size_t>(index)];
                 timer.running = running;

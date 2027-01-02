@@ -5,6 +5,8 @@
 #include "log.hpp"
 #include "macro.hpp"
 #include "paths.hpp"
+#include "platform/platform.hpp"
+#include "secret_report.hpp"
 #include "settings.hpp"
 #include "simplanner.hpp"
 
@@ -18,15 +20,14 @@ namespace ap {
     namespace {
         std::filesystem::path searchDir() { return saveDir() / "long-search"; }
 
-        // a quarter of the computer's memory, between 512 MB and 2 GB
+        // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
         size_t memoryLimitMb() {
-#ifdef GEODE_IS_WINDOWS
-            MEMORYSTATUSEX memory{};
-            memory.dwLength = sizeof memory;
-            if (GlobalMemoryStatusEx(&memory))
-                return static_cast<size_t>(std::clamp<unsigned long long>(memory.ullTotalPhys / (4ull << 20), 512, 2048));
-#endif
-            return 1024;
+            size_t const total = platform::totalMemoryMb();
+            if (total == 0) return platform::kTouch ? 512 : 1024;
+            size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
+            if (!platform::kTouch) return limit;
+            size_t const free = platform::freeMemoryMb();
+            return std::clamp<size_t>(std::min(limit, free / 2), 192, 1024);
         }
 
         std::string duration(double seconds) {
@@ -34,6 +35,12 @@ namespace ap {
             if (s < 60) return fmt::format("{} s", s);
             if (s < 3600) return fmt::format("{} min", s / 60);
             return fmt::format("{} h {:02} min", s / 3600, s / 60 % 60);
+        }
+    }
+
+    namespace {
+        bool isLevel(PlayLayer* pl, int id, std::string const& name) {
+            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id && std::string(pl->m_level->m_levelName) == name;
         }
     }
 
@@ -46,7 +53,7 @@ namespace ap {
         auto const& planner = SimPlanner::get();
         if (!planner.hasWorld()) return false;
         std::error_code ec;
-        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
+        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps(), Settings::get().findSecretWays), ec);
     }
 
     bool LongSearch::start(PlayLayer* pl, std::string& why) {
@@ -75,25 +82,30 @@ namespace ap {
 
         auto const& settings = Settings::get();
         sim::CampaignOptions options;
+        m_secretWays = settings.findSecretWays;
         options.beam.beamWidth = settings.beamWidth;
         options.beam.centerClicks = settings.centerClicks;
         options.beam.humanClicks = settings.humanClicks;
         options.beam.antiSecretWay = settings.antiSecretWay;
+        options.beam.findSecretWays = settings.findSecretWays;
         options.beam.minPressGap = settings.minGapTicks();
         options.beam.scalePressGap = false;
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.beam.maxCps = settings.maxCps;
+        options.beam.maxRate = settings.maxStintRate;
         options.threads = backgroundSearchThreads();
-        options.threadInit = lowerThreadPriority;
+        options.threadInit = platform::lowerThreadPriority;
         options.memoryMb = memoryLimitMb();
-        options.file = sim::campaignFile(searchDir(), m_start);
+        options.file = sim::campaignFile(searchDir(), m_start, 0, settings.findSecretWays);
         options.resume = true;
         options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
         options.progress = [this](sim::CampaignStatus const& status) {
             std::lock_guard<std::mutex> const lock(m_mx);
             m_status = status;
         };
+        options.onRoute = [this](std::vector<uint8_t> const& route) { m_route.show(route); };
+        m_route.start(m_start, platform::lowerThreadPriority);
         {
             std::lock_guard<std::mutex> const lock(m_mx);
             m_status = {};
@@ -102,8 +114,8 @@ namespace ap {
         Log::printf("long search: started, {} threads, {} MB, {:g} TPS", options.threads, options.memoryMb, m_world->tps);
         m_cancel = false;
         m_running = true;
-        m_thread = std::thread([this, options = std::move(options)]() mutable {
-            lowerThreadPriority();
+        m_thread = sim::Thread([this, options = std::move(options)]() mutable {
+            platform::lowerThreadPriority();
             auto result = sim::runCampaign(m_start, options, &m_cancel);
             if (!result.started && !m_cancel.load()) {
                 // damaged file or changed level: it can't be continued, so keep it under another name and start over
@@ -127,6 +139,7 @@ namespace ap {
         m_cancel = true;
         if (m_thread.joinable()) m_thread.join();
         m_cancel = false;
+        m_route.clear();
     }
 
     // end of the search thread: status, macro file, and the macro itself on the game thread
@@ -141,8 +154,14 @@ namespace ap {
                     result.completed ? "complete" : failed ? "failed" : "stopped", result.status.percent, result.status.tick,
                     duration(result.status.elapsed), result.status.walls);
         if (result.completed) {
+            m_route.finish(m_start, result.inputs);
+            if (m_secretWays)
+                Loader::get()->queueInMainThread([text = secret_report::check(m_levelName, m_start, result.inputs)] {
+                    Notification::create(text, NotificationIcon::Info, 6.f)->show();
+                });
             Loader::get()->queueInMainThread([name = m_levelName, id = m_levelId, tps = m_world->tps, seed = m_start.rngSeed,
                                               random = m_world->hasRandom || m_world->tpMulti, known = result.alreadyComplete,
+                                              route = m_route.points(),
                                               inputs = std::move(result.inputs)] {
                 Macro const macro = macroFromInputs(inputs, tps, random, seed);
                 if (!known) {
@@ -152,15 +171,18 @@ namespace ap {
                 }
 
                 auto* pl = PlayLayer::get();
-                bool const here = pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
-                                  std::string(pl->m_level->m_levelName) == name && !SimPlanner::get().running();
-                if (here) SimPlanner::get().setMacro(macro, static_cast<int>(inputs.size()));
+                bool const here = isLevel(pl, id, name) && !SimPlanner::get().running();
+                if (here) SimPlanner::get().setMacro(macro, static_cast<int>(inputs.size()), route);
                 Notification::create(here ? fmt::format("Laplace: route found! {} plays it", keyName(Action::Play))
                                           : fmt::format("Laplace: route found for {}! Load it from the menu", name),
                                      NotificationIcon::Success, 5.f)->show();
             });
         }
         m_running = false;
+    }
+
+    sim::RoutePoints LongSearch::routePoints(PlayLayer* pl) const {
+        return running() && isLevel(pl, m_levelId, m_levelName) ? m_route.points() : nullptr;
     }
 
     std::string LongSearch::statusText() const {

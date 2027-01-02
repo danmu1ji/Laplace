@@ -10,9 +10,9 @@
 
 namespace ap::sim {
     namespace {
-        constexpr double kFirstStuckSeconds = 25.0;  // no progress for so long: the archive gets a turn (solved levels stall for up to 20 s)
-        constexpr double kStuckSeconds = 2.0;        // same for a beam that started from a prefix of the archive
-        constexpr double kArchiveSeconds = 5.0;      // first turn of the archive while a stuck beam waits
+        constexpr long kStuckTicks = 5'000'000;      // no progress for so many simulated ticks: the archive gets a turn
+        constexpr double kArchiveSeconds = 3.0;      // first turn of the archive while a stuck beam waits, each one without success doubles the next
+        constexpr double kAloneSeconds = 120.0;      // without a time limit and after the beam gave up, the search ends after this
         constexpr double kPastSeconds = 2.0;         // level time past the spot before the beam gets the prefix
         constexpr double kPrefixBack = 1.0;          // level time cut from the end of that prefix, its last states may be doomed
 
@@ -34,6 +34,8 @@ namespace ap::sim {
                 opt.priorInputs.insert(opt.priorInputs.end(), prefix.begin(), prefix.end());
                 if (options.onPrefix && !prefix.empty())
                     opt.onPrefix = [this, &options](std::vector<uint8_t> const& tail) { options.onPrefix(withPrefix(tail)); };
+                if (options.onRoute && !prefix.empty())
+                    opt.onRoute = [this, &options](std::vector<uint8_t> const& tail, float x) { options.onRoute(withPrefix(tail), x); };
             }
             Beam(Beam const&) = delete;
             Beam& operator=(Beam const&) = delete;
@@ -86,11 +88,11 @@ namespace ap::sim {
         std::vector<uint8_t> route;        // furthest one
         SearchStats dropped;               // of the beams that are gone
         long archiveSteps = 0;
+        std::vector<std::array<float, 3>> closed;  // teleports the beam does not take
         int runs = 0;
         int handOffs = 0;
         double archiveSeconds = 0;
         int threads = 1;
-        double stuckFor = kFirstStuckSeconds;
         double turn = kArchiveSeconds;
 
         auto finish = [&](SearchResult r, bool success, std::string why) {
@@ -108,7 +110,7 @@ namespace ap::sim {
             r.stats.seconds = elapsed() + (failed ? failed->stats.seconds : 0.0);
             beam.reset();
             archive.reset();
-            polishResult(start, opt, threads, r, cancel);
+            polishResult(start, opt, threads, r, cancel, progress);
             return r;
         };
         auto dropBeam = [&] {
@@ -132,13 +134,13 @@ namespace ap::sim {
 
         while (true) {
             if (beam) {
-                beam->run.stuckSeconds = stuckFor;
+                beam->run.stuckTicks = kStuckTicks;
                 SearchResult r = beam->run.run();
                 threads = beam->run.nThreads;
                 bool const paused = beam->run.paused;
                 if (runs == 0 && !paused && (r.success || cancelled())) {
                     beam.reset();
-                    polishResult(start, opt, threads, r, cancel);
+                    polishResult(start, opt, threads, r, cancel, progress);
                     return r;
                 }
                 std::vector<uint8_t> found = beam->withPrefix(r.inputs);
@@ -152,6 +154,7 @@ namespace ap::sim {
                     std::fprintf(stderr, "[archive] %.1f s : the beam stopped, %s ; %zu ticks, furthest %zu\n", elapsed(), r.why.c_str(), found.size(), route.size());
                 if (archive) archive->addRoute(found);
                 if (found.size() > route.size()) route = std::move(found);
+                closed = beam->run.closedTeleports();
                 if (!paused) dropBeam();
             }
             double const left = opt.timeLimit > 0 ? opt.timeLimit - elapsed() : 0.0;
@@ -163,17 +166,27 @@ namespace ap::sim {
                 o.threads = threads;
                 o.memoryMb = opt.archiveMemoryMb;
                 o.swift = opt.swift;
-                o.maxCps = swiftRulesOf(opt, tps).maxCps;
+                o.maxCps = opt.maxCps;
+                o.antiSecretWay = opt.antiSecretWay;
+                o.payTolls = opt.payTolls;
+                o.keepLane = opt.keepLane;
+                o.soloPortals = false;  // the beam is already stuck
+                o.maxRate = opt.maxRate;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);
             }
+            archive->avoidTeleports(closed);
             // without a beam to go back to, the archive works until it passes the spot
-            double const seconds = !beam ? left : opt.timeLimit > 0 ? std::min(turn, left) : turn;
+            bool const alone = !beam;
+            double const seconds = opt.timeLimit > 0 ? (alone ? left : std::min(turn, left)) : alone ? kAloneSeconds : turn;
             size_t const goal = route.size() + past;
             double const runStart = elapsed();
             ArchiveResult a = archive->run(
-                    seconds, cancel, [&](ArchiveResult const& r) { if (progress) progress(r.tick, 0); },
+                    seconds, cancel, [&](ArchiveResult const& r) {
+                        if (progress) progress(r.tick, 0);
+                        if (opt.onRoute && r.inputs.size() > route.size()) opt.onRoute(r.inputs, r.x);
+                    },
                     start.tick + static_cast<int>(goal));
             ++runs;
             archiveSeconds += elapsed() - runStart;
@@ -189,12 +202,10 @@ namespace ap::sim {
                 dropBeam();
                 startBeam({route.begin(), route.end() - static_cast<long>(back)});
                 ++handOffs;
-                stuckFor = kStuckSeconds;
                 turn = kArchiveSeconds;
             } else {
-                // both take turns of the same length from here on
+                if (alone && opt.timeLimit <= 0) break;
                 turn *= 2;
-                stuckFor = turn;
             }
         }
         dropBeam();

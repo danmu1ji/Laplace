@@ -3,6 +3,8 @@
 #include "simplanner.hpp"
 
 #include "log.hpp"
+#include "platform/platform.hpp"
+#include "secret_report.hpp"
 #include "settings.hpp"
 #include "world_export.hpp"
 
@@ -31,28 +33,6 @@ namespace ap {
             return std::max(1, static_cast<int>(std::llround(tps / static_cast<double>(settings.maxCps))));
         }
 
-        // number of physical cores, 0 if unknown
-        int physicalCores() {
-#ifdef GEODE_IS_WINDOWS
-            DWORD length = 0;
-            GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
-            if (length == 0) return 0;
-            std::vector<uint8_t> buffer(length);
-            auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
-            if (!GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length)) return 0;
-            int cores = 0;
-            for (DWORD offset = 0; offset + sizeof(DWORD) * 2 <= length;) {
-                auto* entry = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data() + offset);
-                if (entry->Size == 0) break;
-                if (entry->Relationship == RelationProcessorCore) ++cores;
-                offset += entry->Size;
-            }
-            return cores;
-#else
-            return 0;
-#endif
-        }
-
         struct ThreadPlan {
             int threads = 1;
             std::vector<int> choices;
@@ -61,10 +41,20 @@ namespace ap {
         // chooses how many search threads to use
         ThreadPlan searchThreads(bool live) {
             int const logical = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
-            int physical = physicalCores();
+            ThreadPlan plan;
+            if (int const fast = platform::fastCores(); fast > 0) {
+                // fast and slow cores: the slow ones would only hold the search back
+                plan.threads = std::max(1, fast - platform::reservedCores());
+                if (!live || Settings::get().fastSearch) {
+                    plan.choices = {plan.threads, std::max(1, std::min(fast - 1, logical - platform::reservedCores()))};
+                    plan.threads = plan.choices.back();
+                    if (plan.choices.front() >= plan.choices.back()) plan.choices.clear();
+                }
+                return plan;
+            }
+            int physical = platform::physicalCores();
             if (physical <= 0) physical = std::max(1, logical / 2);
             physical = std::min(physical, logical);
-            ThreadPlan plan;
             if (live && !Settings::get().fastSearch) {
                 plan.threads = std::max(1, physical - 1);
                 return plan;
@@ -77,18 +67,20 @@ namespace ap {
             return plan;
         }
 
+        // widest beam: 16 times the normal one, less where that would not fit into half of the free memory
+        int widestBeam(int beamWidth) {
+            int const wanted = std::max(beamWidth * 16, 6000);
+            size_t const freeMb = platform::kTouch ? platform::freeMemoryMb() : 0;
+            if (freeMb == 0) return wanted;
+            constexpr size_t kStateKb = 48;  // a state with its share of the history
+            return std::clamp(static_cast<int>(freeMb * 1024 / 2 / kStateKb), std::min(wanted, beamWidth * 4), wanted);
+        }
+
         std::string choicesText(std::vector<int> const& choices) {
             std::string text;
             for (int choice : choices) text += (text.empty() ? "" : ", ") + std::to_string(choice);
             return text;
         }
-    }
-
-    // search threads run below the game's priority so the game keeps rendering
-    void lowerThreadPriority() {
-#ifdef GEODE_IS_WINDOWS
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
     }
 
     int backgroundSearchThreads() { return searchThreads(true).threads; }
@@ -285,6 +277,10 @@ namespace ap {
             Log::printf("export ({}) failed: {}", why, result.unwrapErr());
     }
 
+    void SimPlanner::exportLevel(char const* why) {
+        geode::queueInMainThread([this, reason = std::string(why)] { exportForDebug(PlayLayer::get(), reason.c_str()); });
+    }
+
     // new simulated game at the start of the attempt
     sim::Game SimPlanner::freshGame() const { return freshGame(*m_world); }
 
@@ -339,7 +335,9 @@ namespace ap {
         m_world->setTps(tps);
         m_world->camUnk322a = false;
         m_world->startLastMaxPortalY = pl->m_gameState.m_maxPortalY;
-        m_world->tpRngKnown = true;
+        auto const teleportRng = platform::teleportRng();
+        m_world->tpRngKnown = teleportRng != platform::TeleportRng::Unknown;
+        m_world->tpRngShared = teleportRng == platform::TeleportRng::Shared;
         m_world->tpRngSeed = Engine::kTpSeed;
         m_hasWorld = !m_world->objs.empty();
         {
@@ -362,7 +360,7 @@ namespace ap {
         int draws = -1;
         double resetTotalTime = 0.0;
         if (m_hasWorld) {
-            std::thread([this, &draws, &resetTotalTime] {
+            sim::Thread([this, &draws, &resetTotalTime] {
                 sim::Game const g = freshGame();
                 draws = g.resetDraws();
                 resetTotalTime = g.time2;
@@ -521,13 +519,16 @@ namespace ap {
 
     // the edited inputs become the macro that play and save use
     void SimPlanner::setMacroFromInputs(std::vector<uint8_t> const& inputs) {
+        forgetRoute();
         m_macro.clear();
         m_macro.tps = m_runTps.load();
         m_macro.toggles = togglesOf(inputs);
         m_macroTicks = static_cast<int>(inputs.size());
     }
 
-    void SimPlanner::setMacro(Macro const& macro, int ticks) {
+    void SimPlanner::setMacro(Macro const& macro, int ticks, sim::RoutePoints route) {
+        m_route.clear();
+        m_route.set(std::move(route));
         m_macro = macro;
         m_macroTicks = ticks;
     }
@@ -547,6 +548,7 @@ namespace ap {
         joinThread();
         m_searchCancel = false;
         stopObserver();
+        m_route.clear();
         if (previousPhase == Phase::Live) restoreFlags(PlayLayer::get());
         if (previousPhase == Phase::Live) {
             if (auto* pl = PlayLayer::get(); pl && pl->m_player1) {
@@ -616,25 +618,34 @@ namespace ap {
         if (m_world) m_world->attempts = pl->m_attempts + 1;
         setStatus("Laplace: searching (simulator)...");
         Log::print("offline search: simulator, whole level.");
-        m_thread = std::thread([this] { offlineThread(); });
+        m_thread = sim::Thread([this] { offlineThread(); });
         return true;
+    }
+
+    // lists where a route leaves the intended way, from a search thread
+    static void announceSecretWays(std::string const& level, sim::Game const& start, std::vector<uint8_t> const& inputs) {
+        Loader::get()->queueInMainThread([text = secret_report::check(level, start, inputs)] {
+            Notification::create(text, NotificationIcon::Info, 6.f)->show();
+        });
     }
 
     // offline search thread
     void SimPlanner::offlineThread() {
-        lowerThreadPriority();
+        platform::lowerThreadPriority();
         auto const& settings = Settings::get();
         double const tps = m_runTps.load();
         sim::SearchOptions options;
-        options.threadInit = lowerThreadPriority;
+        options.threadInit = platform::lowerThreadPriority;
         options.beamWidth = settings.beamWidth;
-        options.maxBeamWidth = std::max(settings.beamWidth * 16, 6000);
+        options.maxBeamWidth = widestBeam(settings.beamWidth);
         options.tps = tps;
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;
         options.antiSecretWay = settings.antiSecretWay;
+        options.findSecretWays = settings.findSecretWays;
         options.minPressGap = minGapForTps(settings, tps);
         options.maxCps = settings.maxCps;
+        options.maxRate = settings.maxStintRate;
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
         options.scalePressGap = false;
@@ -644,10 +655,10 @@ namespace ap {
         options.threads = plan.threads;
         options.threadChoices = plan.choices;
         Log::printf("offline search: {} threads at most (CPU: {} logical threads, {} physical cores, {:g} TPS{}{}{}{}){}",
-                    plan.threads, std::thread::hardware_concurrency(), physicalCores(), tps,
+                    plan.threads, std::thread::hardware_concurrency(), platform::physicalCores(), tps,
                     settings.centerClicks ? ", center clicks on" : "",
                     settings.humanClicks ? ", human clicks on" : "",
-                    settings.antiSecretWay ? ", anti-secret-way on" : ", anti-secret-way off",
+                    settings.findSecretWays ? ", looking for secret ways" : settings.antiSecretWay ? ", anti-secret-way on" : ", anti-secret-way off",
                     settings.swiftClicks ? fmt::format(", swift clicks up to {} a tick", settings.maxPressesPerTick) : std::string(),
                     plan.choices.empty() ? std::string()
                                         : fmt::format(", the search measures the fastest of {}", choicesText(plan.choices)));
@@ -662,6 +673,10 @@ namespace ap {
                             g.rngSeed, g.rng, Engine::s_simResetDraws);
         }
         auto progress = [this, tps](int tick, int layer) {
+            if (layer == sim::kPolishing) {
+                setStatus(fmt::format("Laplace: path found, cleaning up its clicks... {}%", tick));
+                return;
+            }
             setStatus(fmt::format("Laplace: searching... tick {} ({:.1f} s of level), {} states", tick, tick / tps, layer));
         };
         if (sim::menuWanted(*m_world)) {
@@ -678,6 +693,7 @@ namespace ap {
                         "start from these settings.",
                         menuResult.inputs.size(), menuResult.presses, keyName(Action::Offline));
                 menuResult.why = "menu settings applied";
+                m_route.finish(g, menuResult.inputs);
                 m_offlineResult = std::move(menuResult);
                 m_threadDone = true;
                 return;
@@ -687,7 +703,15 @@ namespace ap {
                             menuResult.why);
             }
         }
+        m_route.start(g, platform::lowerThreadPriority);
+        options.onRoute = [this](std::vector<uint8_t> const& route, float) { m_route.show(route); };
         m_offlineResult = sim::solveWithDeathGimmick(g, options, &m_cancel, progress);
+        if (!m_cancel.load()) {
+            if (m_offlineResult.hasSetup) sim::resetGameWithCarryOver(g, m_offlineResult.carryOver);
+            m_route.finish(g, m_offlineResult.inputs);
+            if (settings.findSecretWays && m_offlineResult.success && !m_offlineResult.menuDone)
+                announceSecretWays(m_world ? m_world->levelName : std::string(), g, m_offlineResult.inputs);
+        }
         if (!m_offlineResult.success && !m_cancel.load()) diagnose();
         m_threadDone = true;
     }
@@ -756,7 +780,7 @@ namespace ap {
         m_world->attempts = m_liveAttempts;
         pl->m_attempts = m_liveAttempts;
         startObserver();
-        m_thread = std::thread([this] { liveThread(); });
+        m_thread = sim::Thread([this] { liveThread(); });
         return true;
     }
 
@@ -1040,7 +1064,7 @@ namespace ap {
             m_obsNew = false;
             m_obsInputs.clear();
         }
-        m_obsThread = std::thread([this] { observerThread(); });
+        m_obsThread = sim::Thread([this] { observerThread(); });
     }
 
     // stops the observer thread and waits for it
@@ -1061,7 +1085,7 @@ namespace ap {
 
     // observer thread: redraws the path on each new plan and checks the real game 4 times per second
     void SimPlanner::observerThread() {
-        lowerThreadPriority();
+        platform::lowerThreadPriority();
         resetPath();
         m_mirror = freshGame();
         std::vector<uint8_t> inputs;
@@ -1134,7 +1158,7 @@ namespace ap {
 
     // live search thread: searches, publishes the plan, and starts again with a wider beam after a dead end
     void SimPlanner::liveThread() {
-        lowerThreadPriority();
+        platform::lowerThreadPriority();
         auto const& settings = Settings::get();
         double const tps = m_runTps.load();
         int const startLead = std::max(1, static_cast<int>(std::llround(sim::kStartLead * (tps / 240.0))));
@@ -1183,13 +1207,15 @@ namespace ap {
                 m_frontierTick = 0;
                 sim::SearchOptions options;
                 options.beamWidth = settings.beamWidth * beamMul;
-                options.maxBeamWidth = std::max(options.beamWidth * 16, 6000);
+                options.maxBeamWidth = widestBeam(options.beamWidth);
                 options.tps = tps;
                 options.humanClicks = settings.humanClicks;
                 options.centerClicks = settings.centerClicks;
                 options.antiSecretWay = settings.antiSecretWay;
+                options.findSecretWays = settings.findSecretWays;
                 options.minPressGap = minGapForTps(settings, tps);
                 options.maxCps = settings.maxCps;
+                options.maxRate = settings.maxStintRate;
                 options.swift.on = settings.swiftClicks;
                 options.swift.maxPressesPerTick = settings.maxPressesPerTick;
                 options.scalePressGap = false;
@@ -1197,13 +1223,13 @@ namespace ap {
                 ThreadPlan const plan = searchThreads(true);
                 options.threads = plan.threads;
                 options.threadChoices = plan.choices;
-                options.threadInit = lowerThreadPriority;
+                options.threadInit = platform::lowerThreadPriority;
                 if (m_liveThreads.exchange(options.threads) != options.threads) {
                     Log::printf(
                             "live: {} search threads{} (CPU: {} logical threads, {} physical cores), below the game's "
                             "priority{}",
                             options.threads, plan.choices.empty() ? "" : " at most", std::thread::hardware_concurrency(),
-                            physicalCores(),
+                            platform::physicalCores(),
                             plan.choices.empty() ? std::string()
                                                 : fmt::format("; fastest search: the search measures the fastest of {}",
                                                                 choicesText(plan.choices)));
@@ -1268,6 +1294,7 @@ namespace ap {
                     fromTick = static_cast<size_t>(fixedStart->tick);
                 }
                 for (size_t i = fromTick; i < prefix.size(); ++i) sim::stepTick(searchStart, prefix[i]);
+                options.priorInputs = prefix;  // their clicks count for the limits
                 result = sim::searchPath(searchStart, options, &m_searchCancel, progress);
                 if (m_restartSearch.exchange(false)) {
                     m_searchCancel = false;
@@ -1280,6 +1307,7 @@ namespace ap {
                 generation = m_generation.load();
                 if (result.success) {
                     publishPlan(result.inputs, true);
+                    if (settings.findSecretWays) announceSecretWays(m_world->levelName, freshGame(), result.inputs);
                     m_searchComplete = true;
                     Log::printf("live: full plan ({} ticks, {} presses) found in {:.1f} s ({} threads in use)",
                                 result.inputs.size(), result.presses, result.stats.seconds, result.stats.threadsUsed);
@@ -1644,6 +1672,7 @@ namespace ap {
                 if (PlayLayer::get() == pl) pl->resetLevel();
             });
         }
+        m_sentNow = desired;
         m_lastSent = queueInputs(layer, desired, m_lastSent, flipTwoPlayer());
     }
 

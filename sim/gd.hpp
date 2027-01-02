@@ -147,6 +147,9 @@ namespace ap::sim {
         }
     };
 
+    // Now: a trigger just did it, Unseen: not on the screen since, Stays: on the screen and past its edge
+    enum class DrawnLarger : uint8_t { Now, Unseen, Stays };
+
     struct ObjState {
         bool activated = false;
         bool activatedByPlayer1 = false;
@@ -187,6 +190,7 @@ namespace ap::sim {
         int slopeDir() const;
         bool slopeUphill() const;
         bool mirrorFlipped() const;
+        Point offsetShift() const;
         bool flipXEff() const;
         bool flipYEff() const;
         float nodeRotX() const;
@@ -197,6 +201,12 @@ namespace ap::sim {
         World const* world = nullptr;
 
         FlatMap<int, ObjState> objState;
+        // The game works out where a hitbox sits next to its object once, the first time it needs the hitbox, and keeps it:
+        // difference to the offset of the level start (World::offsetVaries only)
+        FlatMap<int, Point> offsetShift;
+        FlatMap<int, DrawnLarger> drawnLarger;  // portals a scale trigger left at 1.2 times their size
+        FlatMap<int, int> enterEffect;     // enter effect of a channel (World::enterScales only), see enterKey
+        std::vector<int> enterCustom;      // running custom effects: trigger index * 2, + 1 for the right side
         mutable uint64_t objStateHashVal = 0;
         mutable bool objStateHashValid = false;
         std::shared_ptr<FlatMap<int, ObjState> const> objCold;
@@ -319,8 +329,8 @@ namespace ap::sim {
         float spikeX = 0.f;
         float spikeY = 0.f;
 
-        bool timingMargin = false;
         bool noclip = false;
+        uint8_t ghost = 0;  // this player (1 or 2) is not killed: the archive search plans the other one first
         bool playerDied = false;
         float startX = 0;
         float startY = 105.f;
@@ -447,6 +457,12 @@ namespace ap::sim {
                 objStateHashVal = 0;
                 objStateHashValid = true;
             }
+            if (!src.offsetShift.items.empty() || !offsetShift.items.empty()) offsetShift = src.offsetShift;
+            if (!src.drawnLarger.items.empty() || !drawnLarger.items.empty()) drawnLarger = src.drawnLarger;
+            if (!src.enterEffect.items.empty() || !enterEffect.items.empty()) {
+                enterEffect = src.enterEffect;
+                enterCustom = src.enterCustom;
+            }
             if (objCold.get() != src.objCold.get()) objCold = src.objCold;
             objColdX = src.objColdX;
             objColdShadow = src.objColdShadow;
@@ -518,8 +534,8 @@ namespace ap::sim {
             spikeVerified = src.spikeVerified;
             spikeX = src.spikeX;
             spikeY = src.spikeY;
-            timingMargin = src.timingMargin;
             noclip = src.noclip;
+            ghost = src.ghost;
             playerDied = src.playerDied;
             startX = src.startX;
             startY = src.startY;
@@ -658,6 +674,13 @@ namespace ap::sim {
     }
 
     Rect rotatedObjectRect(GObj const& o, Game::RotOv const& ov);
+    // how the game drew an object when the last tick ended, or a trigger since: factors on its scale, degrees on its rotation
+    struct Drawn {
+        float scaleX = 1.f;
+        float scaleY = 1.f;
+        float turn = 0.f;
+    };
+    Drawn drawnNow(Game const& g, GObj object);
 
     // current hitbox
     inline Rect GObj::getObjectRect() const {
@@ -679,7 +702,17 @@ namespace ap::sim {
             }
         } else
             r = o->rect;
+        Point const shift = offsetShift();
+        r.x += shift.x;
+        r.y += shift.y;
         return r;
+    }
+
+    // see Game::offsetShift
+    inline Point GObj::offsetShift() const {
+        if (!g || g->offsetShift.items.empty() || (o->boxOffX == 0.f && o->boxOffY == 0.f)) return {0.f, 0.f};
+        Point const* shift = g->offsetShift.find(index);
+        return shift ? *shift : Point{0.f, 0.f};
     }
 
     // m_isGroupDisabled or m_isDisabled
@@ -726,8 +759,9 @@ namespace ap::sim {
         float h = ay * o->height * height;
         if (rotationAligned()) std::swap(w, h);
         Point p = getRealPosition();
-        float bx = o->boxOffX;
-        float by = o->boxOffY;
+        Point const shift = offsetShift();
+        float bx = o->boxOffX + shift.x;
+        float by = o->boxOffY + shift.y;
         return Rect{p.x + bx - w * 0.5f, p.y + by - h * 0.5f, w < 0.f ? 0.f : w, h < 0.f ? 0.f : h};
     }
 
@@ -909,6 +943,8 @@ namespace ap::sim {
     void collisionCheckObjects(Game& g, Player& p, std::vector<int> const& objects, float dt);
     bool playerCircleCollision(Game& g, Player& p, GObj object);
     OBB objectObb(GObj o);
+    // without the shift of the hitbox offset (GObj::offsetShift), which getObjectRect() adds itself
+    OBB objectObbAtStartOffset(GObj o);
     float getMaxPortalY(Game const& g);
     float getMinPortalY(Game const& g);
 
@@ -930,7 +966,7 @@ namespace ap::sim {
     void filterStats(long& scanned, long& mov, long& calls, long& kept);
     long filterStatMovDeco();
     bool hasBeenActivatedByPlayer(Player const& p, GObj object);
-    void teleportPlayer(Game& g, GObj portal, Player& p);
+    void teleportPlayer(Game& g, GObj portal, Player& p, int remappedGroup = -1);
     void toggleDualMode(Game& g, GObj object, bool dual, Player& p, bool noEffects);
     void destroyPlayer(Game& g, Player& p, GObj object);
     void handleButton(Game& g, bool down, int button, bool isPlayer1);

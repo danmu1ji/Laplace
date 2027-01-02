@@ -39,6 +39,11 @@ namespace ap::sim::ObjId {
     inline constexpr int CameraModeTrigger = 2925;
     inline constexpr int AdvancedFollowTrigger = 3016;
     inline constexpr int TeleportTrigger = 3022;
+    inline constexpr int EnterScaleIn = 27;
+    inline constexpr int EnterScaleOut = 28;
+    inline constexpr int EnterRotateTrigger = 3018;
+    inline constexpr int EnterScaleTrigger = 3019;
+    inline constexpr int EnterStopTrigger = 3023;
     inline constexpr int KeyframeObject = 3032;
     inline constexpr int KeyframeAnimTrigger = 3033;
     inline constexpr int EndTrigger = 3600;

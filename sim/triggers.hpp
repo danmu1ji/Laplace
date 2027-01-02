@@ -1,6 +1,7 @@
 // Trigger state of a simulated game: groups, commands, items, areas, and the functions that read it.
 
 #pragma once
+#include <utility>
 #include <atomic>
 #include <array>
 #include "containers.hpp"
@@ -23,6 +24,7 @@ namespace ap::sim {
         inline constexpr uint8_t FollowY = 3;
         inline constexpr uint8_t Transform = 4;
         inline constexpr uint8_t Keyframe = 5;
+        inline constexpr uint8_t Ghost = 6;  // acts on a group that does not matter, only takes its move entry (GroupCmd::kf = real type)
     }
 
     struct GroupCmd {
@@ -144,9 +146,11 @@ namespace ap::sim {
         float psy;
         int stamp;
         int latchStamp;
+        int homeStamp;  // step in which an area trigger without effect took the last offset off (work value of one step)
         uint8_t latch;
         uint8_t sclOn;
         uint8_t psclOn;
+        uint8_t touched;  // portal handled by an area trigger, even one without effect: the game redraws it (setRScale)
         AreaOff();
     };
 
@@ -443,6 +447,17 @@ namespace ap::sim {
         bool oversized() const noexcept { return afObjs.capacity() > 1024 || kfSnap.capacity() > 1024; }
     };
 
+    // The game keeps its move entries (CCMoveCNode) in a pool. An entry used by a dynamic move is marked "do not fold the
+    // move into a rotation" and keeps that mark when it goes back, so it hits whichever group gets it next.
+    struct MoveNodes {
+        std::vector<uint8_t> marks;            // free entries from the lowest marked one to the top of the stack
+        std::array<uint8_t, 3> buckets{3, 3, 3};  // log2 of the bucket counts of the three hash maps, they set the order back
+        void clear() {
+            marks.clear();
+            buckets = {3, 3, 3};
+        }
+    };
+
     struct TrigMotion : RefHdr {
         uint64_t ver = 0;
         FlatMap<short, GroupOff> groupOff;
@@ -473,6 +488,7 @@ namespace ap::sim {
         int advOrder = 0;
         bool advDirty = false;
         std::vector<DynRot> drots;
+        MoveNodes nodes;
         FlatMap<int, int> blkCell;
         std::vector<std::pair<double, double>> kfSnap;
         mutable uint64_t movedHash = 0;
@@ -492,6 +508,7 @@ namespace ap::sim {
               advOrder(o.advOrder),
               advDirty(o.advDirty),
               drots(o.drots),
+              nodes(o.nodes),
               blkCell(o.blkCell),
               kfSnap(o.kfSnap),
               movedHash(o.movedHash),
@@ -510,6 +527,7 @@ namespace ap::sim {
                 advOrder = o.advOrder;
                 advDirty = o.advDirty;
                 drots = o.drots;
+                nodes = o.nodes;
                 blkCell = o.blkCell;
                 kfSnap = o.kfSnap;
                 movedHash = o.movedHash;
@@ -531,6 +549,7 @@ namespace ap::sim {
             advOrder = 0;
             advDirty = false;
             drots.clear();
+            nodes.clear();
             blkCell.clear();
             kfSnap.clear();
             movedHash = 0;
@@ -1027,6 +1046,8 @@ namespace ap::sim {
 
     bool isSpawnableTrigger(int id);
     bool hasSimEffect(int id);
+    inline bool isSpawnableTrigger(Obj const& o) { return o.enterTrigger || isSpawnableTrigger(o.id); }
+    inline bool hasSimEffect(Obj const& o) { return o.enterTrigger || hasSimEffect(o.id); }
     bool shouldLockX(int id);
     char const* unsupportedReason(World const& w, Obj const& o);
     bool cameraOnlyTrigger(int id);
@@ -1044,11 +1065,23 @@ namespace ap::sim {
     bool trigScaleAbs(Game const& g, int idx, float& sx, float& sy);
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy);
     bool trigRotated(Game const& g, int idx);
+    // an enter or exit effect trigger goes off
+    void fireEnterEffect(Game& g, int idx);
+    // a scale trigger just changed the object
+    void scaledNow(Game& g, int idx);
+    // the camera moved: portals at the edge of the screen are drawn at their own size again
+    void updateDrawnPortals(Game& g);
+    // what runs now changes more than the trigger state, it cannot be replayed from a memo
+    void trigMarkSideEffect();
+    // hitbox offset of an object a trigger turns for the first time, see Game::offsetShift
+    void firstTurn(Game& g, int idx);
     bool trigGroupDisabled(Game const& g, Obj const& o);
     bool trigGroupOn(Game const& g, int group);
     std::vector<int> const* trigCell(Game const& g, int cx, int cy);
     bool trigObjMoved(Game const& g, Obj const& o);
     AreaOff const* trigAreaOff(Game const& g, int idx);
+    // true if an area trigger handles this portal, with or without an effect
+    bool trigAreaTouched(Game const& g, int idx);
     bool trigHasDyn(Game const& g, int idx);
     void trigSharedPos(Game const& g, int idx, double& x, double& y);
     void trigDebugObj(Game const& g, int idx);

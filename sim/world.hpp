@@ -285,6 +285,10 @@ namespace ap::sim {
         float boxOffX = 0;
         float boxOffY = 0;
         float radius = 0;
+        bool ignoreEnter = false;  // no enter effect at the edge of the screen (key 67)
+        bool enterTrigger = false;  // trigger of an enter effect that can change how a hitbox with an offset is drawn
+        short enterChannel = 0;
+        bool offsetKept = false;  // the game already keeps boxOffX and boxOffY from an earlier attempt
 
         float obbHx = 0;
         float obbHy = 0;
@@ -588,7 +592,14 @@ namespace ap::sim {
         }
     };
 
+    bool isEnterEffect(int id);
     bool wantsExtProps(int id);
+
+    // the hitbox offset of the object depends on how an enter effect draws it
+    inline bool hasEnterOffset(Obj const& o) {
+        return (o.boxOffX != 0.f || o.boxOffY != 0.f) && !o.offsetKept && !o.hasObb && !o.ignoreEnter &&
+               o.type != Decoration && o.enterChannel >= 0 && o.enterChannel <= 100;
+    }
     ExtProps parseExtProps(std::string_view save);
     std::string formatExtProps(ExtProps const& props);
 
@@ -668,6 +679,22 @@ namespace ap::sim {
         bool sameValues(CarryOverState const& o) const { return items == o.items && timers == o.timers; }
     };
 
+    // flag set once by any thread while others read it; copying a World copies its value
+    class CopyableFlag {
+    public:
+        CopyableFlag() = default;
+        CopyableFlag(CopyableFlag const& other) : m_value(other.load()) {}
+        CopyableFlag& operator=(CopyableFlag const& other) {
+            m_value.store(other.load(), std::memory_order_release);
+            return *this;
+        }
+        bool load() const { return m_value.load(std::memory_order_acquire); }
+        void set() { m_value.store(true, std::memory_order_release); }
+
+    private:
+        std::atomic<bool> m_value{false};
+    };
+
     struct World {
         WorldSerial serial;
 
@@ -724,6 +751,7 @@ namespace ap::sim {
         bool enable22 = true;
         float startLastMaxPortalY = -1.f;
         bool tpRngKnown = false;
+        bool tpRngShared = false;  // random teleports draw from the main rng instead of one of their own
         uint64_t tpRngSeed = 0;
         bool tpMulti = false;
         bool ySection = false;
@@ -748,6 +776,8 @@ namespace ap::sim {
         bool reverseSync = false;
         bool areaParExported = false;
         bool moveOptExported = false;
+        bool enterExported = false;  // the export has the enter effect triggers and which objects use them
+        bool enterScales = false;    // some enter effect changes the drawn size or rotation of an object in offsetVaries
         bool sortGroups = false;
         bool fixRadiusCollision = false;
         bool fixNegativeScale = false;
@@ -1093,8 +1123,13 @@ namespace ap::sim {
 
         std::vector<char> mayHaveDyn;
         std::vector<char> scaleTarget;
+        // objects whose hitbox is off their centre and that a mirror portal or a trigger can turn, flip or scale, without
+        // the ones with an oriented box: their offset is taken while the level loads
+        std::vector<char> offsetVaries;
+        std::vector<std::vector<std::vector<int>>> offsetCells;
+        bool anyOffsetVaries = false;
         bool pPossible = true;
-        alignas(8) mutable bool pBorn = false;
+        mutable CopyableFlag pBorn;
 
         struct KfEntry {
             double dur = 0;
@@ -1311,6 +1346,7 @@ namespace ap::sim {
         bool hasAreaEffects = false;
 
         // true if the group can change the gameplay
+        bool moveNodes = false;  // a dynamic move can mark move entries and a rotation or scale can notice (MoveNodes)
         bool relevantGroup(int group) const {
             return group >= 0 && group < static_cast<int>(groupRelevant.size()) && groupRelevant[static_cast<size_t>(group)];
         }
@@ -1374,6 +1410,7 @@ namespace ap::sim {
 
         void build();
         void buildStatic();
+        void markEnterTriggers();
         void buildPostAnalysis();
 
         // object index of uid, or -1

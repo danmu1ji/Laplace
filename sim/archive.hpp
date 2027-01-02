@@ -2,6 +2,7 @@
 #pragma once
 #include "gd.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -24,7 +25,12 @@ namespace ap::sim {
         size_t memoryMb = 2048;
         uint64_t seed = 1;
         SwiftLimits swift;
-        int maxCps = 0;  // presses in any second with a swift in it, 0: no limit
+        bool payTolls = true;
+        bool keepLane = true;  // as in SearchOptions
+        bool antiSecretWay = true;  // only its hard rule, see PortalRule
+        bool soloPortals = true;    // also in parts for one player
+        int maxCps = 16;  // as in SearchOptions
+        double maxRate = 48.0;
         std::function<void()> threadInit;
     };
 
@@ -43,11 +49,15 @@ namespace ap::sim {
         ArchiveSearch(Game const& start, ArchiveOptions const& options);
         ~ArchiveSearch();
 
-        // adds the states along a route (from the start state); safe between runs
+        // adds the states along a route (from the start state), up to where it breaks the click limits; safe between runs
         void addRoute(std::vector<uint8_t> const& inputs);
+        // drops every state that takes one of these {x, y, y after it}; safe between runs
+        void avoidTeleports(std::vector<std::array<float, 3>> teleports);
         // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none)
         ArchiveResult run(double seconds, std::atomic<bool> const* cancel = nullptr,
                           std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0);
+        // layers reached by each way to meet the last speed changes that is still being followed, see Impl::Front
+        std::vector<int> openPhases() const;
         // up to `max` distinct routes to stored states, furthest first: enough to rebuild the archive with addRoute
         std::vector<std::vector<uint8_t>> routes(size_t max) const;
 

@@ -14,6 +14,7 @@
 #include "../sim/robust.hpp"
 #include "../sim/swift.hpp"
 #include "../sim/campaign.hpp"
+#include "render.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -106,6 +107,48 @@ namespace {
         for (int i = 2; i < argc; ++i)
             if (!std::strcmp(argv[i], flag)) return true;
         return false;
+    }
+
+    // --seed N and --seed-mode tick|reset of the commands that play a macro. False when one is wrong: says why.
+    bool parseMacroSeed(int argc, char** argv, ap::render::MacroSeed& out) {
+        using Seed = ap::render::MacroSeed;
+        bool hasSeed = false;
+        bool hasMode = false;
+        Seed::Mode mode = Seed::EveryTick;
+        for (int i = 2; i < argc; ++i) {
+            bool const isSeed = !std::strcmp(argv[i], "--seed");
+            if (!isSeed && std::strcmp(argv[i], "--seed-mode")) continue;
+            char const* const text = i + 1 < argc ? argv[++i] : "";
+            if (isSeed) {
+                uint64_t value = 0;
+                bool ok = *text != 0;
+                for (char const* c = text; ok && *c; ++c) {
+                    ok = *c >= '0' && *c <= '9';
+                    if (ok) value = value * 10 + static_cast<uint64_t>(*c - '0');
+                    if (value > 0xffffffffull) ok = false;
+                }
+                if (!ok) {
+                    std::fprintf(stderr, "--seed : \"%s\" is not a whole number from 0 to 4294967295\n", text);
+                    return false;
+                }
+                out.value = static_cast<uint32_t>(value);
+                hasSeed = true;
+            } else {
+                hasMode = true;
+                if (!std::strcmp(text, "tick")) mode = Seed::EveryTick;
+                else if (!std::strcmp(text, "reset")) mode = Seed::OnReset;
+                else {
+                    std::fprintf(stderr, "--seed-mode : \"%s\" is not tick or reset\n", text);
+                    return false;
+                }
+            }
+        }
+        if (hasMode && !hasSeed) {
+            std::fprintf(stderr, "--seed-mode needs --seed N\n");
+            return false;
+        }
+        if (hasSeed) out.mode = mode;
+        return true;
     }
 
     // fresh game on a loaded level, copies the level settings then resets
@@ -1159,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--max-presses N] [--max-cps N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1187,6 +1230,57 @@ namespace {
 
         SearchOptions opt;
         opt.maxBeamWidth = 0;
+        ap::render::RenderOptions renderOpt;
+        auto parseRenderOpt = [&](int& i) -> bool {
+            char const* a = argv[i];
+            if (!std::strcmp(a, "--render-image") && i + 1 < argc) { renderOpt.imagePath = argv[++i]; return true; }
+            if (!std::strcmp(a, "--render-video") && i + 1 < argc) { renderOpt.videoPath = argv[++i]; return true; }
+            if (!std::strcmp(a, "--render-from") && i + 1 < argc) { ap::render::parseBound(argv[++i], renderOpt.fromPct, renderOpt.fromTick); return true; }
+            if (!std::strcmp(a, "--render-to") && i + 1 < argc) { ap::render::parseBound(argv[++i], renderOpt.toPct, renderOpt.toTick); return true; }
+            if (!std::strcmp(a, "--render-width") && i + 1 < argc) { renderOpt.width = std::atoi(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-height") && i + 1 < argc) { renderOpt.height = std::atoi(argv[++i]); return true; }
+            if ((!std::strcmp(a, "--render-res") || !std::strcmp(a, "--render-resolution")) && i + 1 < argc) { ap::render::parseResolution(argv[++i], renderOpt); return true; }
+            if ((!std::strcmp(a, "--render-ppb") || !std::strcmp(a, "--render-px-per-block")) && i + 1 < argc) { renderOpt.pxPerBlock = std::atof(argv[++i]); return true; }
+            if ((!std::strcmp(a, "--render-ppc") || !std::strcmp(a, "--render-px-per-coord")) && i + 1 < argc) { renderOpt.pxPerCoord = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-split") || !std::strcmp(a, "--render-image-split")) { renderOpt.splitImage = true; return true; }
+            if (!std::strcmp(a, "--render-no-split")) { renderOpt.splitImage = false; return true; }
+            if ((!std::strcmp(a, "--render-ghost-freq") || !std::strcmp(a, "--render-ghost-every")) && i + 1 < argc) { renderOpt.ghostFreq = std::max(1, std::atoi(argv[++i])); return true; }
+            if (!std::strcmp(a, "--render-hitbox-trail")) {
+                renderOpt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+                return true;
+            }
+            if (!std::strcmp(a, "--render-no-hitbox-trail")) { renderOpt.hitboxTrail = false; return true; }
+            if ((!std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+                return true;
+            }
+            if ((!std::strcmp(a, "--render-hitbox-trail-interval") || !std::strcmp(a, "--render-trail-interval")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
+                return true;
+            }
+            if ((!std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc) {
+                renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
+                return true;
+            }
+            if (!std::strcmp(a, "--render-fps") && i + 1 < argc) { renderOpt.fps = std::atoi(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-speed") && i + 1 < argc) { renderOpt.speed = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-zoom") && i + 1 < argc) { renderOpt.zoom = std::atof(argv[++i]); return true; }
+            if (!std::strcmp(a, "--render-hitboxes")) { renderOpt.showHitboxes = true; return true; }
+            if (!std::strcmp(a, "--render-no-hitboxes")) { renderOpt.showHitboxes = false; return true; }
+            if (!std::strcmp(a, "--render-objects")) { renderOpt.showObjects = true; return true; }
+            if (!std::strcmp(a, "--render-no-objects")) { renderOpt.showObjects = false; return true; }
+            if (!std::strcmp(a, "--render-trail")) { renderOpt.showTrail = true; return true; }
+            if (!std::strcmp(a, "--render-no-trail")) { renderOpt.showTrail = false; return true; }
+            if (!std::strcmp(a, "--render-inputs")) { renderOpt.showInputs = true; return true; }
+            if (!std::strcmp(a, "--render-no-inputs")) { renderOpt.showInputs = false; return true; }
+            if (!std::strcmp(a, "--render-hud")) { renderOpt.showHud = true; return true; }
+            if (!std::strcmp(a, "--render-no-hud")) { renderOpt.showHud = false; return true; }
+            if (!std::strcmp(a, "--render-no-ghosts")) { renderOpt.showMovingGhosts = false; return true; }
+            return false;
+        };
         char const* outPath = nullptr;
         char const* recPath = nullptr;
         char const* ctxRec = nullptr;
@@ -1290,6 +1384,8 @@ namespace {
                 opt.swift.maxPressesPerTick = std::atoi(argv[++i]);
             else if (!std::strcmp(argv[i], "--max-cps") && i + 1 < argc)
                 opt.maxCps = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--max-rate") && i + 1 < argc)
+                opt.maxRate = std::atof(argv[++i]);
             else if (!std::strcmp(argv[i], "--center-clicks"))
                 opt.centerClicks = true;
             else if (!std::strcmp(argv[i], "--human"))
@@ -1298,11 +1394,14 @@ namespace {
                 opt.antiSecretWay = true;
             else if (!std::strcmp(argv[i], "--no-anti-secret-way"))
                 opt.antiSecretWay = false;
+            else if (!std::strcmp(argv[i], "--find-secret-ways"))
+                opt.findSecretWays = true, opt.antiSecretWay = false;
             else if (!std::strcmp(argv[i], "--nofragile")) {
                 opt.fragileCost = 0;
                 opt.fragileObbCost = 0;
             } else if (!std::strcmp(argv[i], "--live")) {
                 liveRate = (i + 1 < argc && argv[i + 1][0] != '-') ? std::atof(argv[++i]) : 1.0;
+            } else if (parseRenderOpt(i)) {
             } else if (!std::strcmp(argv[i], "--touch") && i + 1 < argc) {
                 std::string list = argv[++i];
                 size_t pos = 0;
@@ -1734,6 +1833,18 @@ namespace {
                 "restarts, %d back-offs, %.3f s\n",
                 r.success ? "OK" : "FAILED", r.why.c_str(), r.inputs.size(), r.presses, r.stats.ticksSimulated,
                 r.stats.maxLayer, r.stats.widenings, r.stats.softRestarts, r.stats.hardPops, r.stats.seconds);
+        if (prefix.empty()) {
+            SwiftRules const rules(opt.swift, w.tps, opt.maxCps, opt.maxRate);
+            size_t const ok = ticksWithinRules(r.inputs, rules, heldButtons(g), true, {}, g.tick);
+            if (ok < r.inputs.size()) std::printf("click limits : BROKEN at tick %zu\n", ok);
+            else std::printf("click limits : kept\n");
+            size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
+            if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
+            else std::printf("portals : all taken\n");
+            auto const ways = findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu\n", ways.size());
+            for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
+        }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
             std::printf(
                     "rules : %ld state(s) killed off-level, %ld return(s) into the part already played dropped, %ld "
@@ -2003,6 +2114,12 @@ namespace {
                     sfile << "\n";
                 }
             }
+        }
+        if (!renderOpt.imagePath.empty() || !renderOpt.videoPath.empty()) {
+            Game renderStart = prefix.empty() ? g : g0;
+            if (r.hasSetup) resetGameWithCarryOver(renderStart, r.carryOver);
+            if (!renderOpt.imagePath.empty()) ap::render::renderImage(renderStart, r.inputs, renderOpt);
+            if (!renderOpt.videoPath.empty()) ap::render::renderVideo(renderStart, r.inputs, renderOpt);
         }
         return r.success ? 0 : 1;
     }
@@ -2456,9 +2573,11 @@ namespace {
     // "apsim replay": plays a macro and prints the player state on the chosen ticks
     int cmdReplay(int argc, char** argv) {
         if (argc < 4) {
-            std::fprintf(stderr, "usage: apsim replay <level.objects.jsonl> <macro.txt> [--rec recording.jsonl] [--from T] [--to T] [--then 0|1 N] [--trace T] [--noclip]\n");
+            std::fprintf(stderr, "usage: apsim replay <level.objects.jsonl> <macro.txt> [--rec recording.jsonl] [--from T] [--to T] [--then 0|1 N] [--trace T] [--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -2511,6 +2630,7 @@ namespace {
         Timeline tl;
         int legacyCadence = 0;
         double tpsArg = -1.0;
+        ap::render::RenderOptions renderOpt;
         for (int i = 4; i < argc; ++i) {
             if (!std::strcmp(argv[i], "--rec") && i + 1 < argc) {
                 if (!loadRecording(argv[++i], rec, &err)) {
@@ -2531,17 +2651,80 @@ namespace {
                 thenN = std::atoi(argv[++i]);
             } else if (!std::strcmp(argv[i], "--trace") && i + 1 < argc)
                 traceTick = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-image") && i + 1 < argc)
+                renderOpt.imagePath = argv[++i];
+            else if (!std::strcmp(argv[i], "--render-video") && i + 1 < argc)
+                renderOpt.videoPath = argv[++i];
+            else if (!std::strcmp(argv[i], "--render-from") && i + 1 < argc)
+                ap::render::parseBound(argv[++i], renderOpt.fromPct, renderOpt.fromTick);
+            else if (!std::strcmp(argv[i], "--render-to") && i + 1 < argc)
+                ap::render::parseBound(argv[++i], renderOpt.toPct, renderOpt.toTick);
+            else if (!std::strcmp(argv[i], "--render-width") && i + 1 < argc)
+                renderOpt.width = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-height") && i + 1 < argc)
+                renderOpt.height = std::atoi(argv[++i]);
+            else if ((!std::strcmp(argv[i], "--render-res") || !std::strcmp(argv[i], "--render-resolution")) && i + 1 < argc)
+                ap::render::parseResolution(argv[++i], renderOpt);
+            else if ((!std::strcmp(argv[i], "--render-ppb") || !std::strcmp(argv[i], "--render-px-per-block")) && i + 1 < argc)
+                renderOpt.pxPerBlock = std::atof(argv[++i]);
+            else if ((!std::strcmp(argv[i], "--render-ppc") || !std::strcmp(argv[i], "--render-px-per-coord")) && i + 1 < argc)
+                renderOpt.pxPerCoord = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-split") || !std::strcmp(argv[i], "--render-image-split"))
+                renderOpt.splitImage = true;
+            else if (!std::strcmp(argv[i], "--render-no-split"))
+                renderOpt.splitImage = false;
+            else if ((!std::strcmp(argv[i], "--render-ghost-freq") || !std::strcmp(argv[i], "--render-ghost-every")) && i + 1 < argc)
+                renderOpt.ghostFreq = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(argv[i], "--render-hitbox-trail")) {
+                renderOpt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                    renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if (!std::strcmp(argv[i], "--render-no-hitbox-trail"))
+                renderOpt.hitboxTrail = false;
+            else if ((!std::strcmp(argv[i], "--render-hitbox-trail-freq") || !std::strcmp(argv[i], "--render-trail-freq")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if ((!std::strcmp(argv[i], "--render-hitbox-trail-interval") || !std::strcmp(argv[i], "--render-trail-interval")) && i + 1 < argc) {
+                renderOpt.hitboxTrail = true;
+                renderOpt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
+            } else if ((!std::strcmp(argv[i], "--render-player-thickness") || !std::strcmp(argv[i], "--render-hitbox-thickness") || !std::strcmp(argv[i], "--render-player-hitbox-thickness")) && i + 1 < argc)
+                renderOpt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
+            else if (!std::strcmp(argv[i], "--render-fps") && i + 1 < argc)
+                renderOpt.fps = std::atoi(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-speed") && i + 1 < argc)
+                renderOpt.speed = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-zoom") && i + 1 < argc)
+                renderOpt.zoom = std::atof(argv[++i]);
+            else if (!std::strcmp(argv[i], "--render-no-hitboxes"))
+                renderOpt.showHitboxes = false;
+            else if (!std::strcmp(argv[i], "--render-no-objects"))
+                renderOpt.showObjects = false;
+            else if (!std::strcmp(argv[i], "--render-no-trail"))
+                renderOpt.showTrail = false;
+            else if (!std::strcmp(argv[i], "--render-no-inputs"))
+                renderOpt.showInputs = false;
+            else if (!std::strcmp(argv[i], "--render-no-hud"))
+                renderOpt.showHud = false;
+            else if (!std::strcmp(argv[i], "--render-no-ghosts"))
+                renderOpt.showMovingGhosts = false;
         }
         applyModFrames(w, legacyCadence);
         if (tpsArg > 0.0) w.setTps(tpsArg);
         Game g;
         setupGame(g, w);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
+        seed.afterReset(g);
+        renderOpt.seed = seed;
+        Game renderStart = g;
         if (hasSetup) {
             Game gSetup;
             setupGame(gSetup, w);
+            seed.afterReset(gSetup);
             size_t si = 0;
-            for (; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) stepTick(gSetup, setupPlan[si]);
+            for (; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                seed.beforeTick(gSetup);
+                stepTick(gSetup, setupPlan[si]);
+            }
             CarryOverState const co = captureCarryOver(gSetup, true);
             std::printf("setup replay : tick %zu dead=%d (uid %d) complete=%d ; carry-over items :", si,
                         gSetup.died, gSetup.killerUid, gSetup.completed);
@@ -2553,6 +2736,8 @@ namespace {
             }
             std::printf(" (attempt %d)\n", co.attempts);
             resetGameWithCarryOver(g, co);
+            seed.afterReset(g);
+            renderStart = g;
         }
         auto show = [&](int t, uint8_t b) {
             std::printf(
@@ -2601,6 +2786,7 @@ namespace {
         for (; i < plan.size() && !g.died && !g.completed; ++i) {
             uint8_t const b = plan[i];
             g_trace = (static_cast<int>(i) == traceTick);
+            seed.beforeTick(g);
             if (static_cast<int>(i) == halfTick) {
                 uint8_t const prev =
                         static_cast<uint8_t>(i > 0 ? plan[i - 1] & 3 : 0);
@@ -2625,20 +2811,187 @@ namespace {
         if (thenBtn >= 0) {
             for (int k = 0; k < thenN && !g.died && !g.completed; ++k) {
                 g_trace = (g.tick == traceTick);
+                seed.beforeTick(g);
                 stepTick(g, thenBtn != 0);
                 g_trace = false;
                 show(g.tick - 1, thenBtn != 0);
             }
             std::printf("after : tick %d dead=%d (uid %d) complete=%d x=%.2f y=%.2f\n", g.tick, g.died, g.killerUid, g.completed, g.p1.x, g.p1.y);
         }
+        if (!renderOpt.imagePath.empty()) ap::render::renderImage(renderStart, plan, renderOpt);
+        if (!renderOpt.videoPath.empty()) ap::render::renderVideo(renderStart, plan, renderOpt);
         return 0;
+    }
+
+    // "apsim render": renders exact hitboxes as a panoramic whole-level PNG image and/or a side-scrolling video
+    int cmdRender(int argc, char** argv) {
+        if (argc < 3) {
+            std::fprintf(stderr,
+                         "usage: apsim render <level.objects.jsonl> [--route macro.txt|macro.gdr.json] [--tps N] "
+                         "[--image out.png] [--video out.mp4] [--from pct%%|tick] [--to pct%%|tick] "
+                         "[--ppb N | --ppc N] [--split] [--ghost-freq N] [--res 720|1080|1440|2160|4320] "
+                         "[--hitbox-trail [N] | --hitbox-trail-freq N] [--player-thickness N] [--width W] [--height H] [--fps F] [--speed S] [--zoom Z] "
+                         "[--hitboxes|--no-hitboxes] [--objects|--no-objects] [--trail|--no-trail] [--inputs|--no-inputs] [--hud|--no-hud] "
+                         "[--no-ghosts] [--noclip] [--seed N [--seed-mode tick|reset]] [--rec recording.jsonl]\n");
+            return 2;
+        }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
+        World w;
+        std::string err;
+        if (!loadLevel(argv[2], w, &err)) {
+            std::fprintf(stderr, "level : %s\n", err.c_str());
+            return 1;
+        }
+        applyEnvContext(w);
+        std::string routePath;
+        double tpsArg = -1.0;
+        int legacyCadence = 0;
+        Recording rec;
+        Timeline tl;
+        ap::render::RenderOptions opt;
+        for (int i = 3; i < argc; ++i) {
+            char const* a = argv[i];
+            if ((!std::strcmp(a, "--route") || !std::strcmp(a, "--macro")) && i + 1 < argc)
+                routePath = argv[++i];
+            else if ((!std::strcmp(a, "--image") || !std::strcmp(a, "--render-image")) && i + 1 < argc)
+                opt.imagePath = argv[++i];
+            else if ((!std::strcmp(a, "--video") || !std::strcmp(a, "--render-video")) && i + 1 < argc)
+                opt.videoPath = argv[++i];
+            else if (!std::strcmp(a, "--tps") && i + 1 < argc)
+                tpsArg = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--cadence") && i + 1 < argc)
+                legacyCadence = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(a, "--rec") && i + 1 < argc) {
+                if (!loadRecording(argv[++i], rec, &err)) {
+                    std::fprintf(stderr, "recording : %s\n", err.c_str());
+                    return 1;
+                }
+                timelineFromRecording(rec, w, tl, 1);
+            } else if ((!std::strcmp(a, "--from") || !std::strcmp(a, "--render-from")) && i + 1 < argc)
+                ap::render::parseBound(argv[++i], opt.fromPct, opt.fromTick);
+            else if ((!std::strcmp(a, "--to") || !std::strcmp(a, "--render-to")) && i + 1 < argc)
+                ap::render::parseBound(argv[++i], opt.toPct, opt.toTick);
+            else if ((!std::strcmp(a, "--width") || !std::strcmp(a, "--render-width")) && i + 1 < argc)
+                opt.width = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--height") || !std::strcmp(a, "--render-height")) && i + 1 < argc)
+                opt.height = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--res") || !std::strcmp(a, "--resolution") || !std::strcmp(a, "--render-res") || !std::strcmp(a, "--render-resolution")) && i + 1 < argc)
+                ap::render::parseResolution(argv[++i], opt);
+            else if ((!std::strcmp(a, "--ppb") || !std::strcmp(a, "--px-per-block") || !std::strcmp(a, "--render-ppb")) && i + 1 < argc)
+                opt.pxPerBlock = std::atof(argv[++i]);
+            else if ((!std::strcmp(a, "--ppc") || !std::strcmp(a, "--px-per-coord") || !std::strcmp(a, "--px-per-unit") || !std::strcmp(a, "--render-ppc")) && i + 1 < argc)
+                opt.pxPerCoord = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--split") || !std::strcmp(a, "--image-split") || !std::strcmp(a, "--render-split"))
+                opt.splitImage = true;
+            else if (!std::strcmp(a, "--no-split") || !std::strcmp(a, "--render-no-split"))
+                opt.splitImage = false;
+            else if ((!std::strcmp(a, "--ghost-freq") || !std::strcmp(a, "--ghost-every") || !std::strcmp(a, "--render-ghost-freq")) && i + 1 < argc)
+                opt.ghostFreq = std::max(1, std::atoi(argv[++i]));
+            else if (!std::strcmp(a, "--hitbox-trail") || !std::strcmp(a, "--render-hitbox-trail")) {
+                opt.hitboxTrail = true;
+                if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9')
+                    opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if (!std::strcmp(a, "--no-hitbox-trail") || !std::strcmp(a, "--render-no-hitbox-trail"))
+                opt.hitboxTrail = false;
+            else if ((!std::strcmp(a, "--hitbox-trail-freq") || !std::strcmp(a, "--trail-freq") || !std::strcmp(a, "--render-hitbox-trail-freq") || !std::strcmp(a, "--render-trail-freq")) && i + 1 < argc) {
+                opt.hitboxTrail = true;
+                opt.hitboxTrailFreq = std::max(1, std::atoi(argv[++i]));
+            } else if ((!std::strcmp(a, "--hitbox-trail-interval") || !std::strcmp(a, "--trail-interval") || !std::strcmp(a, "--render-hitbox-trail-interval")) && i + 1 < argc) {
+                opt.hitboxTrail = true;
+                opt.hitboxTrailInterval = std::max(0.001, std::atof(argv[++i]));
+            } else if ((!std::strcmp(a, "--player-thickness") || !std::strcmp(a, "--hitbox-thickness") || !std::strcmp(a, "--player-hitbox-thickness") ||
+                        !std::strcmp(a, "--render-player-thickness") || !std::strcmp(a, "--render-hitbox-thickness") || !std::strcmp(a, "--render-player-hitbox-thickness")) && i + 1 < argc)
+                opt.playerHitboxThickness = std::max(0.5, std::atof(argv[++i]));
+            else if ((!std::strcmp(a, "--fps") || !std::strcmp(a, "--render-fps")) && i + 1 < argc)
+                opt.fps = std::atoi(argv[++i]);
+            else if ((!std::strcmp(a, "--speed") || !std::strcmp(a, "--render-speed")) && i + 1 < argc)
+                opt.speed = std::atof(argv[++i]);
+            else if ((!std::strcmp(a, "--zoom") || !std::strcmp(a, "--render-zoom")) && i + 1 < argc)
+                opt.zoom = std::atof(argv[++i]);
+            else if (!std::strcmp(a, "--hitboxes") || !std::strcmp(a, "--render-hitboxes"))
+                opt.showHitboxes = true;
+            else if (!std::strcmp(a, "--no-hitboxes") || !std::strcmp(a, "--render-no-hitboxes"))
+                opt.showHitboxes = false;
+            else if (!std::strcmp(a, "--objects") || !std::strcmp(a, "--render-objects"))
+                opt.showObjects = true;
+            else if (!std::strcmp(a, "--no-objects") || !std::strcmp(a, "--render-no-objects"))
+                opt.showObjects = false;
+            else if (!std::strcmp(a, "--trail") || !std::strcmp(a, "--render-trail"))
+                opt.showTrail = true;
+            else if (!std::strcmp(a, "--no-trail") || !std::strcmp(a, "--render-no-trail"))
+                opt.showTrail = false;
+            else if (!std::strcmp(a, "--inputs") || !std::strcmp(a, "--render-inputs"))
+                opt.showInputs = true;
+            else if (!std::strcmp(a, "--no-inputs") || !std::strcmp(a, "--render-no-inputs"))
+                opt.showInputs = false;
+            else if (!std::strcmp(a, "--hud") || !std::strcmp(a, "--render-hud"))
+                opt.showHud = true;
+            else if (!std::strcmp(a, "--no-hud") || !std::strcmp(a, "--render-no-hud"))
+                opt.showHud = false;
+            else if (!std::strcmp(a, "--no-ghosts") || !std::strcmp(a, "--render-no-ghosts"))
+                opt.showMovingGhosts = false;
+            else if (!std::strcmp(a, "--no-bounds"))
+                opt.showModeBounds = false;
+        }
+        if (opt.imagePath.empty() && opt.videoPath.empty()) {
+            std::fprintf(stderr, "render : specify --image <out.png> and/or --video <out.mp4>\n");
+            return 2;
+        }
+        applyModFrames(w, legacyCadence);
+        if (tpsArg > 0.0) w.setTps(tpsArg);
+        Game g;
+        setupGame(g, w);
+        seed.afterReset(g);
+        opt.seed = seed;
+        if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
+
+        std::vector<uint8_t> plan;
+        if (!routePath.empty()) {
+            if (routePath.size() >= 5 && routePath.compare(routePath.size() - 5, 5, ".json") == 0) {
+                std::ifstream mf(routePath);
+                std::string jsonText((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+                ap::jsonl::Value root;
+                if (!ap::jsonl::Parser(jsonText).parse(root) || root.kind != ap::jsonl::Value::Object) {
+                    std::fprintf(stderr, "macro : invalid JSON\n");
+                    return 1;
+                }
+                if (auto const* setup = root.get("setup"); setup && setup->kind == ap::jsonl::Value::Object) {
+                    std::vector<uint8_t> const setupPlan = routeOfGdr(setup->get("inputs"), setup->intOr("ticks", 0));
+                    Game gSetup = g;
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                        seed.beforeTick(gSetup);
+                        stepTick(gSetup, setupPlan[si]);
+                    }
+                    resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                    seed.afterReset(g);
+                }
+                plan = routeOfGdr(root.get("inputs"), root.intOr("ticks", 0));
+            } else {
+                plan = readRoute(routePath, true);
+                if (std::ifstream(routePath + ".setup").good()) {
+                    std::vector<uint8_t> const setupPlan = readRoute(routePath + ".setup");
+                    Game gSetup = g;
+                    for (size_t si = 0; si < setupPlan.size() && !gSetup.died && !gSetup.completed; ++si) {
+                        seed.beforeTick(gSetup);
+                        stepTick(gSetup, setupPlan[si]);
+                    }
+                    resetGameWithCarryOver(g, captureCarryOver(gSetup, true));
+                    seed.afterReset(g);
+                }
+            }
+        }
+        bool ok = true;
+        if (!opt.imagePath.empty()) ok = ap::render::renderImage(g, plan, opt) && ok;
+        if (!opt.videoPath.empty()) ok = ap::render::renderVideo(g, plan, opt) && ok;
+        return ok ? 0 : 1;
     }
 
     // "apsim synthsearch [seed] [threads] [qy] [qv]": random level of spikes and blocks, tests the search on it
     int cmdSynthSearch(int argc, char** argv) {
         std::vector<char const*> pos;
         bool humanFlag = false;
-        bool antiSecretFlag = false;
+        bool antiSecretFlag = true;
         for (int i = 2; i < argc; ++i) {
             if (!std::strcmp(argv[i], "--human"))
                 humanFlag = true;
@@ -2786,9 +3139,11 @@ namespace {
     // "apsim pathmap": plays a macro and writes the player path and nearby objects as jsonl (for tools/pathmap.py)
     int cmdPathMap(int argc, char** argv) {
         if (argc < 5) {
-            std::fprintf(stderr, "usage: apsim pathmap <level> <macro.txt> <out.jsonl> [--every N] [--noclip]\n");
+            std::fprintf(stderr, "usage: apsim pathmap <level> <macro.txt> <out.jsonl> [--every N] [--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -2803,6 +3158,7 @@ namespace {
             if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::max(1, std::atoi(argv[++i]));
         Game g;
         setupGame(g, w);
+        seed.afterReset(g);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
         std::FILE* f = std::fopen(argv[4], "w");
         if (!f) return 1;
@@ -2850,6 +3206,7 @@ namespace {
         sample();
         for (size_t i = 0; i < plan.size() && !g.died && !g.completed; ++i) {
             uint8_t const b = plan[i];
+            seed.beforeTick(g);
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f,%d]}\n", g.tick - 1, g.p1.x, g.p1.y, b & 1,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize, g.isDualMode ? 1 : 0);
@@ -2869,9 +3226,11 @@ namespace {
         if (argc < 6) {
             std::fprintf(stderr,
                          "usage: apsim snap <level> <macro.txt> <tick|-1> <out.jsonl> [--win W] [--then 0|1 N] "
-                         "[--noclip]\n");
+                         "[--noclip] [--seed N [--seed-mode tick|reset]]\n");
             return 2;
         }
+        ap::render::MacroSeed seed;
+        if (!parseMacroSeed(argc, argv, seed)) return 2;
         World w;
         std::string err;
         if (!loadLevel(argv[2], w, &err)) {
@@ -2902,9 +3261,11 @@ namespace {
         }
         Game g;
         setupGame(g, w);
+        seed.afterReset(g);
         if (hasFlag(argc, argv, "--noclip")) g.noclip = true;
         std::FILE* f = std::fopen(argv[5], "w");
         auto step = [&](uint8_t b) {
+            seed.beforeTick(g);
             stepTick(g, b);
             std::fprintf(f, "{\"p\":[%d,%.2f,%.2f,%d,%d,\"%c\",%.2f]}\n", g.tick - 1, g.p1.x, g.p1.y, b ? 1 : 0,
                          g.p1.isUpsideDown ? 1 : 0, modeChar(g.p1), g.p1.vehicleSize);
@@ -3981,6 +4342,8 @@ namespace {
             opt.beamWidth = 64;
             opt.minPressGap = 20;
             opt.timeLimit = 10.0;
+            opt.maxCps = 0;
+            opt.maxRate = 0.0;
             SearchResult r = searchPath(start, opt);
             int minPressGapSeen = 10000;
             int lastP = -10000;
@@ -5192,6 +5555,102 @@ namespace {
                   "anti_secret_way : stays inside intended lower portal corridor instead of open roof");
             check(rBlk.success && !repBlk.died && repBlk.completed,
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
+
+            // find secret ways: leaves the corridor by itself, also with the other option left on, and says so
+            SearchOptions optFind = optOn;
+            optFind.findSecretWays = true;
+            SearchResult const rFind = searchPath(gOpen, optFind);
+            Game const repFind = replayCheck(gOpen, rFind.inputs);
+            check(rFind.success && repFind.completed && !hitGravityPortal(gOpen, rFind.inputs),
+                  "secret_ways : the search goes past the portal on purpose");
+
+            // a ship flying over a level that is closed at the top, and one that leaves out a mode portal
+            auto waysOf = [&](bool roof, float portalY) {
+                World w;
+                w.levelName = "secret_ways";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 400.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = 300.f; x <= 2400.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (roof) w.objs.push_back(makeBlock(uid++, x, 240.f, Solid, 30.f, 30.f));
+                }
+                for (float x = 450.f; x <= 2400.f; x += 300.f) w.objs.push_back(makeBlock(uid++, x, 120.f, YellowJumpRing, 30.f, 30.f));
+                if (portalY > 0.f) {
+                    Obj portal = makeBlock(uid++, 1500.f, portalY, BallPortal, 36.f, 60.f);
+                    portal.id = 47;
+                    w.objs.push_back(portal);
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                std::vector<uint8_t> fly;  // keeps its height
+                for (Game at = g; fly.size() < 1200 && !at.died && !at.completed; stepTick(at, fly.back())) fly.push_back(at.p1.y < 400.f);
+                return findSecretWays(g, fly);
+            };
+            auto const over = waysOf(true, 0.f);
+            auto const past = waysOf(false, 520.f);
+            check(over.size() == 1 && over[0].outside && over[0].portals == 0 && over[0].to > over[0].from, "secret_ways : flying over the level is found");
+            check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
+            check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
+
+            // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
+            auto keeps = [&](bool wall, float portalY, bool teleport = false) {
+                World w;
+                w.levelName = "anti_secret_portal";
+                w.length = 1500.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                int uid = 1;
+                Obj portal = makeBlock(uid++, 600.f, portalY, BallPortal, 36.f, 60.f);
+                portal.id = 47;
+                w.objs.push_back(portal);
+                if (teleport) w.objs.push_back(makeBlock(uid++, 570.f, portalY, TeleportPortal, 25.f, 90.f));
+                for (float x = 300.f; x <= 900.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (wall) w.objs.push_back(makeBlock(uid++, x, 300.f, Solid, 30.f, 30.f));
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                std::vector<uint8_t> const none(900, 0);
+                return search_impl::ticksWithPortals(g, none) == none.size();
+            };
+            check(!keeps(false, 360.f) && keeps(true, 360.f) && keeps(false, 120.f) && keeps(false, 360.f, true),
+                  "anti_secret_way : a mode portal of the way has to be taken, one behind a wall or a teleport not");
+
+            // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
+            auto leftOut = [&](int type, int id) {
+                World w;
+                w.levelName = "anti_secret_state";
+                w.length = 1500.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 600.f, 300.f, type, 36.f, 60.f);
+                portal.id = id;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p1.x = 640.f;
+                g.p1.y = 200.f;
+                g.p1.vehicleSize = 0.6f;
+                g.p1.playerSpeed = 1.3f;
+                g.p2 = g.p1;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                return rule.missed(g, {}) >= 0;
+            };
+            check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
+                  "anti_secret_way : a portal that sets the state the player already has is ignored");
+            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
+                  "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
         }
 
         return check.failures;
@@ -5303,6 +5762,7 @@ namespace {
                 ArchiveOptions o;
                 o.swift = limits;
                 o.maxCps = maxCps;
+                o.maxRate = 0.0;
                 ArchiveSearch search(from, o);
                 (void)search.run(1.0);
                 return search.routes(200);
@@ -5324,7 +5784,7 @@ namespace {
                 return out;
             };
             auto within = [](Routes const& routes, SwiftRules const& rules, bool freeRuns) {
-                return std::all_of(routes.begin(), routes.end(), [&](auto const& r) { return withinSwiftRules(r, rules, 0, freeRuns); });
+                return std::all_of(routes.begin(), routes.end(), [&](auto const& r) { return withinClickRules(r, rules, 0, freeRuns); });
             };
             SwiftLimits const few{true, 2, 2, 4.0};
             Routes const limited = routesWith(orbs, few, 10);
@@ -5389,7 +5849,7 @@ namespace {
 
         SwiftLimits limits;
         SwiftRules const rules(limits, 240.0, 12);
-        auto within = [&](std::string const& text) { return withinSwiftRules(parseRoute(text), rules); };
+        auto within = [&](std::string const& text) { return withinClickRules(parseRoute(text), rules); };
         auto many = [](int count, int gap) {
             std::string text;
             for (int i = 0; i < count; ++i) text += "{hr}0" + std::string(static_cast<size_t>(gap - 1), '0');
@@ -5399,10 +5859,37 @@ namespace {
         check(within(many(4, 1)) && !within(many(5, 1)) && within(many(12, 15)) && !within(many(13, 15)),
               "swift : burst and clicks per second");
         SwiftRules const fast(limits, 240.0, 60);
-        check(withinSwiftRules(parseRoute(many(100, 15)), fast) && !withinSwiftRules(parseRoute(many(100, 5)), fast),
+        check(withinClickRules(parseRoute(many(100, 15)), fast) && !withinClickRules(parseRoute(many(100, 5)), fast),
               "swift : swifts per second");
-        check(!within(many(4, 1) + "0000101010101010101010") && within("1010101010101010101010101010"),
+        check(!within(many(4, 1) + "0000101010101010101010") && !within("1010101010101010101010101010"),
               "swift : a second with a swift keeps the click limit");
+
+        // the rules of the Impossible Levels List: 16 clicks a second, 3 a tick, 48 per second over 5 or more in a row
+        {
+            SwiftRules const ill(SwiftLimits{}, 240.0, 16, 48.0);
+            auto fits = [&](std::string const& text, SwiftRules const& r) { return withinClickRules(parseRoute(text), r, 0, true); };
+            auto clicks = [](int count, int gap) {
+                std::string text;
+                for (int i = 0; i < count; ++i) text += "1" + std::string(static_cast<size_t>(gap - 1), '0');
+                return text;
+            };
+            std::string const second = clicks(15, 5);  // 75 ticks
+            check(fits(clicks(100, 15), ill) && !fits(clicks(17, 14) + clicks(1, 15), ill), "clicks : a steady 16 a second, not 17");
+            check(!fits(second + "1" + std::string(163, '0') + "1", ill) && fits(second + "1" + std::string(164, '0') + "01", ill),
+                  "clicks : the second is exact to the tick");
+            check(fits(clicks(16, 5), ill) && !fits(clicks(5, 5), SwiftRules(SwiftLimits{}, 240.0, 16, 47.0)) &&
+                          fits(clicks(4, 2), ill) && !fits(clicks(4, 2) + "1", ill) && fits("{hrhr}1" + std::string(18, '1') + "0{hrhr}0", ill) &&
+                          !fits("{hrhr}1" + std::string(17, '1') + "0{hrhr}0", ill),
+                  "clicks : 48 per second over 5 or more in a row");
+            check(fits(clicks(200, 2), SwiftRules(SwiftLimits{}, 240.0, 0)) && ticksWithinRules(parseRoute(clicks(5, 2)), ill, 0, true) == 8,
+                  "clicks : 0 is no limit, and a route is cut at the click that breaks one");
+            SwiftRules const low(SwiftLimits{}, 60.0, 16, 48.0);
+            check(fits("101010101", low) && !fits("{hr}0{hr}0{hr}0{hr}0{hr}0", low), "clicks : the same rates at 60 TPS");
+            // both players have their own clicks
+            std::string both;
+            for (int i = 0; i < 100; ++i) both += i % 2 ? "20000000" : "1000000";
+            check(fits(both, ill), "clicks : each player has its own count");
+        }
 
         // a flat level, its end reached with any input
         World w;
@@ -5533,7 +6020,7 @@ namespace {
         for (bool on : {true, false}) {
             so.swift.on = on;
             SearchResult const none = searchPath(blocked, so);
-            check(!none.success && withinSwiftRules(none.inputs, SwiftRules(so.swift, 240.0, 30), 0, true), "swift : search keeps the limits");
+            check(!none.success && withinClickRules(none.inputs, SwiftRules(so.swift, 240.0, so.maxCps, so.maxRate), 0, true), "swift : search keeps the limits");
         }
         return check.failures;
     }
@@ -5551,7 +6038,7 @@ namespace {
     int cmdCampaign(int argc, char** argv) {
         char const* const usage =
                 "usage: apsim campaign <level.objects.jsonl> --dir D [--tps T] [--hours H] [--threads N] [--memory MB] "
-                "[--seed N] [--no-swift] [--resume]\n";
+                "[--seed N] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
         if (argc < 3) {
             std::fputs(usage, stderr);
             return 2;
@@ -5563,6 +6050,9 @@ namespace {
             auto is = [&](char const* flag) { return !std::strcmp(argv[i], flag); };
             if (is("--resume")) opt.resume = true;
             else if (is("--no-swift")) opt.swift.on = false;
+            else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
+            else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
+            else if (is("--find-secret-ways")) opt.beam.findSecretWays = true, opt.beam.antiSecretWay = false;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;
@@ -5571,6 +6061,9 @@ namespace {
             else if (is("--threads")) opt.threads = std::max(1, std::atoi(argv[++i]));
             else if (is("--memory")) opt.memoryMb = static_cast<size_t>(std::max(128, std::atoi(argv[++i])));
             else if (is("--seed")) opt.seed = std::strtoull(argv[++i], nullptr, 10);
+            else if (is("--max-presses")) opt.swift.maxPressesPerTick = std::atoi(argv[++i]);
+            else if (is("--max-cps")) opt.beam.maxCps = std::atoi(argv[++i]);
+            else if (is("--max-rate")) opt.beam.maxRate = std::atof(argv[++i]);
             else if (is("--dir")) dir = argv[++i];
             else {
                 std::fputs(usage, stderr);
@@ -5591,7 +6084,7 @@ namespace {
         w.setTps(tps);
         Game start;
         setupGame(start, w);
-        opt.file = campaignFile(dir, start);
+        opt.file = campaignFile(dir, start, 0, opt.beam.findSecretWays);
         opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
         auto print = [](CampaignStatus const& s) {
             std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
@@ -5615,6 +6108,8 @@ namespace {
         std::filesystem::path route = opt.file;
         route.replace_extension(".route.txt");
         std::ofstream(route) << routeText(r.inputs) << "\n";
+        if (r.completed)
+            for (auto const& way : findSecretWays(start, r.inputs)) std::printf("secret way : %s\n", secretWayText(way).c_str());
         std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
         return r.completed ? 0 : 3;
     }
@@ -5734,11 +6229,12 @@ namespace {
         opt.maxSeconds = 30.0;
         stop = false;
         {
-            std::jthread const stopper([&] {
+            std::thread stopper([&] {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 stop = true;
             });
             r = runCampaign(startWalled, opt, &stop);
+            stopper.join();
         }
         check("stop : the interrupted run's route is kept", r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
         opt.file = file;
@@ -5752,6 +6248,19 @@ namespace {
         std::string const stale = read(file);
         r = runCampaign(startWalled, opt);
         check("stale route : old file kept", r.resumed && r.inputs.size() >= best && read(fs::path(file) += ".old2") == stale);
+
+        // a saved route with more clicks than allowed now: only its start is used, and the old file is kept
+        {
+            CampaignCheckpoint busy = c;
+            busy.routes = {d.routes.front()};
+            for (size_t t = 0; t < 40; ++t) busy.routes.front()[t] = t % 2;
+            opt.file = dir / "busy.campaign";
+            saveCheckpoint(opt.file, busy);
+            r = runCampaign(startWalled, opt);
+            check("click limits : a saved route is cut where it breaks them",
+                  r.resumed && fs::exists(fs::path(opt.file) += ".old1") &&
+                          withinClickRules(r.inputs, SwiftRules(opt.swift, startWalled.world->tps, opt.beam.maxCps, opt.beam.maxRate), 0, true));
+        }
 
         opt.file = campaignFile(dir, startOpen) += ".open";
         opt.maxSeconds = 20.0;
@@ -5797,10 +6306,18 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "usage: apsim test|verify|solve|campaign|replay|bench|synth ...\n");
-        return 2;
+    bool const wantsHelp = argc >= 2 && (!std::strcmp(argv[1], "--help") || !std::strcmp(argv[1], "-h") || !std::strcmp(argv[1], "help"));
+    if (argc < 2 || wantsHelp) {
+        std::fprintf(wantsHelp ? stdout : stderr,
+                     "usage: apsim test|verify|solve|campaign|replay|render|pathmap|snap|bench|synth ...\n"
+                     "apsim <command> --help lists the options of a command.\n\n"
+                     "replay, render, pathmap, snap: play a macro that needs a random seed\n"
+                     "  --seed N                whole number from 0 to 4294967295\n"
+                     "  --seed-mode tick|reset  tick (default): set before every tick, like a bot's constant seed; reset: set once after the level resets\n"
+                     "solve --seed N is the seed before the level resets, campaign --seed N the seed of the search itself.\n");
+        return wantsHelp ? 0 : 2;
     }
+    if (argc == 3 && !std::strcmp(argv[2], "--help")) argc = 2;  // every command without arguments prints its usage
     ap::sim::g_rngLogFrom = ap::sim::debugOptions().rngLogFrom;
     ap::sim::g_rngLogTo = ap::sim::debugOptions().rngLogTo;
     if (!std::strcmp(argv[1], "verify")) return cmdVerify(argc, argv);
@@ -5815,6 +6332,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "synthslope")) return cmdSynthSlope(true) ? 1 : 0;
     if (!std::strcmp(argv[1], "syntharchive")) return cmdSynthArchive() ? 1 : 0;
     if (!std::strcmp(argv[1], "replay")) return cmdReplay(argc, argv);
+    if (!std::strcmp(argv[1], "render")) return cmdRender(argc, argv);
     if (!std::strcmp(argv[1], "snap")) return cmdSnap(argc, argv);
     if (!std::strcmp(argv[1], "pathmap")) return cmdPathMap(argc, argv);
     if (!std::strcmp(argv[1], "statediff")) return cmdStateDiff(argc, argv);

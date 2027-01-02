@@ -1,6 +1,7 @@
 // Types, level maps and helpers shared by the search files (search*.cpp), and the SearchRun class whose stages they define. Only those files include it; the rest of the simulator goes through search.hpp.
 
 #pragma once
+#include "thread.hpp"
 #include "search.hpp"
 #include "swift.hpp"
 #include "triggers.hpp"
@@ -23,6 +24,7 @@
 #include <unordered_map>
 #include <map>
 #include <array>
+#include <bitset>
 #include <set>
 #include <optional>
 #include <functional>
@@ -222,6 +224,233 @@ namespace ap::sim::search_impl {
     };
 
     void buildVoidHull(World const& w, VoidHull& hull, std::vector<std::array<float, 4>> const& excluded = {});
+
+    // Two player duals: the heights the orbs, pads and portals around a place cover. A player far above or below them has left
+    // the way, mostly to fly outside the walls until a portal it needs is out of reach.
+    struct LaneMap {
+        static constexpr float kCol = 30.f;
+        static constexpr float kBehind = 150.f;
+        static constexpr float kAhead = 300.f;
+        static constexpr float kReach = 160.f;
+        std::vector<std::pair<float, float>> cols;
+
+        void build(World const& w) {
+            cols.clear();
+            if (!w.twoPlayer) return;
+            for (Obj const& o : w.objs) {
+                if (!(o.isRing() || o.isPad() || o.isPortal() || o.type == GravityTogglePortal) || o.type == TeleportPortal ||
+                    o.type == DualPortal || o.type == SoloPortal || o.x < 0.f || o.x > w.length) continue;
+                size_t const last = static_cast<size_t>((o.x + kBehind) / kCol);
+                if (cols.size() <= last) cols.resize(last + 1, {1e30f, -1e30f});
+                for (size_t c = static_cast<size_t>(std::max(0.f, o.x - kAhead) / kCol); c <= last; ++c)
+                    cols[c] = {std::min(cols[c].first, o.y), std::max(cols[c].second, o.y)};
+            }
+        }
+
+        bool left(Player const& p) const {
+            if (cols.empty()) return false;
+            size_t const c = static_cast<size_t>(std::max(0.f, p.x) / kCol);
+            return c < cols.size() && cols[c].first <= cols[c].second && (p.y < cols[c].first - kReach || p.y > cols[c].second + kReach);
+        }
+        bool left(Game const& g) const { return !cols.empty() && g.twoPlayerMode && g.isDualMode && (left(g.p1) || left(g.p2)); }
+    };
+
+    // Gates that open when an item count is complete: when only every orb, pad and portal of a set together (each once, or once
+    // by each player) give the count, none may be missed, and a player that has passed one without it is lost.
+    struct TollMap {
+        struct Toll {
+            float lo;
+            float hi;
+            int idx;
+            bool both;
+        };
+        static constexpr float kSlack = 16.f;
+        static constexpr float kWindow = 60.f;
+        static constexpr float kFarBehind = 200.f;  // a second player that comes back may still take it up to there
+        static constexpr float kCol = 10.f;
+        static constexpr float kRow = 6.f;
+        static constexpr int kCols = 200;
+        static constexpr int kRows = 256;
+        using Column = std::bitset<kRows>;
+        std::vector<Toll> tolls;  // by x
+        std::vector<Column> ways;  // kCols for each toll, nearest first: heights it can be reached from without going through a solid
+        float widest = 0.f;
+
+        void build(World const& w) {
+            tolls.clear();
+            widest = 0.f;
+            auto blocks = [&](int group, auto const& self, int depth) -> bool {
+                for (int i : w.objsOfGroup(group)) {
+                    Obj const& o = w.objs[static_cast<size_t>(i)];
+                    if (o.type == Hazard || o.type == Solid) return true;
+                    if (depth > 0 && o.id == ObjId::ToggleTrigger && o.trigIdx >= 0 && self(w.trigOf(o).targetGroup, self, depth - 1)) return true;
+                }
+                return false;
+            };
+            for (int gateIdx : w.trigObjs) {
+                Obj const& gate = w.objs[static_cast<size_t>(gateIdx)];
+                if (gate.id != ObjId::CountTrigger || gate.trigIdx < 0) continue;
+                ObjTrig const& count = w.trigOf(gate);
+                if (count.count < 2 || !blocks(count.targetGroup, blocks, 1)) continue;
+                std::vector<int> members;
+                bool plain = true;
+                for (int i : w.trigObjs) {
+                    Obj const& adder = w.objs[static_cast<size_t>(i)];
+                    if (adder.id != ObjId::PickupTrigger || adder.trigIdx < 0 || w.trigOf(adder).itemID != count.itemID) continue;
+                    auto const groups = w.groupsOf(adder);
+                    if (w.trigOf(adder).count != 1 || !adder.spawnTriggered || groups.size() != 1) plain = false;
+                    if (!plain) break;
+                    for (Obj const& o : w.objs) {
+                        if (o.trigIdx < 0 || w.trigOf(o).targetGroup != *groups.begin() || o.type == Decoration) continue;
+                        if (!(o.isRing() || o.isPad()) || o.multiTriggered) plain = false;
+                        members.push_back(static_cast<int>(&o - w.objs.data()));
+                    }
+                }
+                int const n = static_cast<int>(members.size());
+                if (!plain || n == 0 || (count.count != n && !(w.twoPlayer && count.count == 2 * n))) continue;
+                for (int i : members) {
+                    Obj const& o = w.objs[static_cast<size_t>(i)];
+                    tolls.push_back(Toll{o.rect.x - kSlack, o.rect.maxX() + kSlack, i, count.count != n});
+                    widest = std::max(widest, tolls.back().hi - tolls.back().lo);
+                }
+            }
+            std::sort(tolls.begin(), tolls.end(), [](Toll const& a, Toll const& b) { return a.lo < b.lo; });
+            buildWays(w);
+        }
+
+        static float rowBase(World const& w, Toll const& t) { return w.objs[static_cast<size_t>(t.idx)].y - kRow * kRows / 2; }
+
+        void buildWays(World const& w) {
+            ways.assign(tolls.size() * kCols, Column{}.set());
+            std::vector<uint8_t> toggled;
+            for (int i : w.trigObjs) {
+                Obj const& o = w.objs[static_cast<size_t>(i)];
+                if (o.id != ObjId::ToggleTrigger || o.trigIdx < 0 || w.trigOf(o).targetGroup < 0) continue;
+                size_t const g = static_cast<size_t>(w.trigOf(o).targetGroup);
+                if (toggled.size() <= g) toggled.resize(g + 1, 0);
+                toggled[g] = 1;
+            }
+            std::vector<Obj const*> walls;
+            std::vector<float> teleports;
+            for (Obj const& o : w.objs) {
+                if (o.type == TeleportPortal) teleports.push_back(o.x);
+                if (o.type != Solid || o.disabled || o.movable) continue;
+                auto const groups = w.groupsOf(o);
+                if (std::none_of(groups.begin(), groups.end(), [&](int g) { return g >= 0 && static_cast<size_t>(g) < toggled.size() && toggled[static_cast<size_t>(g)]; }))
+                    walls.push_back(&o);
+            }
+            std::vector<Column> solid(kCols);
+            for (size_t k = 0; k < tolls.size(); ++k) {
+                Obj const& orb = w.objs[static_cast<size_t>(tolls[k].idx)];
+                float const y0 = rowBase(w, tolls[k]);
+                std::fill(solid.begin(), solid.end(), Column{});
+                for (Obj const* o : walls) {
+                    int const a = std::max(0, static_cast<int>(std::ceil((orb.x - o->rect.maxX()) / kCol)));
+                    int const b = std::min(kCols - 1, static_cast<int>(std::floor((orb.x - o->rect.x) / kCol)));
+                    int const lo = std::max(0, static_cast<int>(std::ceil((o->rect.y - y0) / kRow)));
+                    int const hi = std::min(kRows - 1, static_cast<int>(std::floor((o->rect.maxY() - y0) / kRow)));
+                    for (int c = a; c <= b; ++c)
+                        for (int r = lo; r <= hi; ++r) solid[static_cast<size_t>(c)].set(static_cast<size_t>(r));
+                }
+                int cols = kCols;
+                for (float x : teleports)
+                    if (x < orb.x + 60.f) cols = std::min(cols, std::max(0, static_cast<int>((orb.x - x) / kCol) - 3));
+                Column way;
+                for (int r = -4; r <= 4; ++r) way.set(static_cast<size_t>(kRows / 2 + r));
+                for (int c = 0; c < cols; ++c) {
+                    Column const open = ~solid[static_cast<size_t>(c)];
+                    way &= open;
+                    for (size_t r = 1; r < kRows; ++r)
+                        if (way[r - 1] && open[r]) way.set(r);
+                    for (size_t r = kRows - 1; r-- > 0;)
+                        if (way[r + 1] && open[r]) way.set(r);
+                    if (way.none()) break;
+                    ways[k * kCols + static_cast<size_t>(c)] = way;
+                }
+            }
+        }
+
+        // a toll ahead is behind a wall for every player that could take it
+        bool reaches(World const& w, size_t k, Player const& p) const {
+            Obj const& orb = w.objs[static_cast<size_t>(tolls[k].idx)];
+            int const c = static_cast<int>((orb.x - p.x) / kCol);
+            int const r = static_cast<int>(std::lround((p.y - rowBase(w, tolls[k])) / kRow));
+            if (c < 2 || c >= kCols || r < 2 || r >= kRows - 2) return true;
+            Column const& way = ways[k * kCols + static_cast<size_t>(c)];
+            for (int d = -2; d <= 2; ++d)
+                if (way[static_cast<size_t>(r + d)]) return true;
+            return false;
+        }
+
+        // For a player planned alone: which tolls are theirs (bit 0, bit 1 for the players), from a state of both.
+        void owners(Game const& g, std::vector<uint8_t>& out) const {
+            out.assign(tolls.size(), 0);
+            for (size_t k = 0; k < tolls.size(); ++k) {
+                if (tolls[k].both) {
+                    out[k] = 3;
+                    continue;
+                }
+                if (ways.empty() || g.p1.isGoingLeft || g.p2.isGoingLeft) continue;
+                bool const one = reaches(*g.world, k, g.p1);
+                bool const two = reaches(*g.world, k, g.p2);
+                out[k] = one == two ? 0 : one ? 1 : 2;
+            }
+        }
+
+        bool missedBy(Game const& g, int who, std::vector<uint8_t> const& owner) const {
+            Player const& p = who == 1 ? g.p1 : g.p2;
+            if (tolls.empty() || p.isGoingLeft) return false;
+            auto it = std::lower_bound(tolls.begin(), tolls.end(), p.x - kWindow - widest, [](Toll const& t, float x) { return t.lo < x; });
+            for (; it != tolls.end() && it->lo < p.x + kCol * kCols; ++it) {
+                size_t const k = static_cast<size_t>(it - tolls.begin());
+                if (!(owner[k] & who)) continue;
+                if (it->lo > p.x) {
+                    if ((g.tick & 7) == 0 && !reaches(*g.world, k, p)) return true;
+                } else if (p.x > it->hi) {
+                    auto const* s = g.osFind(it->idx);
+                    if (!s || !(who == 1 ? s->activatedByPlayer1 : s->activatedByPlayer2)) return true;
+                }
+            }
+            return false;
+        }
+
+        bool cutOff(Game const& g) const {
+            if (ways.empty() || (g.tick & 7) != 0 || g.p1.isGoingLeft || (g.isDualMode && g.p2.isGoingLeft)) return false;
+            auto it = std::lower_bound(tolls.begin(), tolls.end(), g.p1.x, [](Toll const& t, float x) { return t.lo < x; });
+            for (; it != tolls.end() && it->lo < g.p1.x + kCol * kCols; ++it) {
+                size_t const k = static_cast<size_t>(it - tolls.begin());
+                bool const one = reaches(*g.world, k, g.p1);
+                bool const two = g.isDualMode ? reaches(*g.world, k, g.p2) : one;
+                if (it->both ? !(one && two) : !(one || two)) return true;
+            }
+            return false;
+        }
+
+        bool missed(Game const& g) const {
+            if (tolls.empty()) return false;
+            if (cutOff(g)) return true;
+            auto taken = [&](int idx, int who) {
+                auto const* s = g.osFind(idx);
+                return s && ((who != 2 && s->activatedByPlayer1) || (who != 1 && s->activatedByPlayer2));
+            };
+            // tolls the player has just left behind
+            auto passed = [&](Player const& p, float from, auto const& lost) {
+                bool const back = p.isGoingLeft;
+                float const a = back ? p.x : p.x - from - kWindow - widest;
+                float const b = back ? p.x + from + kWindow : p.x;
+                auto it = std::lower_bound(tolls.begin(), tolls.end(), a, [](Toll const& t, float x) { return t.lo < x; });
+                for (; it != tolls.end() && it->lo <= b; ++it)
+                    if ((back ? p.x < it->lo - from : p.x > it->hi + from) && lost(*it)) return true;
+                return false;
+            };
+            if (!g.isDualMode) return passed(g.p1, 0.f, [&](Toll const& t) { return !taken(t.idx, 0); });
+            if (passed(g.p1, 0.f, [&](Toll const& t) { return t.both && !taken(t.idx, 1); }) ||
+                passed(g.p2, 0.f, [&](Toll const& t) { return t.both && !taken(t.idx, 2); })) return true;
+            bool const meet = g.p2.isGoingLeft || g.p1.isGoingLeft;
+            Player const& last = meet || g.p1.x < g.p2.x ? g.p1 : g.p2;
+            return passed(last, meet ? kFarBehind : 0.f, [&](Toll const& t) { return !t.both && !taken(t.idx, 0); });
+        }
+    };
 
     struct LevelPresence {
         static constexpr float kBin = 50.f;
@@ -529,6 +758,31 @@ namespace ap::sim::search_impl {
             return (sep ? 18 : 10) + dist;
         }
 
+        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and nothing for
+        // a good while behind, ahead and further out.
+        bool beyondEverything(Player const& p) const {
+            if (intentLo.empty() || numCols == 0 || p.isSideways) return false;
+            long const c = static_cast<long>(std::floor((p.x - x0) / 30.f));
+            constexpr long kWide = 6;
+            if (c < kWide || c + kWide >= static_cast<long>(numCols)) return false;
+            float const lo = intentLo[static_cast<size_t>(c)];
+            float const hi = intentHi[static_cast<size_t>(c)];
+            if (!(lo <= hi) || (p.y >= lo && p.y <= hi)) return false;
+            bool const above = p.y > hi;
+            int walls = 0;
+            for (long k = c - kWide; k <= c + kWide; ++k) {
+                size_t const cu = static_cast<size_t>(k);
+                bool wall = false;
+                for (uint32_t i = colOff[cu]; i < colOff[cu + 1]; ++i) {
+                    auto const [y0, y1] = colData[i];
+                    if (above ? y1 > p.y : y0 < p.y) return false;
+                    wall = wall || (above ? y0 >= hi : y1 <= lo);
+                }
+                walls += wall;
+            }
+            return walls > kWide;
+        }
+
         // fills the map from the level geometry, flattening columns and pre-sorting 3-column escaped windows
         void build(World const& w) {
             float minX = 1e30f;
@@ -812,6 +1066,37 @@ namespace ap::sim::search_impl {
         float y = 0;
     };
 
+    // The hard part of the anti-secret-way: nobody flies past a game mode or size portal of their way without taking it.
+    // See search_portals.cpp.
+    struct PortalRule {
+        std::vector<std::pair<float, int>> fixed;  // right end and index, by x
+        std::vector<int> moving;
+        std::vector<int> repeated;  // the next game mode portal does the same, sorted
+        float reach = 0.f;  // most a player moves in the ticks between two checks
+
+        std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
+        std::vector<std::vector<std::pair<float, float>>> dividers;  // the same with the hazards
+
+        // the moving portals next to the players before a tick: those may overtake a player, so they are passed when they part
+        struct Near {
+            std::array<std::pair<int, float>, 8> portals;  // and the x of the player
+            std::array<uint8_t, 8> who;
+            int n = 0;
+        };
+
+        void build(World const& w);
+        bool empty() const { return fixed.empty() && moving.empty(); }
+        void look(Game const& g, Near& out) const;
+        // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
+        // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
+        int missed(Game const& g, Near const& before, bool solo = true) const;
+        // the same for player `who` (1 or 2) planned alone, while the other one is at the height `otherY`
+        int missedBy(Game const& g, Near const& before, int who, float otherY) const;
+    };
+
+    // how many ticks of a route go by before it leaves out a portal, all of them if it never does
+    size_t ticksWithPortals(Game const& start, std::vector<uint8_t> const& inputs, bool solo = true);
+
     // where the level means the player to go, see search_intent.cpp
     struct IntentMap {
         // gap between two free standing obstacles, one above the other, and the walls around them
@@ -860,6 +1145,9 @@ namespace ap::sim::search_impl {
         Extent extent;
         VoidHull voidHull;
         std::vector<Attract> attract;
+        LaneMap lane;
+        TollMap tolls;
+        PortalRule portals;
         LevelPresence presence;
         StructureMap structure;
         float endZoneX = std::numeric_limits<float>::infinity();
@@ -977,7 +1265,7 @@ namespace ap::sim::search_impl {
 
     int lateSpeedCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt);
 
-    int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt);
+    int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt, float* missedMode = nullptr);
 
     char modeCharOf(Player const& p);
 
@@ -2024,7 +2312,7 @@ namespace ap::sim::search_impl {
         int m_T;
         uint32_t m_spinIters = 2048u;
         std::function<void()> m_init;
-        std::vector<std::thread> m_workers;
+        std::vector<Thread> m_workers;
         std::mutex m_mx;
         std::vector<std::condition_variable> m_cvs;
         std::condition_variable m_done;
@@ -2062,6 +2350,11 @@ namespace ap::sim::search_impl {
     constexpr int kLineagePeriod = 120;
 
     constexpr int kSoftRoom = 240;
+
+    // a step from (x, y) to height yTo went through the teleport {x, y, y after it}
+    inline bool takesTeleport(std::array<float, 3> const& t, float x, float y, float yTo) {
+        return std::fabs(yTo - y) > 300.f && std::fabs(x - t[0]) < 60.f && std::fabs(y - t[1]) < 90.f && std::fabs(yTo - t[2]) < 90.f;
+    }
 
     struct Rung {
         int back;
@@ -2128,7 +2421,7 @@ namespace ap::sim::search_impl {
     int pressGapAt(SearchOptions const& opt, double tps);  // shortest time between two presses, in ticks
     inline uint8_t heldButtons(Game const& g) { return static_cast<uint8_t>((g.p1Btn ? 1 : 0) | (g.p2Btn ? 2 : 0)); }
     void polishResult(Game const& start, SearchOptions const& opt, int threads, SearchResult& result,
-                      std::atomic<bool> const* cancel);
+                      std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress = {});
 
     // the beam search with the archive search as its way out of dead ends (search_archive.cpp); `failed` is a beam search
     // of the same start that found no path, when there was one
@@ -2146,7 +2439,10 @@ namespace ap::sim::search_impl {
         std::atomic<bool> const* cancel;
         std::function<void(int, int)> const& progress;
         SearchResult finalResult;
-        double stuckSeconds = 0;  // above 0, run() comes back with `paused` after this long without a tick record
+        long stuckTicks = 0;      // above 0, run() comes back with `paused` after so many simulated ticks without a tick record
+        long recordSim = 0;
+        int recordRung = 0;       // highest rung tried since the record, kStuckRung of them must have failed first
+        static constexpr int kStuckRung = 3;
         bool paused = false;      // run() goes on where it stopped
 
         std::chrono::steady_clock::time_point startTime;
@@ -2303,6 +2599,7 @@ namespace ap::sim::search_impl {
         static constexpr int kTrapKiller = -14;
         std::vector<std::vector<float>> escapeKillsOf;
         std::vector<std::pair<float, float>> awayZones;
+        std::map<int, int> outsideDrops; // times restart points outside the level were dropped, per 1500 units of x
         std::vector<std::pair<float, float>> awayFreeZones;
         static constexpr float kAwayChainGap = 900.f;
         std::vector<std::pair<float, float>> flyOkZones;
@@ -2356,6 +2653,14 @@ namespace ap::sim::search_impl {
             float dy;
         };
         std::vector<BackPortal> backPortals;
+        std::vector<BackPortal> secretPortals;  // teleports out of the built level into an empty lane
+        // the ones not allowed now, as {x, y, y after it}
+        std::vector<std::array<float, 3>> closedTeleports() const {
+            std::vector<std::array<float, 3>> out;
+            if (secretPortalsOn)
+                for (BackPortal const& p : secretPortals) out.push_back({p.sx, p.sy, p.dy});
+            return out;
+        }
         struct DecisionZone {
             float x0;
             float x1;
@@ -2372,9 +2677,13 @@ namespace ap::sim::search_impl {
         void updateDecisionZones();
         size_t decisionCut(Game g, std::vector<uint8_t> const& prefix) const;
         bool backPortalsOn = true;
+        bool secretPortalsOn = true;
+        int secretPortalDeadEnds = 0;
         int backPortalDeadEnds = 0;
         static constexpr int kSeedLoopKiller = -18;
+        static constexpr int kSecretPortalKiller = -23;
         void findBackPortals();
+        void findSecretPortals();
         std::vector<std::vector<LoopZone>> loopZonesOf;
         std::vector<LoopZone> loopZones;
         struct TrapCorr {
@@ -2551,6 +2860,8 @@ namespace ap::sim::search_impl {
         std::vector<uint8_t> pathTo(int idx);
         int ancestorAt(int idx, size_t layer);
         std::vector<uint8_t> furthest;
+        int reportedTick = -1;  // of the last onRoute
+        std::chrono::steady_clock::time_point reportedAt;
         SearchResult finish(int bestIdx, bool success, std::string why);
         int bestOf(bool onlyCompleted);
         static int chkLevel();
@@ -2701,6 +3012,8 @@ namespace ap::sim::search_impl {
             bool const& prevObbFragile;
             float const& prevHaz;
             float const& prevSpeed;
+            uint8_t const& prevModeBit;
+            uint8_t const& prevModeBit2;  // 0 without a second player
             SmallVec<std::pair<int, bool>, 8>& openPortals;
             bool const& prevRotAmb;
             RingList const& prevRings1;
@@ -2729,6 +3042,7 @@ namespace ap::sim::search_impl {
             bool hold;
             bool isPress;
             Game* game;
+            PortalRule::Near portals;
             bool inEndZone;
             int cAway;
             Span cSpan;
@@ -2888,6 +3202,8 @@ namespace ap::sim::search_impl {
         Span anchorSpan;
         // the layer died soon after some kills: lets the next try through the places of those kills (revisits, flying exits, escapes, away zones)
         void allowKilledZones();
+        // removes the newest restart points whose states had all left the level already
+        auto dropOutsideRestarts() -> bool;
         // states sent back by a loop trigger: remembers the zones of those loops
         void findLoopImpasse();
         // the layer died soon after some portals: learns those portals as dead ends and restarts from before them

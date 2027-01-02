@@ -36,6 +36,7 @@ namespace ap::sim {
             if (Flow const flow = checkExhaustedDeadEnd(); flow != Flow::Next) return flow;
             noteSwiftStall();
             pickRung();
+            recordRung = std::max(recordRung, *rungOf);
             learnPortalGoals();
             findLiveAnchor();
             retryFromLive();
@@ -80,6 +81,20 @@ namespace ap::sim {
                 backPortalsOn = false;
                 if (debugOptions().check)
                     std::fprintf(stderr, "[loop] tick %d (x~%.0f) : dead end on the teleports that send the player back ; " "they are allowed again\n", tick, lastLiveX);
+            }
+        }
+        if (secretPortalsOn && !secretPortals.empty()) {
+            size_t nKills = 0;
+            size_t nSecret = 0;
+            for (auto const& v : killersOf) {
+                nKills += v.size();
+                for (int u : v)
+                    if (u == kSecretPortalKiller) ++nSecret;
+            }
+            if (nSecret > 0 && nSecret * 5 >= nKills && ++secretPortalDeadEnds >= 6) {
+                secretPortalsOn = false;
+                if (debugOptions().check)
+                    std::fprintf(stderr, "[secret] tick %d (x~%.0f) : no other way found ; the teleport past the level is allowed\n", tick, lastLiveX);
             }
         }
         if (revisitOn && tick - lastRevisitKillTick <= fourSeconds) {
@@ -137,8 +152,10 @@ namespace ap::sim {
             bool extended = false;
             bool chained = false;
             float const killX = std::max(lastAwayKillX, lastLiveX);
+            // Allowing more time outside comes second: the states may have left the level long before this dead end.
+            if (dropOutsideRestarts() && ++outsideDrops[static_cast<int>(killX / 1500.f)] <= 2) covered = chained = true;
             for (auto const& z : awayZones)
-                if (lastLiveX > z.second && lastLiveX <= z.second + kAwayChainGap && killX + 150.f > z.second) {
+                if (!covered && lastLiveX > z.second && lastLiveX <= z.second + kAwayChainGap && killX + 150.f > z.second) {
                     covered = true;
                     chained = true;
                     if (debugOptions().check)
@@ -218,6 +235,26 @@ namespace ap::sim {
             }
             std::fprintf(stderr, "\n");
         }
+    }
+
+    // Removes the newest restart points whose states had all left the level already: a restart from there can only
+    // fall further. Returns false if there were none, or if no older point is left to restart from.
+    auto SearchRun::dropOutsideRestarts() -> bool {
+        auto outside = [&](Soft const& s) {
+            return !s.states.empty() && std::ranges::all_of(s.states, [&](SoftState const& state) {
+                Game const& g = state.g;
+                return cues.presence.any(g, g.p1.x, g.p1.y, opt.awayRx, opt.awayRy) == 0;
+            });
+        };
+        size_t keep = soft.size();
+        while (keep > 0 && outside(soft[keep - 1])) --keep;
+        if (keep == soft.size() || keep == 0) return false;
+        if (debugOptions().check)
+            std::fprintf(stderr, "[off-level] tick %d (x~%.0f) : %zu restart point(s) already outside the level removed, back to tick %d\n",
+                         tick, lastLiveX, soft.size() - keep, soft[keep - 1].tick);
+        res.stats.softRestarts += static_cast<int>(soft.size() - keep);
+        soft.resize(keep);
+        return true;
     }
 
     // remembers that a portal was refuted by a dead end, to avoid retrying it too soon

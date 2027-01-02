@@ -11,7 +11,9 @@
 namespace ap {
 
     struct Settings {
-        int maxCps = 12;
+        // click limits of each player, never exceeded; the defaults are those of the Impossible Levels List
+        int maxCps = 16;
+        int maxStintRate = 48;  // of 5 clicks or more in a row, per second
         int beamWidth = 150;
         int timeLimit = 0;
 
@@ -20,6 +22,7 @@ namespace ap {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = true;
+        bool findSecretWays = false;  // never together with antiSecretWay
         bool swiftClicks = true;
         int maxPressesPerTick = 3;
 
@@ -38,7 +41,7 @@ namespace ap {
         double configuredTps() const;
         double effectiveTps() const;
 
-        // min ticks between two presses at the active TPS (exact 240 / maxCps at 240 TPS)
+        // ticks between two presses the search prefers at the active TPS (exact 240 / maxCps at 240 TPS)
         int minGapTicks() const {
             if (maxCps <= 0) return 1;
             double const tps = effectiveTps();
@@ -52,7 +55,10 @@ namespace ap {
     enum class Action { Menu, Live, Edit, Offline, Play, Export, Record, Count };
     char const* actionSettingKey(Action a);
     char const* actionLabel(Action a);
+    // the key of an action, or the name of its button on a phone
     std::string keyName(Action a);
+    // same for stopping it
+    std::string stopName(Action a);
     void refreshKeyNames();
 
     void resetSettingsToDefaults();

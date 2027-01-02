@@ -334,7 +334,7 @@ namespace ap::sim {
                 float const rot = o.rotX + (entry ? entry->rotAcc : 0.f) + off->rot;
                 float const rotMod = std::fmod(std::fabs(rot), 90.f);
                 if (o.useOuterOb || (entry && entry->outerOb) || rotated) {
-                    return objectObb(const_cast<Game&>(g).obj(idx)).boundingRect();
+                    return objectObbAtStartOffset(const_cast<Game&>(g).obj(idx)).boundingRect();
                 }
                 float width = sclX * o.width * o.sws;
                 float height = sclY * o.height * o.shs;
@@ -357,7 +357,7 @@ namespace ap::sim {
                 float const rot = o.rotX + entry->rotAcc;
                 float const rotMod = std::fmod(std::fabs(rot), 90.f);
                 if (o.useOuterOb || entry->outerOb || entry->rotated) {
-                    return objectObb(const_cast<Game&>(g).obj(idx)).boundingRect();
+                    return objectObbAtStartOffset(const_cast<Game&>(g).obj(idx)).boundingRect();
                 }
                 float width = entry->sclX * o.width * o.sws;
                 float height = entry->sclY * o.height * o.shs;
@@ -569,6 +569,8 @@ namespace ap::sim {
         return any;
     }
 
+    void trigMarkSideEffect() { tl_sideEffect = true; }
+
     // getScalePosDelta of the game: half the box size change since the scale was last saved
     void trigScalePosDelta(Game const& g, int idx, float& dx, float& dy) {
         dx = 0.f;
@@ -621,6 +623,13 @@ namespace ap::sim {
         if (auto* entry = dynOf(g, idx)) rot = entry->rotAcc;
         if (auto* off = trigAreaOff(g, idx)) rot += off->rot;
         return rot;
+    }
+
+    bool trigAreaTouched(Game const& g, int idx) {
+        if (trigAreaOff(g, idx)) return true;
+        if (!g.trig.on || g.trig.areaOffEmpty()) return false;
+        AreaOff const* off = g.trig.areaOff().find(idx);
+        return off && off->touched;
     }
 
     // true if a trigger rotated the object (or it must use its oriented box)

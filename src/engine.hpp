@@ -50,6 +50,8 @@ namespace ap {
         int stepCounter() const { return m_stepCounter; }
         // tick the next step will play
         int curStep() const { return m_curStep; }
+        // buttons the played macro holds in this tick, as the simulator takes them
+        uint8_t scriptButtons() const { return m_scriptButtons; }
         bool step();
         // true if the player died during the last step
         bool died() const { return m_died; }
@@ -113,6 +115,10 @@ namespace ap {
         static uint64_t resetSeed(PlayLayer* pl);
         static void alignRngAfterReset(PlayLayer* pl);
         static uint64_t attemptSeed(PlayLayer* pl);
+        // gives the reset that is running the simulator's seed, if s_seedNextReset asked for it
+        static void seedRunningReset();
+        static inline bool s_seedNextReset = false;
+        static inline bool s_resetSeeded = false;
         static inline bool s_rngAligned = false;
         static inline int s_simResetDraws = -1;
         static inline double s_simResetTotalTime = 0.0;
@@ -138,6 +144,8 @@ namespace ap {
 
         int m_stepCounter = 0;
         int m_curStep = 0;
+        uint8_t m_scriptButtons = 0;
+        uint8_t m_scriptHeld = 0;
 
         bool m_died = false;
         bool m_completed = false;

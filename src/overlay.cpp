@@ -2,6 +2,7 @@
 
 #include "overlay.hpp"
 
+#include "platform/platform.hpp"
 #include "settings.hpp"
 
 #include <algorithm>
@@ -13,6 +14,13 @@ namespace ap {
     CCDrawNode* Overlay::s_path = nullptr;
     CCLabelBMFont* Overlay::s_label = nullptr;
     int Overlay::s_pathSegments = 0;
+    sim::RoutePoints Overlay::s_route;
+    CCRect Overlay::s_routeArea;
+
+    namespace {
+        ccColor4F const kPathColor{0.25f, 0.95f, 0.35f, 0.9f};
+        float constexpr kPathRadius = 0.7f;
+    }
 
     // creates the path node and the status label in the level
     void Overlay::attach(PlayLayer* pl) {
@@ -46,8 +54,15 @@ namespace ap {
         bool const bottom = settings.statusCorner >= 2;
         s_label->setAnchorPoint({right ? 1.f : 0.f, bottom ? 0.f : 1.f});
         s_label->setAlignment(right ? kCCTextAlignmentRight : kCCTextAlignmentLeft);
-        float const x = right ? winSize.width - (bottom ? 6.f : 44.f) : 6.f;
-        float const y = bottom ? 4.f : winSize.height - 4.f;
+        float x = right ? winSize.width - (bottom ? 6.f : 44.f) : 6.f;
+        float y = bottom ? 4.f : winSize.height - 4.f;
+        if constexpr (platform::kTouch) {
+            // phones: larger, and clear of camera holes and round corners
+            auto const safe = geode::utils::getSafeAreaRect();
+            x = right ? std::min(x, safe.getMaxX() - 6.f) : std::max(x, safe.getMinX() + 6.f);
+            y = bottom ? std::max(y, safe.getMinY() + 4.f) : std::min(y, safe.getMaxY() - 4.f);
+            s_label->setScale(0.65f);
+        }
         s_label->setPosition({x, y});
         s_label->setVisible(settings.showStatus && s_label->getString() && *s_label->getString());
     }
@@ -56,6 +71,8 @@ namespace ap {
     void Overlay::detach() {
         s_path = nullptr;
         s_label = nullptr;
+        s_pathSegments = 0;
+        s_route.reset();
     }
 
     // changes the status text, skipped if it's the same
@@ -74,6 +91,40 @@ namespace ap {
             s_path->clear();
             s_pathSegments = 0;
         }
+        s_route.reset();
+    }
+
+    // draws the part of a whole route around the screen, again only for a new route or when the camera leaves that part
+    void Overlay::drawRoute(sim::RoutePoints const& points) {
+        if (!points) return clearPath();
+        if (!s_path) return;
+        auto const win = CCDirector::sharedDirector()->getWinSize();
+        CCPoint low = s_path->convertToNodeSpace({0.f, 0.f});
+        CCPoint high = low;
+        for (CCPoint const corner : {CCPoint{win.width, 0.f}, CCPoint{0.f, win.height}, CCPoint{win.width, win.height}}) {
+            CCPoint const p = s_path->convertToNodeSpace(corner);
+            low = CCPoint(std::min(low.x, p.x), std::min(low.y, p.y));
+            high = CCPoint(std::max(high.x, p.x), std::max(high.y, p.y));
+        }
+        if (s_route == points && low.x >= s_routeArea.getMinX() && high.x <= s_routeArea.getMaxX() &&
+            low.y >= s_routeArea.getMinY() && high.y <= s_routeArea.getMaxY()) return;
+        float const marginX = high.x - low.x;
+        float const marginY = high.y - low.y;
+        s_route = points;
+        s_routeArea = CCRect(low.x - marginX, low.y - marginY, 3.f * marginX, 3.f * marginY);
+        s_path->clear();
+        s_path->setVisible(true);
+        s_pathSegments = 0;
+        auto const inside = [](sim::RoutePoint const& p) {
+            return p.x >= s_routeArea.getMinX() && p.x <= s_routeArea.getMaxX() && p.y >= s_routeArea.getMinY() && p.y <= s_routeArea.getMaxY();
+        };
+        for (size_t i = 0; i + 1 < points->size(); ++i) {
+            auto const& a = (*points)[i];
+            auto const& b = (*points)[i + 1];
+            if (!inside(a) && !inside(b)) continue;
+            s_path->drawSegment({a.x, a.y}, {b.x, b.y}, kPathRadius, kPathColor);
+            ++s_pathSegments;
+        }
     }
 
     // shows or hides the path
@@ -88,7 +139,7 @@ namespace ap {
         static std::vector<cocos2d::CCPoint> s_last;
         static int s_lastFrom = -1;
         static cocos2d::CCDrawNode* s_lastNode = nullptr;
-        bool const same = s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 && s_last.size() == points.size() &&
+        bool const same = !s_route && s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 && s_last.size() == points.size() &&
                         std::equal(points.begin(), points.end(), s_last.begin(), [](cocos2d::CCPoint const& a, cocos2d::CCPoint const& b) {
             return a.x == b.x && a.y == b.y;
         });
@@ -96,6 +147,7 @@ namespace ap {
             s_path->setVisible(true);
             return;
         }
+        s_route.reset();
         s_last = points;
         s_lastFrom = fromStep;
         s_lastNode = s_path;
@@ -103,9 +155,8 @@ namespace ap {
         s_path->setVisible(true);
         s_pathSegments = 0;
         if (points.size() < 2) return;
-        ccColor4F const green{0.25f, 0.95f, 0.35f, 0.9f};
         for (size_t i = 0; i + 2 < points.size(); i += 2) {
-            s_path->drawSegment(points[i], points[i + 2], 0.7f, green);
+            s_path->drawSegment(points[i], points[i + 2], kPathRadius, kPathColor);
             ++s_pathSegments;
         }
     }

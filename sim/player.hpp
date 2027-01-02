@@ -206,7 +206,8 @@ namespace ap::sim {
         bool isSecondPlayer = false;
 
         // inline/flex containers
-        SmallVec<int, 8> potentialSlopes;
+        // stacked slope blocks can put more than 20 of them under one player
+        SmallVec<int, 32> potentialSlopes;
 
         // remembers a slope the player may collide with this tick
         void addPotentialSlope(int uid) { potentialSlopes.insert(uid); }

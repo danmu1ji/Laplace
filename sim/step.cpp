@@ -281,22 +281,25 @@ namespace ap::sim {
     }
 
     // teleport portals, orbs and triggers: position, gravity, then velocity redirect or static force
-    void teleportPlayer(Game& g, GObj object, Player& p) {
+    // remappedGroup: target group after the remap of the spawn that fired a teleport trigger, -1 = the object's own
+    void teleportPlayer(Game& g, GObj object, Player& p, int remappedGroup) {
         p.wasTeleported = true;
         ++p.tpCount;
         int const id = object.o->id;
         ObjTrig const& ot = g.world->trigOf(*object.o);
+        int const targetGroup = remappedGroup >= 0 ? remappedGroup : ot.targetGroup;
         GObj target = ot.tpOrange ? g.objByUid(ot.tpOrange) : GObj{};
         float yOffset = ot.tpYOffset;
         if (target) yOffset = target.o->startY - object.o->startY;
         bool teleported = false;
-        if (!target && ot.targetGroup > 0) {
-            auto const& group = g.world->allOfGroup(ot.targetGroup);
+        if (!target && targetGroup > 0) {
+            auto const& group = g.world->allOfGroup(targetGroup);
             if (group.size() == 1)
                 target = g.obj(group[0]);
             else if (group.size() > 1 && g.world->tpRngKnown) {
-                g.tpRng = Game::rngNext(g.tpRng);
-                float random = static_cast<float>((g.tpRng >> 16) & 0x7fffu) / 32767.f;
+                auto& state = g.world->tpRngShared ? g.rng : g.tpRng;
+                state = Game::rngNext(state);
+                float random = static_cast<float>((state >> 16) & 0x7fffu) / 32767.f;
                 if (random == 1.f) random = 0.f;
                 size_t const pick = static_cast<size_t>(
                         static_cast<int>(static_cast<float>(static_cast<int>(group.size())) * random));
@@ -594,7 +597,7 @@ namespace ap::sim {
 
     // kills the player, unless noclip
     void destroyPlayer(Game& g, Player& p, GObj object) {
-        if (g.noclip) return;
+        if (g.noclip || (g.ghost != 0 && g.ghost == (&p == &g.p2 ? 2 : 1))) return;
         if (g.p1.isLocked) return;
         if (g.playerDied) return;
         g.playerDied = true;
@@ -884,6 +887,10 @@ namespace ap::sim {
     // resets the game to the level start
     void Game::reset() {
         objState.clear();
+        offsetShift.clear();
+        drawnLarger.clear();
+        enterEffect.clear();
+        enterCustom.clear();
         objStateHashVal = 0;
         objStateHashValid = true;
         objCold.reset();
@@ -1309,6 +1316,14 @@ namespace ap::sim {
         return out;
     }
 
+    // length of a whole or half step without the float rounding of dt
+    static double exactStepSeconds(World const& world, float timeWarp, double rounded) {
+        double const whole = static_cast<double>(std::min(timeWarp, 1.f)) / world.tps;
+        if (std::fabs(rounded - whole) < 1e-8) return whole;
+        if (std::fabs(rounded - whole * 0.5) < 1e-8) return whole * 0.5;
+        return rounded;
+    }
+
     // one physics step: inputs, triggers, players, collisions, rotation, camera
     void stepTickDt(Game& g, uint8_t buttons, float dt, bool betweenSteps) {
         EventGameScope const evScope(&g);
@@ -1318,7 +1333,8 @@ namespace ap::sim {
         g.hazGap = 1e9f;
         g.rotAmb = false;
         double const dSec = static_cast<double>(dt) / 60.0;
-        g.levelTime += static_cast<double>(static_cast<float>(dSec));
+        // the game adds the step length as a double (GJBaseGameLayer::update), so 24 steps of 1/240 stay within its 0.1f
+        g.levelTime += g.world ? exactStepSeconds(*g.world, g.timeWarp, dSec) : dSec;
         g.time2 += dSec / static_cast<double>(g.timeWarp > 0.f ? g.timeWarp : 1.f);
         g.p1.totalTime = g.levelTime;
         g.p2.totalTime = g.levelTime;
@@ -1423,6 +1439,7 @@ namespace ap::sim {
             }
         }
         if (g.cam.on && !g.playerDied && (!betweenSteps || (g.halfTicks & 1) == 1)) cameraUpdate(g, betweenSteps ? dt * 2.f : dt);
+        if (!g.drawnLarger.items.empty()) updateDrawnPortals(g);
         if (!g.died && g.world && g.p1.x >= g.world->length - 300.f / (g.cameraZoom > 0.f ? std::max(g.cameraZoom, 0.4f) : 1.f))
             g.completed = true;
         if (g.mirrorT != 0.f && g.mirrorT != 1.f) {

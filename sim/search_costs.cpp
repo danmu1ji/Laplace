@@ -418,7 +418,7 @@ namespace ap::sim {
 
         // penalty for passing portals without taking them: every speed and game mode portal, even one that would change
         // nothing; other portals only when they matter and were walled off or out of reach
-        int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt) {
+        int antiSecretBypassCost(Game const& g, float prevX, Cues const& cues, SearchOptions const& opt, float* missedMode) {
             if (cues.passX.empty() || g.p1.isSideways || g.isPlatformer || (g.world->twoPlayer && g.isDualMode))
                 return 0;
             float const nowX = g.p1.x;
@@ -465,7 +465,10 @@ namespace ap::sim {
                             break;
                         }
                     }
-                    if (!siblingTaken) cost += std::max(200, opt.missedPortalCost * 2);
+                    if (siblingTaken) continue;
+                    cost += std::max(200, opt.missedPortalCost * 2);
+                    // a game mode left out is a part of the level left out
+                    if (missedMode && anyEffect && !c.speed && !c.dyn && dy < 300.f) *missedMode = it->first;
                 }
             }
             return cost;

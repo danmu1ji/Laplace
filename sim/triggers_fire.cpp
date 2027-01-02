@@ -283,7 +283,7 @@ namespace ap::sim {
                 auto const& baseAnim = w.kfAnims[static_cast<size_t>(first + a)];
                 if (baseAnim.e.empty()) continue;
                 int const target = trigTarget ? trigOfObj(g, o).targetGroup : baseAnim.target;
-                if (!baseAnim.spawns && !w.relevantGroup(target)) continue;
+                if (!baseAnim.spawns && !w.moveNodes && !w.relevantGroup(target)) continue;
                 uint64_t dynKey = 0;
                 if (baseAnim.dynKeys) {
                     std::vector<World::KfKeyState> states(baseAnim.keys.size());
@@ -801,7 +801,7 @@ namespace ap::sim {
             break;
         }
         case 3022:
-            teleportPlayer(g, GObj{&o, &g, idx}, g.p1);
+            teleportPlayer(g, GObj{&o, &g, idx}, g.p1, remapForActivation(g, idx, trigOfObj(g, o).targetGroup));
             break;
         case 1917:
             if (!g.p1.isPlatformer) doReversePlayer(g, g.p1, !g.p1.isGoingLeft);
@@ -949,6 +949,10 @@ namespace ap::sim {
                 g.p2.gravityMod = trigOfObj(g, o).gravityValue;
             break;
         default:
+            if (o.enterTrigger) {
+                tl_sideEffect = true;
+                fireEnterEffect(g, idx);
+            }
             break;
         }
     }
@@ -983,7 +987,7 @@ namespace ap::sim {
                 it->second = stamp | (it->second & 1);
         }
         if (!o.touchTriggered) return;
-        if (!hasSimEffect(o.id)) return;
+        if (!hasSimEffect(o)) return;
         int const playerId = o.singlePTouch ? 0 : p.uniqueID;
         auto const key = std::make_pair(o.uid, playerId);
         bool const touching = g.activatedObjectIDs.count(key) != 0;

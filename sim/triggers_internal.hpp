@@ -25,6 +25,8 @@
 #include "crtsort.hpp"
 #include "triggers.hpp"
 #include "camera.hpp"
+#include <bit>
+#include "game_build.hpp"
 #include "msvc_sort.hpp"
 
 namespace ap::sim::trigger_impl {
@@ -54,7 +56,7 @@ namespace ap::sim::trigger_impl {
     }
 
     // true once the level has a player part (thread safe read)
-    inline bool pBornOf(World const& w) { return std::atomic_ref<bool>(w.pBorn).load(std::memory_order_acquire); }
+    inline bool pBornOf(World const& w) { return w.pBorn.load(); }
 
     // player groups / objects of g, or nullptr
     inline PSet const* psetOf(Game const& g) {
@@ -705,6 +707,45 @@ namespace ap::sim::trigger_impl {
         list.push_back(e);
     }
 
+    // same for the unordered_map of libc++: the hash is the key itself, new elements go to the front of their bucket or
+    // of the whole list, and a rehash moves the elements of a bucket together
+    template <class T, class KeyOf>
+    void libcxxHashInsert(std::vector<T>& list, uint32_t& buckets, T const& e, KeyOf key) {
+        auto bucketOf = [&](T const& item) {
+            size_t const hash = static_cast<size_t>(key(item));
+            return std::has_single_bit(buckets) ? hash & (buckets - 1) : hash % buckets;
+        };
+        auto nextPrime = [](size_t n) {
+            auto prime = [](size_t v) {
+                for (size_t d = 2; d * d <= v; ++d)
+                    if (v % d == 0) return false;
+                return v >= 2;
+            };
+            while (!prime(n)) ++n;
+            return n;
+        };
+        if (list.empty()) buckets = 0;  // libc++ starts without buckets, the field of an empty list is free for that
+        if (size_t const newSize = list.size() + 1; buckets == 0 || newSize > buckets) {
+            bool const keepPowers = buckets > 2 && std::has_single_bit(buckets);
+            size_t count = std::max<size_t>(2 * size_t{buckets} + (keepPowers ? 0 : 1), newSize);
+            if (count == 1) count = 2;
+            else if (!std::has_single_bit(count)) count = nextPrime(count);
+            buckets = static_cast<uint32_t>(count);
+            std::vector<T> order;
+            order.reserve(newSize);
+            for (T const& item : list) {
+                size_t const bucket = bucketOf(item);
+                auto const head = std::find_if(order.begin(), order.end(), [&](T const& o) { return bucketOf(o) == bucket; });
+                bool const follows = !order.empty() && bucketOf(order.back()) == bucket;
+                order.insert(follows ? order.end() : head, item);
+            }
+            list = std::move(order);
+        }
+        size_t const bucket = bucketOf(e);
+        auto const head = std::find_if(list.begin(), list.end(), [&](T const& o) { return bucketOf(o) == bucket; });
+        list.insert(head == list.end() ? list.begin() : head, e);
+    }
+
     void createTimer(Game& g, int id, double start, double target, bool stopEnabled, bool running, bool dontOverride, float mod, bool ignoreTW, int group, RemapKeys const* keys, int uid, int control);
 
     void updateTimer(Game& g, int id, double value);
@@ -1239,7 +1280,7 @@ namespace ap::sim::trigger_impl {
                 bits64(a.sx) == bits64(b.sx) && bits64(a.sy) == bits64(b.sy) && bits64(a.pdx) == bits64(b.pdx) &&
                 bits64(a.pdy) == bits64(b.pdy) && bits64(a.psx) == bits64(b.psx) && bits64(a.psy) == bits64(b.psy) &&
                 a.stamp == b.stamp && a.latchStamp == b.latchStamp && a.latch == b.latch && a.sclOn == b.sclOn &&
-                a.psclOn == b.psclOn;
+                a.psclOn == b.psclOn && a.touched == b.touched;
     }
 
     inline bool spOk(MemoEntry const& e) {
@@ -1682,7 +1723,7 @@ namespace ap::sim::trigger_impl {
 
     Aff tfWorld(float cx, float cy, double fxN, double fxO, double fyN, double fyO, float rotT, float centerRot);
 
-    void tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff);
+    bool tfObj(Obj const& o, ObjDyn& d, Aff const& P, float cx, float cy, float pdx, float pdy, bool onlyMove, float rotOff);
 
     // scale without a center: scale += scale * ratio - scale
     inline void tfScaleNoCenter(ObjDyn& d, double rx, double ry) {

@@ -1,6 +1,8 @@
 // Long search: which search runs next, from where and with which settings, the routes kept, and the checkpoint file.
 
+#include "thread.hpp"
 #include "campaign.hpp"
+#include "search_internal.hpp"
 #include "swift.hpp"
 
 #include <algorithm>
@@ -38,10 +40,12 @@ namespace ap::sim {
         constexpr double kMarkSeconds = 0.5;
         constexpr double kBeamSlice = 45.0;
         constexpr double kBeamFirst = 15.0;
+        constexpr double kBeamStall = 4.0;          // without progress the first run at a wall ends after this, each next one after twice that
         constexpr double kArchiveSlice = 20.0;
         constexpr double kLeastCost = 5.0;
         constexpr double kArchiveSliceMax = 240.0;
-        constexpr int kArchiveLife = 4;             // failed runs before the archive is built again another way
+        constexpr double kBriefSlice = 50.0;        // runs of an archive that does not live long, and how many it gets
+        constexpr int kBriefRuns = 2;
 
         struct Hash {
             uint64_t v = 0xcbf29ce484222325ull;
@@ -119,12 +123,13 @@ namespace ap::sim {
         return h.v;
     }
 
-    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps) {
+    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps, bool secretWays) {
         World const& w = *start.world;
         std::string name = w.levelId > 0 ? std::to_string(w.levelId) : "local-" + hex(campaignLevelHash(start));
         long long const ms = milli(tps > 0 ? tps : w.tps);
         name += "@" + std::to_string(ms / 1000);
         if (ms % 1000) name += "." + std::to_string(1000 + ms % 1000).substr(1);
+        if (secretWays) name += "-secret";
         return dir / (name + ".campaign");
     }
 
@@ -301,7 +306,7 @@ namespace ap::sim {
                 result.started = true;
                 result.alreadyComplete = m_routes.front().completed;
                 {
-                    std::jthread const helper([this](std::stop_token stop) { watch(stop); });
+                    Watcher const helper(*this);
                     while (!m_routes.front().completed && !stopped()) slice();
                 }
                 save();
@@ -331,13 +336,16 @@ namespace ap::sim {
             double m_progressAt = 0;      // elapsed time of the last progress
             double m_progressDepth = 0;
             double m_rate = 0;
+            std::vector<uint8_t> m_runRoute;  // best of the beam run that works, when it is further than the routes
+            float m_runX = 0.f;
             bool m_archiveRuns = false;
             std::string m_saveError;
 
             bool m_wentBack = false;      // some route went back in x: from now on only ticks tell how far a route is
             std::vector<Game> m_snaps;    // states of the best route every m_snapTicks
             std::unique_ptr<ArchiveSearch> m_archive;
-            int m_archiveBuild = -1;
+            int m_archiveBuild = 0;
+            bool m_manyPhases = false;  // several speed change timings open at this wall
             long long m_archiveSteps = 0;  // steps of m_archive already counted
             std::atomic<bool> m_archiveStop{false};  // cancelled, or past the wall: the beam is faster from there
 
@@ -350,10 +358,27 @@ namespace ap::sim {
             void say(std::string const& text) const { if (m_opt.log) m_opt.log(text); }
 
             // how far a route is, in seconds of level
-            double depth(Route const& r) const {
-                if (r.completed) return 1e9;
-                return m_state.byTick ? static_cast<double>(r.inputs.size()) / m_tps
-                                : static_cast<double>(r.x - m_start.p1.x) / kUnitsPerSecond;
+            double depth(Route const& r) const { return r.completed ? 1e9 : depth(r.inputs.size(), r.x); }
+            double depth(size_t ticks, float x) const {
+                return m_state.byTick ? static_cast<double>(ticks) / m_tps : static_cast<double>(x - m_start.p1.x) / kUnitsPerSecond;
+            }
+
+            // under m_mx
+            void noteProgress(double d) {
+                if (d <= m_progressDepth + 0.1) return;
+                m_progressDepth = d;
+                m_progressAt = m_elapsedBefore + session();
+            }
+
+            // the furthest route of the beam while it runs: shown now, kept when the run ends
+            void runReached(std::vector<uint8_t> inputs, float x) {
+                double const d = depth(inputs.size(), x);
+                if (d <= depth(m_routes.front()) || (!m_runRoute.empty() && d <= depth(m_runRoute.size(), m_runX))) return;
+                if (m_opt.onRoute) m_opt.onRoute(inputs);
+                std::lock_guard<std::mutex> const lock(m_mx);
+                m_runRoute = std::move(inputs);
+                m_runX = x;
+                noteProgress(d);
             }
 
             uint32_t mark(Game const& g) const {
@@ -439,11 +464,9 @@ namespace ap::sim {
                 {
                     std::lock_guard<std::mutex> const lock(m_mx);
                     m_routes = std::move(kept);
-                    if (double const d = depth(m_routes.front()); d > m_progressDepth + 0.1) {
-                        m_progressDepth = d;
-                        m_progressAt = m_elapsedBefore + session();
-                    }
+                    noteProgress(depth(m_routes.front()));
                 }
+                if (newBest && m_opt.onRoute) m_opt.onRoute(m_routes.front().inputs);
                 if (newBest) rebuildSnaps(same);
             }
 
@@ -491,8 +514,12 @@ namespace ap::sim {
                 }
                 if (result.load != CheckpointLoad::Ok) return false;
                 std::vector<Route> routes;
+                // the rules may have become stricter since: only the part within them is used
+                SwiftRules const rules(m_opt.swift, m_tps, m_opt.beam.maxCps, m_opt.beam.maxRate);
                 for (auto const& inputs : saved.routes) {
-                    auto r = measure(inputs);
+                    size_t ok = ticksWithinRules(inputs, rules, 0, true);
+                    if (m_opt.beam.antiSecretWay && !m_opt.beam.findSecretWays) ok = std::min(ok, search_impl::ticksWithPortals(m_start, inputs, false));
+                    auto r = measure({inputs.begin(), inputs.begin() + static_cast<long>(ok)});
                     if (!r) {
                         result.error = "stopped while loading";
                         return false;
@@ -502,13 +529,13 @@ namespace ap::sim {
                 bool const whole = saved.routes.empty() || (routes.front().inputs.size() == saved.routes.front().size() &&
                                                             routes.front().completed == saved.completed);
                 if (!whole) {
-                    // another simulator version or start state: go on with what still replays, but keep the file
+                    // another simulator version or start state, or stricter rules: go on with what still replays, but keep the file
                     std::filesystem::path moved;
                     if (!setCheckpointAside(m_opt.file, &moved)) {
                         result.error = "the saved route no longer replays and its checkpoint cannot be renamed";
                         return false;
                     }
-                    say("the saved route replays only up to tick " + std::to_string(routes.front().inputs.size()) + " of " +
+                    say("the saved route can only be used up to tick " + std::to_string(routes.front().inputs.size()) + " of " +
                         std::to_string(saved.routes.front().size()) + "; old checkpoint kept as " + moved.filename().string());
                 }
                 saved.routes.clear();
@@ -577,6 +604,7 @@ namespace ap::sim {
                 o.priorInputs = inputs;
                 // a short first run, so that there is soon something to show and to save
                 o.timeLimit = std::max(0.1, std::min(m_routes.front().inputs.empty() && n == 0 ? kBeamFirst : kBeamSlice, left()));
+                if (kBeamStall * std::exp2(n) < kBeamSlice) o.stallSeconds = kBeamStall * std::exp2(n);
                 o.beamWidth = m_opt.beam.beamWidth << std::min(n / round, 3);
                 int const roomFor = static_cast<int>(std::min<size_t>(m_opt.memoryMb * 8, 1 << 20));
                 o.maxBeamWidth = std::max(o.beamWidth, std::min(std::max(o.beamWidth * 16, 6400), roomFor));
@@ -587,23 +615,72 @@ namespace ap::sim {
                 o.tieSalt = n == 0 ? 0 : m_opt.seed * 1000003u + static_cast<uint64_t>(m_state.walls) * 1009u + static_cast<uint64_t>(n);
                 if (n % 4 == 2) o.pressCost = 0;
                 if (n % 4 == 3) o.minPressGap = std::max(1, o.minPressGap / 4);
-                if (n >= 4 && n % 2 == 1) o.antiSecretWay = false;
+                o.onRoute = [&](std::vector<uint8_t> const& tail, float x) {
+                    std::vector<uint8_t> whole = inputs;
+                    whole.insert(whole.end(), tail.begin(), tail.end());
+                    runReached(std::move(whole), x);
+                };
                 SearchResult const found = searchPath(from, o, m_cancel);
                 inputs.insert(inputs.end(), found.inputs.begin(), found.inputs.end());
                 if (auto r = measure(inputs, true)) {
+                    // the run may have ended on a route that is not its furthest
+                    if (!m_runRoute.empty() && depth(m_runRoute.size(), m_runX) > depth(*r))
+                        if (auto shown = measure(m_runRoute, true); shown && depth(*shown) > depth(*r)) r = std::move(shown);
                     bool const further = depth(*r) > depth(m_routes.front());
                     add({std::move(*r)});
+                    {
+                        std::lock_guard<std::mutex> const lock(m_mx);
+                        m_runRoute.clear();
+                    }
                     if (further && m_archive && !cancelled()) m_archive->addRoute(m_routes.front().inputs);
                 }
                 return found.stats.ticksSimulated;
             }
 
-            // The archive keeps its states between runs. When a wall outlasts kArchiveLife runs it is built again: with a
-            // new seed, from routes cut further back, with swifts the other way, or from nothing.
+            // The tick one second before the route meets its speed change `count` from the end. In auto scroll that one fixes
+            // where the ticks fall on all that follows: a gap that no tick falls into can only be passed by going back to it.
+            size_t beforeSpeedChange(std::vector<uint8_t> const& inputs, int count) const {
+                std::vector<size_t> changes;
+                Game g = m_start;
+                float speed = g.p1.playerSpeed;
+                for (size_t t = 0; t < inputs.size() && !g.died; ++t) {
+                    stepTick(g, inputs[t]);
+                    if (std::exchange(speed, g.p1.playerSpeed) != g.p1.playerSpeed) changes.push_back(t);
+                }
+                if (changes.size() < static_cast<size_t>(count)) return 0;
+                size_t const at = changes[changes.size() - static_cast<size_t>(count)];
+                return at - std::min(at, static_cast<size_t>(m_tps));
+            }
+
+            // Which archive works after n failed runs at a wall, and for how long. Its luck differs a lot from one to the next:
+            // most walls fall within a minute or two to a new one that starts a little before them, or not for hours to an old
+            // one. So after the first there are mostly short-lived ones, and a long one every fourth time.
+            struct Turn {
+                int build = 0;
+                double seconds = 0;
+                bool brief = false;
+            };
+            static Turn archiveTurn(int n, bool manyPhases) {
+                if (n < 3) return {0, kArchiveSlice * std::exp2(n), false};
+                n -= 3;
+                int const longRuns = manyPhases ? 6 : 3;
+                int const round = 3 * kBriefRuns + longRuns;
+                int const at = n % round;
+                int const first = 1 + n / round * 4;
+                if (at < 3 * kBriefRuns) return {first + at / kBriefRuns, kBriefSlice, true};
+                return {first + 3, kArchiveSliceMax, false};
+            }
+
+            // The archive keeps its states between runs. When a wall outlasts its turn it is built again: with a new seed, from
+            // routes cut further back or to before a speed change, and the long ones with swifts the other way or from nothing.
             long long archiveSlice() {
                 int const n = m_state.fails[Archive];
-                int const build = n / kArchiveLife;
-                if (!m_archive || (build != m_archiveBuild && n > 0)) {
+                if (n == 0) m_archiveBuild = 0;  // the one that passed the last wall, if there is one
+                if (n <= 3) m_manyPhases = m_archive && m_archive->openPhases().size() > 1;
+                Turn const turn = archiveTurn(n, m_manyPhases);
+                int const build = turn.build;
+                int const longOnes = turn.brief ? 0 : build / 4;
+                if (!m_archive || build != m_archiveBuild) {
                     m_archive.reset();
                     m_archiveSteps = 0;
                     ArchiveOptions o;
@@ -612,20 +689,28 @@ namespace ap::sim {
                     o.memoryMb = std::max<size_t>(64, m_opt.memoryMb * 6 / 10);
                     o.seed = m_opt.seed + static_cast<uint64_t>(m_state.walls) * 101u + static_cast<uint64_t>(build);
                     o.swift = m_opt.swift;
-                    if (build % 4 == 2) o.swift.on = false;
-                    o.maxCps = swiftRulesOf(m_opt.beam, m_tps).maxCps;
+                    if (longOnes % 3 == 1) o.swift.on = false;
+                    o.maxCps = m_opt.beam.maxCps;
+                    o.antiSecretWay = m_opt.beam.antiSecretWay && !m_opt.beam.findSecretWays;
+                    o.payTolls = o.keepLane = !m_opt.beam.findSecretWays;
+                    o.soloPortals = build == 0;
+                    o.maxRate = m_opt.beam.maxRate;
                     o.threadInit = m_opt.threadInit;
                     m_archive = std::make_unique<ArchiveSearch>(m_start, o);
-                    if (build % 4 != 3)
+                    if (longOnes == 0 || longOnes % 3 != 2)
                         for (Route const& r : m_routes) {
                             if (stopped()) return 0;
                             size_t cut = 0;
-                            if (build % 4 == 1) cut = static_cast<size_t>(5.0 * std::exp2(std::min(build, 12)) * m_tps);
+                            int const at = (build - 1) % 4;
+                            int const round = (build - 1) / 4;
+                            if (longOnes > 0) cut = static_cast<size_t>(4.0 * std::exp2(std::min(4 + longOnes, 10)) * m_tps);
+                            else if (build > 0 && at == 1) cut = r.inputs.size() - beforeSpeedChange(r.inputs, 1 + round % 4);
+                            else if (build > 0) cut = static_cast<size_t>(4.0 * std::exp2(std::min(at + round, 12)) * m_tps);
                             m_archive->addRoute({r.inputs.begin(), r.inputs.end() - static_cast<long>(std::min(cut, r.inputs.size()))});
                         }
                 }
                 m_archiveBuild = build;
-                double const seconds = std::max(0.1, std::min({kArchiveSlice * std::exp2(std::min(n, 10)), kArchiveSliceMax, left()}));
+                double const seconds = std::max(0.1, std::min(turn.seconds, left()));
 
                 // the furthest route is kept while it runs, so that a crash can't lose a long run
                 std::mutex callback;
@@ -670,9 +755,10 @@ namespace ap::sim {
                 s.elapsed = m_elapsedBefore + session();
                 s.sinceProgress = std::max(0.0, s.elapsed - m_progressAt);
                 float const length = m_start.world->length;
-                s.percent = best.completed ? 100.0 : length > 0.f ? std::clamp(100.0 * best.x / length, 0.0, 99.99) : 0.0;
-                s.tick = static_cast<int>(best.inputs.size());
-                s.x = best.x;
+                bool const run = !m_runRoute.empty() && depth(m_runRoute.size(), m_runX) > depth(best);
+                s.tick = static_cast<int>(run ? m_runRoute.size() : best.inputs.size());
+                s.x = run ? m_runX : best.x;
+                s.percent = best.completed ? 100.0 : length > 0.f ? std::clamp(100.0 * s.x / length, 0.0, 99.99) : 0.0;
                 s.walls = m_state.walls;
                 s.routes = static_cast<int>(m_routes.size());
                 s.steps = m_state.steps;
@@ -699,26 +785,48 @@ namespace ap::sim {
                 m_saveError = std::move(error);
             }
 
-            // reports the progress and writes the checkpoints
-            void watch(std::stop_token stop) {
+            // reports the progress and writes the checkpoints, until stop is set
+            void watch(std::mutex& mx, std::condition_variable& wake, bool const& stop) {
                 if (m_opt.threadInit) m_opt.threadInit();
-                std::mutex mx;
-                std::condition_variable_any wake;
                 double saved = session();
                 double told = saved;
-                while (!stop.stop_requested()) {
-                    std::unique_lock<std::mutex> lock(mx);
-                    wake.wait_for(lock, stop, std::chrono::milliseconds(100), [] { return false; });
-                    if (stop.stop_requested()) break;
+                std::unique_lock<std::mutex> lock(mx);
+                while (!wake.wait_for(lock, std::chrono::milliseconds(100), [&] { return stop; })) {
+                    lock.unlock();
                     if (cancelled()) m_archiveStop = true;
-                    if (session() - told < 1.0) continue;
-                    told += 1.0;
-                    if (m_opt.progress) m_opt.progress(status());
-                    if (session() - saved < m_opt.saveSeconds) continue;
-                    save();
-                    saved = session();
+                    if (session() - told >= 1.0) {
+                        told += 1.0;
+                        if (m_opt.progress) m_opt.progress(status());
+                        if (session() - saved >= m_opt.saveSeconds) {
+                            save();
+                            saved = session();
+                        }
+                    }
+                    lock.lock();
                 }
             }
+
+            // runs watch on its own thread while it lives (std::jthread is missing in the NDK's and Apple's libc++)
+            class Watcher {
+            public:
+                explicit Watcher(Campaign& campaign) : m_thread([this, &campaign] { campaign.watch(m_mx, m_wake, m_stop); }) {}
+                ~Watcher() {
+                    {
+                        std::lock_guard<std::mutex> const lock(m_mx);
+                        m_stop = true;
+                    }
+                    m_wake.notify_all();
+                    m_thread.join();
+                }
+                Watcher(Watcher const&) = delete;
+                Watcher& operator=(Watcher const&) = delete;
+
+            private:
+                std::mutex m_mx;
+                std::condition_variable m_wake;
+                bool m_stop = false;
+                Thread m_thread;
+            };
         };
     }
 

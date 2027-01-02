@@ -122,6 +122,8 @@ namespace ap::sim {
         bool const prevObbFragile = parentGame->obbGap < opt.fragileObbGap;
         float const prevHaz = parentGame->hazGap;
         float const prevSpeed = parentGame->p1.playerSpeed;
+        uint8_t const prevModeBit = modeBitOf(parentGame->p1);
+        uint8_t const prevModeBit2 = parentGame->isDualMode ? modeBitOf(parentGame->p2) : uint8_t{0};
         SmallVec<std::pair<int, bool>, 8> openPortals;
         openClusters(*parentGame, prevX, cues, openPortals);
         bool const prevRotAmb = parentGame->rotAmb;
@@ -142,8 +144,8 @@ namespace ap::sim {
         for (int buttons = 0; buttons < (twoButtons ? 4 : 2); ++buttons) {
             if ((buttons & 1) && !canPress) continue;
             if ((buttons & 2) && !canPress2) continue;
-            if (swiftRules.on && (((buttons & 1) && !holdingBefore && !parent.meters[0].allows(tick, 1, false, swiftRules)) ||
-                                  ((buttons & 2) && !holding2Before && !parent.meters[1].allows(tick, 1, false, swiftRules))))
+            if (((buttons & 1) && !holdingBefore && !parent.meters[0].allows(tick, 1, false, swiftRules)) ||
+                ((buttons & 2) && !holding2Before && !parent.meters[1].allows(tick, 1, false, swiftRules)))
                 continue;
             acts[nActs++] = static_cast<uint8_t>(buttons);
         }
@@ -265,7 +267,7 @@ namespace ap::sim {
                     nSpan,         parentOwner,    prevX,         prevY,         prevY2,          prevTp1,         prevTp2,
                     prevItemChanges, persistWatch, prevPersist,   prevTraps,       itemV0,
                     paceV0,        monoV0,         countV0,        needMask,      prevObbFragile,  prevHaz,
-                    prevSpeed,     openPortals,    prevRotAmb,    prevRings1,      prevRings2,
+                    prevSpeed,     prevModeBit,    prevModeBit2,  openPortals,    prevRotAmb,    prevRings1,      prevRings2,
                     nRing,         nRing2,         acts,          nActs,           segMode,
                     minSeg,        relItemDelta,   deadTakenP,    deadChoiceP,     touchAvoidP};
         if (!choiceObjs.empty()) {
@@ -333,6 +335,7 @@ namespace ap::sim {
             c.game = wk.arena.alloc();
             *c.game = *pn.parentGame;
         }
+        cues.portals.look(*c.game, c.portals);
         stepTick(*c.game, c.act);
         ++wk.nSteps;
         if (c.act == 0) pn.relItemDelta = c.game->itemChanges - pn.prevItemChanges;
@@ -568,6 +571,18 @@ namespace ap::sim {
                 (escapeKill > 0 || opt.escapeCost > 0) && !c.game->died && !c.game->isPlatformer && !c.inEndZone && !dual2P;
         bool const roofOn = opt.escapeRoofCost > 0 && !c.game->died && !c.game->isPlatformer && !c.inEndZone && !dual2P;
         if (!c.game->died && !c.game->isPlatformer && !c.inEndZone) c.cSpan.tpNote(*c.game);
+        if (dual2P && opt.keepLane && currentRung <= 2 && !c.game->died && !c.inEndZone && cues.lane.left(*c.game)) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
+        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, c.portals, currentRung <= 2) >= 0) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
+        if (opt.payTolls && !c.game->died && !c.game->completed && cues.tolls.missed(*c.game)) {
+            c.game->died = true;
+            c.game->killerUid = kEscapeKiller;
+        }
         int const escSide = (escOn || roofOn) ? escapeSide(*c.game, c.cSpan) : 0;
         if (escOn) c.cSpan.escStep(escSide == 2 || (escSide == 1 && opt.escapeRoof), 0);
         if (escOn && opt.escapeCost > 0 && c.cSpan.esc > 2 * escapeGrace) c.escCostNow = opt.escapeCost;
@@ -670,6 +685,13 @@ namespace ap::sim {
                 if (std::fabs(pn.prevX - bp.sx) < 150.f && std::fabs(c.game->p1.x - bp.dx) < 150.f && std::fabs(c.game->p1.y - bp.dy) < 150.f) {
                     c.game->died = true;
                     c.game->killerUid = kSeedLoopKiller;
+                    return;
+                }
+        if (!c.game->died && secretPortalsOn && !secretPortals.empty() && std::fabs(c.game->p1.y - pn.prevY) > 300.f)
+            for (auto const& sp : secretPortals)
+                if (takesTeleport({sp.sx, sp.sy, sp.dy}, pn.prevX, pn.prevY, c.game->p1.y)) {
+                    c.game->died = true;
+                    c.game->killerUid = kSecretPortalKiller;
                     return;
                 }
         if (!c.game->died && !c.game->isPlatformer && c.game->p1.x < pn.prevX - 300.f) {
@@ -856,22 +878,24 @@ namespace ap::sim {
                 int pressCostNow = opt.pressCost;
                 bool const clickLimited = hasClickCountGoal || !monoGoals.empty();
                 if (opt.humanClicks && !clickLimited && currentRung <= 1 && !rewarded) {
-                    bool const flyNow = c.game->p1.isShip || c.game->p1.isDart || c.game->p1.isBird || c.game->p1.isSwing;
+                    bool const straightFlyMode = c.game->p1.isShip || c.game->p1.isBird || c.game->p1.isSwing;
                     int const comfortableGap = scaleTicks(14);
                     int const spamGap = scaleTicks(10);
+                    int const minRelGap = scaleTicks(4);
                     bool const p1Press = (c.hold && !pn.holdingBefore);
                     int const pressInt = p1Press ? (tick - pn.nLastPress) : (tick - pn.nLastPress2);
                     int const relInt = p1Press ? (tick - pn.nLastRelease) : (tick - pn.nLastRelease2);
-                    if (pressInt >= comfortableGap && relInt >= scaleTicks(4)) {
-                        pressCostNow = flyNow ? 1 : opt.pressCost;
-                    } else if (pressInt < spamGap || relInt < scaleTicks(3)) {
+                    if (pressInt >= comfortableGap && relInt >= minRelGap) {
+                        pressCostNow = straightFlyMode ? 1 : opt.pressCost;
+                    } else if (pressInt < spamGap || relInt < minRelGap) {
                         double const spamDef = std::max(
                             static_cast<double>(spamGap - std::min(pressInt, spamGap)),
-                            static_cast<double>(scaleTicks(3) - std::min(relInt, scaleTicks(3))) * 2.0) /
+                            static_cast<double>(minRelGap - std::min(relInt, minRelGap)) * 2.0) /
                             std::max(0.01, tpsScale);
                         pressCostNow = opt.pressCost + 18 + static_cast<int>(std::lround(spamDef * 10.0));
                     } else {
-                        double const nearDef = static_cast<double>(comfortableGap - pressInt) / std::max(0.01, tpsScale);
+                        double const nearDef =
+                            std::max(0.0, static_cast<double>(comfortableGap - pressInt)) / std::max(0.01, tpsScale);
                         pressCostNow = opt.pressCost + static_cast<int>(std::lround(nearDef * 1.5));
                     }
                 }
@@ -938,6 +962,7 @@ namespace ap::sim {
                     }
                 }
             }
+            float missedMode = 0.f;
             if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone &&
                 !c.game->isPlatformer && !c.game->p1.isSideways && !(c.game->world->twoPlayer && c.game->isDualMode) &&
                 !c.cSpan.tpRecent(false, c.game->tick)) {
@@ -950,7 +975,7 @@ namespace ap::sim {
                         c.child->cost += static_cast<int>(std::lround(static_cast<double>(envPen) * tickW));
                     }
                 }
-                int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt);
+                int const bypassPen = antiSecretBypassCost(*c.game, pn.prevX, cues, opt, &missedMode);
                 if (bypassPen > 0) c.child->cost += bypassPen;
             }
             if (opt.antiSecretWay && !hasClickCountGoal && monoGoals.empty() && currentRung <= 2 && !c.inEndZone) {
@@ -964,6 +989,15 @@ namespace ap::sim {
                     c.child->debtX0 = missedLane;
                     c.child->laneJust = true;
                 }
+            }
+            if (opt.findSecretWays && currentRung <= 2 && !c.inEndZone && !c.game->isPlatformer) {
+                // only portals change these
+                uint8_t const mode = modeBitOf(c.game->p1);
+                uint8_t const mode2 = modeBitOf(c.game->p2);
+                int const taken = (mode != pn.prevModeBit) + (c.game->p1.playerSpeed != pn.prevSpeed) +
+                                  (c.game->isDualMode && pn.prevModeBit2 != 0 && mode2 != pn.prevModeBit2);
+                c.child->cost += taken * opt.secretPortalCost;
+                if (tick % (4 * std::max(1, highTpsStride)) == 0 && cues.structure.intentPenalty(c.game->p1) == 0) ++c.child->cost;
             }
             if (!fineNow && c.game->hazGap < opt.tightGap && !(pn.prevHaz < opt.tightGap))
                 c.child->cost += opt.tightCost;
@@ -980,7 +1014,7 @@ namespace ap::sim {
                 c.child->cost += opt.trapTouchCost;
 
             int speedMisses = 0;
-            int const portalsCost = missedPortalsCost(
+            int const portalsCost = opt.findSecretWays ? 0 : missedPortalsCost(
                     *c.game, pn.prevX, cues, opt, speedMisses,
                     opt.outsideMiss && (c.cSpan.escR > 2 * escapeGrace || c.cSpan.esc > 2 * escapeGrace));
             c.child->cost += portalsCost;
@@ -990,6 +1024,12 @@ namespace ap::sim {
             if (speedMisses > 0) {
                 c.child->debtX1 = c.child->debtX0;
                 c.child->debtX0 = g_lastMissX;
+            } else if (missedMode != 0.f && opt.portalDebt) {
+                // when every state missed it, the search tries again from before it
+                ++c.child->debt;
+                c.child->debtX1 = c.child->debtX0;
+                c.child->debtX0 = missedMode;
+                c.child->laneJust = true;
             }
             c.child->pdebt += g_portalMisses;
             if (!cues.attract.empty()) c.child->cost += attractCost(*c.game, cues);
@@ -1086,12 +1126,13 @@ namespace ap::sim {
         c.child->lastRelease2 = (twoButtons && ((pn.holding2Before && !hold2) || swift2)) ? tick : pn.nLastRelease2;
         uint8_t const heldBefore = static_cast<uint8_t>((pn.holdingBefore ? 1 : 0) | (pn.holding2Before ? 2 : 0));
         c.child->meters = pn.parent.meters;
-        if (swiftRules.on) noteTick(c.child->meters, tick, heldBefore, c.act, swiftRules);
+        noteTick(c.child->meters, tick, heldBefore, c.act, swiftRules);
         // dearer than any plain way through, longer ones more so
         if (swift) c.child->cost += std::max(1, opt.pressCost) * (3 + static_cast<int>(swift->p1.size() + swift->p2.size()) / 2);
 
         int const segCost = std::max(1, opt.pressCost / 2);
-        if (pn.segMode && opt.preferFewInputs) {
+        bool const openWave = pn.segMode && currentRung == 0 && c.game->hazGap > 18.f && c.game->obbGap > 18.f;
+        if (pn.segMode && !openWave && opt.preferFewInputs) {
             if (press1 && tick - pn.nLastRelease < pn.minSeg)
                 c.child->cost += segCost;
             else if (pn.holdingBefore && !c.hold && tick - pn.nLastPress < pn.minSeg)
@@ -1112,7 +1153,7 @@ namespace ap::sim {
             }
         }
         if (opt.humanClicks && opt.preferFewInputs && !hasClickCountGoal && monoGoals.empty() &&
-            currentRung <= 1 && !pn.segMode && !c.inEndZone) {
+            currentRung <= 1 && !c.inEndZone) {
             Player const& hp = c.game->p1;
             bool const flyNow = hp.isShip || hp.isDart || hp.isBird || hp.isSwing;
             if (flyNow && hp.touchingRings.n == 0) {
