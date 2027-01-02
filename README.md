@@ -4,7 +4,8 @@
 
 # Laplace
 
-**Laplace** is a fork of [**Auto Pathing Tool (APT)**](https://github.com/aliakigreque/APT) by **aliaky**.
+**Laplace** is an experimental fork of [**Auto Pathing Tool (APT)**](https://github.com/aliakigreque/APT) by **aliaky**.
+Unlike APT, Laplace is heavily developed with AI's assistance. Some of its features may be added to APT later.
 
 A free Geode mod for Geometry Dash 2.2091 (Windows) that finds by itself how to beat a level. It simulates the game's
 physics, searches the simulation for the clicks that beat the level, and plays them in the real game. A tick by tick
