@@ -42,7 +42,8 @@ namespace ap::sim {
         constexpr double kArchiveSlice = 20.0;
         constexpr double kLeastCost = 5.0;
         constexpr double kArchiveSliceMax = 240.0;
-        constexpr int kArchiveLife = 4;             // failed runs before the archive is built again another way
+        constexpr double kBriefSlice = 50.0;        // runs of an archive that does not live long, and how many it gets
+        constexpr int kBriefRuns = 2;
 
         struct Hash {
             uint64_t v = 0xcbf29ce484222325ull;
@@ -340,7 +341,8 @@ namespace ap::sim {
             bool m_wentBack = false;      // some route went back in x: from now on only ticks tell how far a route is
             std::vector<Game> m_snaps;    // states of the best route every m_snapTicks
             std::unique_ptr<ArchiveSearch> m_archive;
-            int m_archiveBuild = -1;
+            int m_archiveBuild = 0;
+            bool m_manyPhases = false;  // several speed change timings open at this wall
             long long m_archiveSteps = 0;  // steps of m_archive already counted
             std::atomic<bool> m_archiveStop{false};  // cancelled, or past the wall: the beam is faster from there
 
@@ -631,15 +633,50 @@ namespace ap::sim {
                 return found.stats.ticksSimulated;
             }
 
-            // The archive keeps its states between runs. When a wall outlasts kArchiveLife runs it is built again: with a
-            // new seed, from routes cut further back, with swifts the other way, or from nothing.
+            // The tick one second before the route meets its speed change `count` from the end. In auto scroll that one fixes
+            // where the ticks fall on all that follows: a gap that no tick falls into can only be passed by going back to it.
+            size_t beforeSpeedChange(std::vector<uint8_t> const& inputs, int count) const {
+                std::vector<size_t> changes;
+                Game g = m_start;
+                float speed = g.p1.playerSpeed;
+                for (size_t t = 0; t < inputs.size() && !g.died; ++t) {
+                    stepTick(g, inputs[t]);
+                    if (std::exchange(speed, g.p1.playerSpeed) != g.p1.playerSpeed) changes.push_back(t);
+                }
+                if (changes.size() < static_cast<size_t>(count)) return 0;
+                size_t const at = changes[changes.size() - static_cast<size_t>(count)];
+                return at - std::min(at, static_cast<size_t>(m_tps));
+            }
+
+            // Which archive works after n failed runs at a wall, and for how long. Its luck differs a lot from one to the next:
+            // most walls fall within a minute or two to a new one that starts a little before them, or not for hours to an old
+            // one. So after the first there are mostly short-lived ones, and a long one every fourth time.
+            struct Turn {
+                int build = 0;
+                double seconds = 0;
+                bool brief = false;
+            };
+            static Turn archiveTurn(int n, bool manyPhases) {
+                if (n < 3) return {0, kArchiveSlice * std::exp2(n), false};
+                n -= 3;
+                int const longRuns = manyPhases ? 6 : 3;
+                int const round = 3 * kBriefRuns + longRuns;
+                int const at = n % round;
+                int const first = 1 + n / round * 4;
+                if (at < 3 * kBriefRuns) return {first + at / kBriefRuns, kBriefSlice, true};
+                return {first + 3, kArchiveSliceMax, false};
+            }
+
+            // The archive keeps its states between runs. When a wall outlasts its turn it is built again: with a new seed, from
+            // routes cut further back or to before a speed change, and the long ones with swifts the other way or from nothing.
             long long archiveSlice() {
                 int const n = m_state.fails[Archive];
-                // the first time on time: an archive full of states with no clicks left to spend does not get better with age
-                int const life = m_archive && m_archive->openPhases().size() > 1 ? kArchiveLife * 3 : kArchiveLife;
-                int const due = n < kArchiveLife ? 0 : 1 + (n - kArchiveLife) / life;
-                int const build = std::max(m_archive && m_archiveBuild > 0 && n > 0 ? m_archiveBuild : 0, due);
-                if (!m_archive || (build != m_archiveBuild && n > 0)) {
+                if (n == 0) m_archiveBuild = 0;  // the one that passed the last wall, if there is one
+                if (n <= 3) m_manyPhases = m_archive && m_archive->openPhases().size() > 1;
+                Turn const turn = archiveTurn(n, m_manyPhases);
+                int const build = turn.build;
+                int const longOnes = turn.brief ? 0 : build / 4;
+                if (!m_archive || build != m_archiveBuild) {
                     m_archive.reset();
                     m_archiveSteps = 0;
                     ArchiveOptions o;
@@ -648,21 +685,25 @@ namespace ap::sim {
                     o.memoryMb = std::max<size_t>(64, m_opt.memoryMb * 6 / 10);
                     o.seed = m_opt.seed + static_cast<uint64_t>(m_state.walls) * 101u + static_cast<uint64_t>(build);
                     o.swift = m_opt.swift;
-                    if (build % 4 == 2) o.swift.on = false;
+                    if (longOnes % 3 == 1) o.swift.on = false;
                     o.maxCps = m_opt.beam.maxCps;
                     o.maxRate = m_opt.beam.maxRate;
                     o.threadInit = m_opt.threadInit;
                     m_archive = std::make_unique<ArchiveSearch>(m_start, o);
-                    if (build % 4 != 3)
+                    if (longOnes == 0 || longOnes % 3 != 2)
                         for (Route const& r : m_routes) {
                             if (stopped()) return 0;
                             size_t cut = 0;
-                            if (build % 4 == 1) cut = static_cast<size_t>(5.0 * std::exp2(std::min(build, 12)) * m_tps);
+                            int const at = (build - 1) % 4;
+                            int const round = (build - 1) / 4;
+                            if (longOnes > 0) cut = static_cast<size_t>(4.0 * std::exp2(std::min(4 + longOnes, 10)) * m_tps);
+                            else if (build > 0 && at == 1) cut = r.inputs.size() - beforeSpeedChange(r.inputs, 1 + round % 4);
+                            else if (build > 0) cut = static_cast<size_t>(4.0 * std::exp2(std::min(at + round, 12)) * m_tps);
                             m_archive->addRoute({r.inputs.begin(), r.inputs.end() - static_cast<long>(std::min(cut, r.inputs.size()))});
                         }
                 }
                 m_archiveBuild = build;
-                double const seconds = std::max(0.1, std::min({kArchiveSlice * std::exp2(std::min(n, 10)), kArchiveSliceMax, left()}));
+                double const seconds = std::max(0.1, std::min(turn.seconds, left()));
 
                 // the furthest route is kept while it runs, so that a crash can't lose a long run
                 std::mutex callback;
