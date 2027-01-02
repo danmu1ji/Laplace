@@ -635,8 +635,10 @@ namespace ap::sim {
             // new seed, from routes cut further back, with swifts the other way, or from nothing.
             long long archiveSlice() {
                 int const n = m_state.fails[Archive];
+                // the first time on time: an archive full of states with no clicks left to spend does not get better with age
                 int const life = m_archive && m_archive->openPhases().size() > 1 ? kArchiveLife * 3 : kArchiveLife;
-                int const build = std::max(m_archive && m_archiveBuild > 0 && n > 0 ? m_archiveBuild : 0, n / life);
+                int const due = n < kArchiveLife ? 0 : 1 + (n - kArchiveLife) / life;
+                int const build = std::max(m_archive && m_archiveBuild > 0 && n > 0 ? m_archiveBuild : 0, due);
                 if (!m_archive || (build != m_archiveBuild && n > 0)) {
                     m_archive.reset();
                     m_archiveSteps = 0;
