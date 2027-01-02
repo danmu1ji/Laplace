@@ -1202,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S | --steps N] [--salt N] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1359,6 +1359,10 @@ namespace {
                 opt.quantV = static_cast<float>(std::atof(argv[++i]));
             else if (!std::strcmp(argv[i], "--out") && i + 1 < argc)
                 outPath = argv[++i];
+            else if (!std::strcmp(argv[i], "--steps") && i + 1 < argc)
+                opt.maxSteps = std::atol(argv[++i]);
+            else if (!std::strcmp(argv[i], "--salt") && i + 1 < argc)
+                opt.tieSalt = std::strtoull(argv[++i], nullptr, 0);
             else if (!std::strcmp(argv[i], "--time") && i + 1 < argc)
                 opt.timeLimit = std::atof(argv[++i]);
             else if (!std::strcmp(argv[i], "--maxticks") && i + 1 < argc)
@@ -5601,6 +5605,51 @@ namespace {
             check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
             check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
 
+            {
+                // over the level to its end: the ghost goes a while after it is clearly outside, and the second player is not there
+                World w;
+                w.levelName = "secret_ghost";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 400.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = 300.f; x <= 2400.f; x += 30.f)
+                    for (float y : {30.f, 240.f}) w.objs.push_back(makeBlock(uid++, x, y, Solid, 30.f, 30.f));
+                for (float x = 450.f; x <= 2400.f; x += 300.f) w.objs.push_back(makeBlock(uid++, x, 120.f, YellowJumpRing, 30.f, 30.f));
+                w.build();
+                Game g;
+                setupGame(g, w);
+                auto hover = [&](float height) {
+                    std::vector<uint8_t> fly;
+                    for (Game at = g; fly.size() < 4000 && !at.died && !at.completed; stepTick(at, fly.back())) fly.push_back(at.p1.y < height);
+                    return fly;
+                };
+                SecretWay way;
+                way.inputs = hover(400.f);
+                way.to = 100.0;
+                way.outside = true;
+                way.toTick = static_cast<int>(way.inputs.size());
+                way.fromTick = 960;
+                auto const ghosts = secretGhosts(g, hover(350.f), {way, SecretWay{}});
+                double const seconds = ghosts.size() == 1 ? static_cast<double>(ghosts[0].poses.size()) / w.tps : 0.0;
+                check(ghosts.size() == 1 && ghosts[0].escapes && ghosts[0].fromTick == 240 && seconds >= 4.0 && ghosts[0].fromTick + ghosts[0].poses.size() < way.inputs.size() && !ghosts[0].poses[0][1].there &&
+                              ghosts[0].poses.back()[0].y > 330.f,
+                      "secret_ways : the ghost of a way over the level ends once it is clearly outside");
+                // one in the first 3 seconds, and one that starts with the level and shares no click with the route
+                bool early = true;
+                for (int from : {0, 100}) {
+                    way.fromTick = from;
+                    std::vector<uint8_t> route = hover(350.f);
+                    if (from == 0) route[0] = way.inputs[0] ^ 1;
+                    auto const at = secretGhosts(g, route, {way});
+                    Game first = g;
+                    stepTick(first, way.inputs[0]);
+                    early = early && at.size() == 1 && at[0].fromTick == 0 && at[0].escapes && at[0].poses[0][0].x == first.p1.x && at[0].poses[0][0].y == first.p1.y;
+                }
+                check(early, "secret_ways : a way in the first seconds has its ghost from the first tick on");
+            }
+
             // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
             auto corridor = [&](bool hole, int threads) {
                 World w;
@@ -5625,7 +5674,29 @@ namespace {
                 SearchResult const r = searchPath(g, o);
                 if (!r.success) return std::string("no route");
                 std::string text;
-                for (SecretWay const& way : searchSecretWays(g, r.inputs, o)) {
+                auto const ways = searchSecretWays(g, r.inputs, o);
+                auto const ghosts = secretGhosts(g, r.inputs, ways);
+                if (ghosts.size() != ways.size()) text += "not one ghost for each; ";
+                for (SecretGhost const& ghost : ghosts) {
+                    // starts next to the route, goes elsewhere and ends next to it
+                    Game rep = g;
+                    float last = 1e9f;
+                    float most = 0.f;
+                    float first = -1.f;
+                    std::vector<std::pair<float, float>> line;
+                    for (uint8_t b : r.inputs) {
+                        stepTick(rep, b);
+                        line.emplace_back(rep.p1.x, rep.p1.y);
+                    }
+                    for (auto const& pose : ghost.poses) {
+                        last = 1e9f;
+                        for (auto const& [x, y] : line) last = std::min(last, std::fabs(x - pose[0].x) + std::fabs(y - pose[0].y));
+                        most = std::max(most, last);
+                        if (first < 0.f) first = last;
+                    }
+                    if (ghost.escapes || first > 20.f || most < 60.f || last > 50.f) text += "ghost is not a detour; ";
+                }
+                for (SecretWay const& way : ways) {
                     Game rep = g;
                     for (uint8_t b : way.inputs) stepTick(rep, b);
                     text += secretWayText(way) + (rep.died || way.inputs.empty() ? " not proved" : "") + "; ";
@@ -5705,7 +5776,7 @@ namespace {
             };
             check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
                   "anti_secret_way : a portal that sets the state the player already has is ignored");
-            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
+            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11) && leftOut(GravityTogglePortal, 2926),
                   "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
             check(leftOut(ShipPortal, 13, false, true), "anti_secret_way : a portal counts when it changes only one of two players next to each other");
             check(leftOut(WavePortal, 660, false, false, 300.f), "anti_secret_way : a portal slipped past at its own height is missed");
@@ -5748,6 +5819,114 @@ namespace {
             check(wentAround(true, true), "anti_secret_way : a portal is missed by leaving its corridor, even one that changes nothing");
             check(!wentAround(true, false) && !wentAround(false, true), "anti_secret_way : without a wall, or on another way from the start, one that changes nothing is ignored");
             check(!wentAround(true, true, true), "anti_secret_way : a corridor the other player is in belongs to that one");
+
+            // Player 1 took a wave portal at y 300 that leads into the lane below a platform, the players are at y1 and y2.
+            // `plug`: spikes fill that lane somewhere. `row`: the lane is above a row of spikes instead, under a ceiling.
+            // `stack`: a stack of spikes in the lane before its platform begins, only the way to that one is looked at.
+            auto laneLeft = [&](bool took, float y1, float y2, bool plug, bool row = false, bool stack = false) {
+                World w;
+                w.levelName = "anti_secret_lane";
+                w.length = 1500.f;
+                w.startY = 300.f;
+                w.startMode = 4;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 540.f, 300.f, WavePortal, 36.f, 60.f);
+                portal.id = 660;
+                w.objs.push_back(portal);
+                if (row) {
+                    w.objs.push_back(makeBlock(2, 660.f, 360.f, Solid, 300.f, 30.f));
+                    for (int k = 0; k < 10; ++k) w.objs.push_back(makeBlock(10 + k, 585.f + 15.f * static_cast<float>(k), 260.f, Hazard, 6.f, 8.f));
+                } else {
+                    w.objs.push_back(makeBlock(2, 600.f, 270.f, Solid, 300.f, 30.f));
+                    w.objs.push_back(makeBlock(3, 660.f, 360.f, Solid, 90.f, 15.f));
+                }
+                w.objs.push_back(makeBlock(4, 660.f, 300.f, Hazard, 6.f, plug ? 130.f : 50.f));
+                for (int k = 0; stack && k < 4; ++k) w.objs.push_back(makeBlock(30 + k, 600.f, 310.f + 8.f * static_cast<float>(k), Hazard, 4.f, 8.f));
+                w.build();
+                Game g;
+                setupGame(g, w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (took && w.objs[i].type == WavePortal) g.osMut(static_cast<int>(i)).activatedByPlayer1 = true;
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p2 = g.p1;
+                g.p1.y = y1;
+                g.p2.y = y2;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                float const left = g.p1.x - playerRect(g.p1).x;
+                bool found = false;
+                bool alone = false;
+                for (float x = 560.f; x < (stack ? 604.f : 640.f); x += 2.f) {
+                    search_impl::PortalRule::Near before;
+                    g.p1.x = g.p2.x = x + left;
+                    rule.look(g, before);
+                    g.p1.x = g.p2.x = x + 2.f + left;
+                    found = found || rule.missed(g, before) >= 0;
+                    alone = alone || rule.missedBy(g, before, 1, y2) >= 0;
+                }
+                return found && alone;
+            };
+            check(laneLeft(true, 420.f, 450.f, false), "anti_secret_way : a wave that leaves the lane its portal leads into for the one of the other player is refused");
+            check(!laneLeft(false, 420.f, 450.f, false) && !laneLeft(true, 320.f, 450.f, false) && !laneLeft(true, 420.f, 320.f, false), "anti_secret_way : a lane somebody is in, or nobody was led into, is fine");
+            check(!laneLeft(true, 420.f, 450.f, true), "anti_secret_way : a lane closed by spikes is no lane");
+
+            check(laneLeft(true, 180.f, 150.f, false, true) && !laneLeft(true, 245.f, 150.f, false, true) && !laneLeft(true, 180.f, 300.f, false, true),
+                  "anti_secret_way : a row of spikes bounds a lane as well, a tip between two of them has not left it");
+
+            check(laneLeft(true, 375.f, 450.f, false, false, true) && !laneLeft(true, 300.f, 450.f, false, false, true),
+                  "anti_secret_way : spikes before the platform are the start of the lane");
+
+            // A tunnel with a spike in it from x 570 to 660 leads to a ship portal at 690 (y 300), or `split`: a platform from
+            // 570 to 660 at y 300, a stack of spikes behind it and an orb above and below. The players pass at y1 and y2.
+            auto passes = [&](bool split, float y1, float y2, bool second = true) {
+                World w;
+                w.levelName = "anti_secret_tunnel";
+                w.length = 1500.f;
+                w.startY = 300.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, split ? 780.f : 690.f, 300.f, ShipPortal, 36.f, 60.f);
+                portal.id = 13;
+                w.objs.push_back(portal);
+                if (split) {
+                    w.objs.push_back(makeBlock(2, 615.f, 300.f, Solid, 90.f, 15.f));
+                    w.objs.push_back(makeBlock(3, 650.f, 430.f, Solid, 300.f, 30.f));
+                    w.objs.push_back(makeBlock(4, 650.f, 170.f, Solid, 300.f, 30.f));
+                    for (int k = 0; k < (second ? 4 : 1); ++k) w.objs.push_back(makeBlock(10 + k, 690.f, 288.f + 8.f * static_cast<float>(k), Hazard, 4.f, 8.f));
+                    for (float y : {360.f, 240.f}) {
+                        w.objs.push_back(makeBlock(20 + static_cast<int>(y), 640.f, y, YellowJumpRing, 30.f, 30.f));
+                        w.objs.back().id = 36;
+                    }
+                } else {
+                    w.objs.push_back(makeBlock(2, 615.f, 265.f, Solid, 90.f, 20.f));
+                    w.objs.push_back(makeBlock(3, 615.f, 335.f, Solid, 90.f, 20.f));
+                    if (second) w.objs.push_back(makeBlock(4, 615.f, 280.f, Hazard, 6.f, 10.f));
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p2 = g.p1;
+                g.p1.y = y1;
+                g.p2.y = y2;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                float const left = g.p1.x - playerRect(g.p1).x;
+                for (float x = 560.f; x < 705.f; x += 2.f) {
+                    search_impl::PortalRule::Near before;
+                    g.p1.x = g.p2.x = x + left;
+                    rule.look(g, before);
+                    g.p1.x = g.p2.x = x + 2.f + left;
+                    if (rule.missed(g, before) >= 0) return false;
+                }
+                return true;
+            };
+            check(!passes(false, 365.f, 450.f) && passes(false, 300.f, 450.f) && passes(false, 365.f, 300.f), "anti_secret_way : somebody goes through the tunnel that leads to a portal");
+            check(passes(false, 365.f, 450.f, false), "anti_secret_way : blocks without spikes between them are no tunnel");
+            check(!passes(true, 360.f, 380.f) && passes(true, 360.f, 240.f), "anti_secret_way : a platform that goes on as spikes has a player on each side");
+            check(passes(true, 360.f, 380.f, false), "anti_secret_way : a platform with one spike behind it may be passed together");
 
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then
@@ -5935,14 +6114,9 @@ namespace {
                 o.swift = limits;
                 o.maxCps = maxCps;
                 o.maxRate = 0.0;
-                // one seed may run only a flood or two in that time, and every second one goes without swifts
-                std::vector<std::vector<uint8_t>> out;
-                for (o.seed = 1; o.seed <= 4; ++o.seed) {
-                    ArchiveSearch search(from, o);
-                    (void)search.run(0.0, nullptr, {}, 0, 300'000);
-                    for (auto& r : search.routes(200)) out.push_back(std::move(r));
-                }
-                return out;
+                ArchiveSearch search(from, o);
+                (void)search.run(0.0, nullptr, {}, 0, 800'000);
+                return search.routes(200);
             };
             using Routes = std::vector<std::vector<uint8_t>>;
             // most swifts and most presses in one tick on a route

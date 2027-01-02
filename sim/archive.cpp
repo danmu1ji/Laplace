@@ -435,13 +435,6 @@ namespace ap::sim {
             return std::min(want, std::max<size_t>(64, room));
         }
 
-        // Each cap gets about the same steps, not as many floods: most floods end at a dead end, and a narrow one finds that
-        // out for a tenth of the steps.
-        static size_t pickCap(Worker& w) {
-            uint64_t const r = w.random() % 14;
-            return kCaps[r < 10 ? 0 : r < 13 ? 1 : 2];
-        }
-
         // Some gaps can only be passed when a tick falls on the right place, so the stored states of each phase (see
         // State::phase) get their own share of the floods, from where that phase got to.
         struct Front {
@@ -777,7 +770,7 @@ namespace ap::sim {
                 keys.push_back(s.key);
                 bytes += s.bytes;
             }
-            f.cap = floodCap(pickCap(w), bytes / std::max<size_t>(1, f.cur.size()));
+            f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], bytes / std::max<size_t>(1, f.cur.size()));
             f.swifts = rules.on && w.random() % 2 == 0;
             f.active = true;
             f.stage = Flood::Stage::Both;
@@ -809,7 +802,7 @@ namespace ap::sim {
                 f.idle = static_cast<int>(w.random() % 10);
                 f.from = f.tick;
                 f.until = (std::max(layer, phase != 0 ? fronts[phase].layer : wall) + 1 + static_cast<int>(w.random() % 8)) * layerTicks;
-                f.cap = floodCap(pickCap(w), f.root.g.trig.on ? bytesOf(f.root.g) : sizeof(Stored));
+                f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], f.root.g.trig.on ? bytesOf(f.root.g) : sizeof(Stored));
                 if (phase == 0) f.stale = f.until;
                 tolls.owners(f.root.g, f.owner);
                 restart(f);
