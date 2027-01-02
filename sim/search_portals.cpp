@@ -31,6 +31,9 @@ namespace ap::sim {
             constexpr float kSlice = 3.f;      // steps in x to look for spikes with
             constexpr float kThin = 3.5f;      // a mini wave just fits through less than its size: it dives past single spikes
             constexpr float kBeyond = 25.f;    // a tip between two spikes is not through them yet
+            constexpr float kTunnel = 90.f;    // higher than that it is no tunnel
+            constexpr float kMini = 18.f;      // height of a mini player
+            constexpr float kSlack = 10.f;     // above or below a lane before its walls begin
             constexpr float kRoom = 30.f;      // room for a player behind a wall
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
@@ -273,17 +276,36 @@ namespace ap::sim {
                 return found;
             }
 
+            // Nobody went through the tunnel that leads to a portal, and this player is the one next to it.
+            bool aroundTunnel(PortalRule::Lane const& l, float mid, float y, float otherY) {
+                auto const outside = [&](float at) { return at < l.lo || at > l.hi; };
+                float const away = std::fabs(y - mid);
+                return outside(y) && outside(otherY) && away < kTunnel && away < std::fabs(otherY - mid);
+            }
+
             // The wave portal of a player led into a gap between walls that it did not fly into, nor did the other player, who is
             // in the same corridor as it: one of the two lanes is left empty. -1, or that portal.
             int emptyLane(PortalRule const& rule, Game const& g, float from, int who, float otherY) {
                 Player const& p = who == 1 ? g.p1 : g.p2;
-                if (rule.lanes.empty() || !p.isDart) return -1;
+                if (rule.lanes.empty()) return -1;
                 float const to = playerRect(p).x;
                 if (to <= from || to > from + rule.reach) return -1;
                 auto it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
                 for (; it != rule.lanes.end() && it->x <= to; ++it) {
+                    Player const& other = who == 1 ? g.p2 : g.p1;
+                    if (it->kind == PortalRule::Lane::Split) {
+                        bool const same = (p.y > it->hi && otherY > it->hi) || (p.y < it->lo && otherY < it->lo);
+                        if (same && std::fabs(p.x - other.x) < kTogether && !anyIn(columnAt(rule.walls, it->x, kWall), std::min(p.y, otherY), std::max(p.y, otherY)) &&
+                            std::min(awayFrom({0.f, it->lo, 0.f, it->hi - it->lo}, p.y), awayFrom({0.f, it->lo, 0.f, it->hi - it->lo}, otherY)) < kTunnel) return it->portal;
+                        continue;
+                    }
+                    if (it->kind == PortalRule::Lane::Tunnel) {
+                        if (aroundTunnel(*it, g.world->objs[static_cast<size_t>(it->portal)].rect.midY(), p.y, otherY) && !portalTakenBy(g, it->portal)) return it->portal;
+                        continue;
+                    }
+                    if (!p.isDart) continue;
                     auto const outside = [&](float y) { return y < it->lo || y > it->hi; };
-                    if (outside(p.y) && outside(otherY) && (p.y > it->hi) == (otherY > it->hi) && !anyIn(columnAt(rule.walls, it->x, kWall), std::min(p.y, otherY), std::max(p.y, otherY)) && takenBy(g, it->portal, who)) return it->portal;
+                    if (std::fabs(p.x - other.x) < kTogether && outside(p.y) && outside(otherY) && (p.y > it->hi) == (otherY > it->hi) && !anyIn(columnAt(rule.walls, it->x, kWall), std::min(p.y, otherY), std::max(p.y, otherY)) && takenBy(g, it->portal, who)) return it->portal;
                 }
                 return -1;
             }
@@ -385,27 +407,96 @@ namespace ap::sim {
             findLanes(w);
         }
 
+        void PortalRule::findSplits(World const& w) {
+            if (fixed.empty()) return;
+            auto const marked = [&](float from, float to, float lo, float hi) {
+                for (float x = from; x <= to; x += kWall)
+                    if (Spans const* const col = columnAt(marks, x, kWall); col && std::any_of(col->begin(), col->end(), [&](auto const& m) { return (m.first + m.second) * 0.5f > lo && (m.first + m.second) * 0.5f < hi; })) return true;
+                return false;
+            };
+            std::vector<Rect> spikes;
+            for (Obj const& o : w.objs)
+                if (o.type == Hazard && !o.disabled && !o.movable && o.radius <= 0.f && o.rect.w < kCol && o.rect.h < kCol) spikes.push_back(o.rect);
+            std::sort(spikes.begin(), spikes.end(), [](Rect const& a, Rect const& b) { return a.midX() < b.midX(); });
+            for (size_t c = 1; c + 1 < walls.size(); ++c)
+                for (size_t k = 0; k < walls[c].size(); ++k) {
+                    auto const [lo, hi] = walls[c][k];
+                    if (hi - lo > kTunnel || anyIn(&walls[c + 1], lo, hi)) continue;  // not where a platform ends
+                    size_t from = c;
+                    while (from > 0 && c - from < 80 && std::any_of(walls[from - 1].begin(), walls[from - 1].end(), [&](auto const& b) { return b.second > lo && b.first < hi && b.second - b.first <= kTunnel; })) --from;
+                    float const end = static_cast<float>(c + 1) * kWall;
+                    if (static_cast<float>(c - from + 1) * kWall < 1.5f * kCol) continue;
+                    auto it = std::lower_bound(spikes.begin(), spikes.end(), end, [](Rect const& s, float x) { return s.midX() < x; });
+                    for (; it != spikes.end() && it->midX() < end + 1.5f * kCol; ++it) {
+                        float const x = it->midX();
+                        float bottom = 1e30f, top = -1e30f;
+                        int n = 0;
+                        for (auto s = it; s != spikes.end() && s->midX() < x + 2.f; ++s)
+                            if (s->maxY() > lo - kCol && s->y < hi + kCol) {
+                                bottom = std::min(bottom, s->y);
+                                top = std::max(top, s->maxY());
+                                ++n;
+                            }
+                        if (n < 3 || top < lo || bottom > hi) continue;
+                        // the next walls below and above, and the room up to them
+                        auto const gap = gapAt(columnAt(built, x), bottom, top);
+                        if (gap.first > bottom || gap.second < top || bottom - gap.first < kRoom || gap.second - top < kRoom || gap.second - gap.first > kFar) continue;
+                        float const back = static_cast<float>(from) * kWall;
+                        if (!marked(back, x + kCol, top, gap.second) || !marked(back, x + kCol, gap.first, bottom)) continue;
+                        size_t const next = std::min(firstFrom(x), fixed.size() - 1);
+                        lanes.push_back({x, bottom, top, fixed[next].second, Lane::Split});
+                        break;
+                    }
+                }
+        }
+
         void PortalRule::findLanes(World const& w) {
             lanes.clear();
             if (!w.twoPlayer) return;
+            std::vector<Rect> hazards;
+            for (Obj const& o : w.objs)
+                if (o.type == Hazard && !o.disabled && !o.movable) hazards.push_back(o.rect);
             // spikes leave some height open all the way from x0 to x1
-            auto passable = [&](float x0, float x1, float lo, float hi) {
+            auto passable = [&](float x0, float x1, float lo, float hi, float need = kThin) {
                 std::vector<Rect> spikes;
-                for (Obj const& o : w.objs)
-                    if (o.type == Hazard && !o.disabled && !o.movable && o.rect.x < x1 && o.rect.maxX() > x0 && o.rect.y < hi && o.rect.maxY() > lo) spikes.push_back(o.rect);
+                for (Rect const& h : hazards)
+                    if (h.x < x1 && h.maxX() > x0 && h.y < hi && h.maxY() > lo) spikes.push_back(h);
                 std::sort(spikes.begin(), spikes.end(), [](Rect const& a, Rect const& b) { return a.y < b.y; });
                 for (float x = x0; x <= x1; x += kSlice) {
                     float top = lo;
                     bool free = false;
                     for (Rect const& s : spikes) {
                         if (s.x > x || s.maxX() < x) continue;
-                        free = free || s.y - top >= kThin;
+                        free = free || s.y - top >= need;
                         top = std::max(top, s.maxY());
                     }
-                    if (!free && hi - top < kThin) return false;
+                    if (!free && hi - top < need) return false;
                 }
                 return true;
             };
+            auto const spikeIn = [&](float x0, float x1, float lo, float hi) {
+                float first = 1e30f;
+                for (Rect const& h : hazards)
+                    if (h.midX() >= x0 && h.midX() < x1 && h.midY() > lo && h.midY() < hi) first = std::min(first, h.midX());
+                return first;
+            };
+            auto const byX = [](Lane const& a, Lane const& b) { return a.x < b.x; };
+            for (auto const& [end, i] : fixed) {
+                if (!isGameModePortal(w.objs[static_cast<size_t>(i)].type)) continue;
+                Rect const& r = w.objs[static_cast<size_t>(i)].rect;
+                auto const gapOn = [&](float x) { return gapAt(columnAt(walls, x, kWall), r.midY(), r.midY()); };
+                auto const closed = [&](std::pair<float, float> const& gap) { return gap.first < r.midY() && gap.second > r.midY() && gap.second - gap.first <= kTunnel; };
+                float to = r.x;
+                while (to > r.x - kLaneGap && !closed(gapOn(to))) to -= kWall;
+                if (!closed(gapOn(to))) continue;
+                auto const lane = gapOn(to);
+                float from = to;
+                while (closed(gapOn(from - kWall)) && from > to - kRepeat) from -= kWall;
+                if (to - from < kTogether || spikeIn(from, to, lane.first, lane.second) > to || !passable(from, to, lane.first, lane.second, kMini)) continue;
+                lanes.push_back({to, lane.first, lane.second, i, Lane::Tunnel});
+            }
+            findSplits(w);
+            std::sort(lanes.begin(), lanes.end(), byX);
             auto const isWave = [&](auto const& f) { return w.objs[static_cast<size_t>(f.second)].type == WavePortal; };
             if (std::none_of(fixed.begin(), fixed.end(), isWave)) return;
             IntentMap spikes;
@@ -486,10 +577,14 @@ namespace ap::sim {
                     if (!split || !closed(lane)) continue;
                     float to = x;
                     while (closed(laneOn(to)) && to < x + kRepeat) to += kWall;
-                    if (within(laneOn(to)) && passable(x, to, lane.first, lane.second)) lanes.push_back({x, lane.first, lane.second, i});
+                    if (within(laneOn(to)) && passable(x, to, lane.first, lane.second)) {
+                        lanes.push_back({x, lane.first, lane.second, i});
+                        // spikes that stand in it before its wall begins are the start of it
+                        for (float at = x; (at = spikeIn(std::max(r.maxX(), at - kCol - 1.f), at, lane.first, lane.second)) < 1e29f;) lanes.push_back({at, lane.first - kSlack, lane.second + kSlack, i});
+                    }
                 }
             }
-            std::sort(lanes.begin(), lanes.end(), [](Lane const& a, Lane const& b) { return a.x < b.x; });
+            std::sort(lanes.begin(), lanes.end(), byX);
         }
 
         // index in `fixed` of the first portal that ends after x
@@ -530,7 +625,7 @@ namespace ap::sim {
                 Player const& p = who == 1 ? g.p1 : g.p2;
                 Player const& other = who == 1 ? g.p2 : g.p1;
                 if (sideways(p)) return;
-                if (two && std::fabs(p.x - other.x) < kTogether) found = emptyLane(*this, g, before.back[static_cast<size_t>(who - 1)], who, other.y);
+                if (two) found = emptyLane(*this, g, before.back[static_cast<size_t>(who - 1)], who, other.y);
                 eachPassed(*this, g, before, who, [&](int i, Rect const& r, float y) {
                     if (found >= 0) return;
                     Obj const& o = g.world->objs[static_cast<size_t>(i)];

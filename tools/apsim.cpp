@@ -5801,6 +5801,57 @@ namespace {
             check(laneLeft(true, 180.f, 150.f, false, true) && !laneLeft(true, 245.f, 150.f, false, true) && !laneLeft(true, 180.f, 300.f, false, true),
                   "anti_secret_way : a row of spikes bounds a lane as well, a tip between two of them has not left it");
 
+            // A tunnel with a spike in it from x 570 to 660 leads to a ship portal at 690 (y 300), or `split`: a platform from
+            // 570 to 660 at y 300, a stack of spikes behind it and an orb above and below. The players pass at y1 and y2.
+            auto passes = [&](bool split, float y1, float y2, bool second = true) {
+                World w;
+                w.levelName = "anti_secret_tunnel";
+                w.length = 1500.f;
+                w.startY = 300.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, split ? 780.f : 690.f, 300.f, ShipPortal, 36.f, 60.f);
+                portal.id = 13;
+                w.objs.push_back(portal);
+                if (split) {
+                    w.objs.push_back(makeBlock(2, 615.f, 300.f, Solid, 90.f, 15.f));
+                    w.objs.push_back(makeBlock(3, 650.f, 430.f, Solid, 300.f, 30.f));
+                    w.objs.push_back(makeBlock(4, 650.f, 170.f, Solid, 300.f, 30.f));
+                    for (int k = 0; k < (second ? 4 : 1); ++k) w.objs.push_back(makeBlock(10 + k, 690.f, 288.f + 8.f * static_cast<float>(k), Hazard, 4.f, 8.f));
+                    for (float y : {360.f, 240.f}) {
+                        w.objs.push_back(makeBlock(20 + static_cast<int>(y), 640.f, y, YellowJumpRing, 30.f, 30.f));
+                        w.objs.back().id = 36;
+                    }
+                } else {
+                    w.objs.push_back(makeBlock(2, 615.f, 265.f, Solid, 90.f, 20.f));
+                    w.objs.push_back(makeBlock(3, 615.f, 335.f, Solid, 90.f, 20.f));
+                    if (second) w.objs.push_back(makeBlock(4, 615.f, 280.f, Hazard, 6.f, 10.f));
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p2 = g.p1;
+                g.p1.y = y1;
+                g.p2.y = y2;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                float const left = g.p1.x - playerRect(g.p1).x;
+                for (float x = 560.f; x < 705.f; x += 2.f) {
+                    search_impl::PortalRule::Near before;
+                    g.p1.x = g.p2.x = x + left;
+                    rule.look(g, before);
+                    g.p1.x = g.p2.x = x + 2.f + left;
+                    if (rule.missed(g, before) >= 0) return false;
+                }
+                return true;
+            };
+            check(!passes(false, 365.f, 450.f) && passes(false, 300.f, 450.f) && passes(false, 365.f, 300.f), "anti_secret_way : somebody goes through the tunnel that leads to a portal");
+            check(passes(false, 365.f, 450.f, false), "anti_secret_way : blocks without spikes between them are no tunnel");
+            check(!passes(true, 360.f, 380.f) && passes(true, 360.f, 240.f), "anti_secret_way : a platform that goes on as spikes has a player on each side");
+            check(passes(true, 360.f, 380.f, false), "anti_secret_way : a platform with one spike behind it may be passed together");
+
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then
             struct Flight {
