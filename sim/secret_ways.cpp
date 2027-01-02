@@ -79,11 +79,18 @@ namespace ap::sim {
         // how long the players have been outside of the level without a break
         struct Stay {
             int ticks = 0;
-            // true once it is long enough; objects that moved are looked at only now and then, that takes longer
-            bool step(Detector const& d, Game& g, bool allowed = true) {
-                ticks = allowed && d.beyond(g) ? ticks + 1 : 0;
-                if (ticks > 0 && ticks % d.atLeast() == 0 && g.trig.on && !d.asBuilt(g)) ticks = 0;
-                return ticks >= d.atLeast();
+            bool now = false;
+            // true once it is long enough; objects that moved are looked at only now and then, that takes longer.
+            // `counts`: false where the route is outside as well, that is no time of a detour and no end of its stay either
+            bool step(Detector const& d, Game& g, bool counts = true) {
+                bool const out = d.beyond(g);
+                now = out && counts;
+                if (!out) ticks = 0;
+                if (now && ++ticks % d.atLeast() == 0 && g.trig.on && !d.asBuilt(g)) {
+                    ticks = 0;
+                    now = false;
+                }
+                return now && ticks >= d.atLeast();
             }
         };
 
@@ -173,6 +180,37 @@ namespace ap::sim {
             }
         };
 
+        // Tells a detour from the route. The sweep and the check of what it found both go by this one.
+        struct Detour {
+            Stay outside;
+            int first = 0;      // when and where it went outside last
+            float firstX = 0.f;
+            int on = 0;         // ticks back on the way
+            int after = 0;      // what the route did before that does not count as back, see Way::isOn
+            bool left = false;  // the way, at least once
+
+            // after each tick, `gate`: the one it has just left out or -1. True when it leaves the way with this tick.
+            bool step(Way const& way, Game& g, int gate) {
+                bool const was = outside.ticks > 0;
+                bool const out = outside.step(way.detector, g, !way.outsideAt(g.p1.x));
+                if (!was && outside.ticks > 0) {
+                    first = g.tick;
+                    firstX = g.p1.x;
+                }
+                if (gate >= 0) after = std::max(after, way.takenAt(gate));
+                if (out || gate >= 0) {
+                    left = true;
+                    on = 0;
+                    return true;
+                }
+                if (!left) return false;
+                on = on >= backTicks(way) || (!outside.now && way.isOn(g, after)) ? on + 1 : 0;
+                return false;
+            }
+            bool isBack(Way const& way) const { return on >= backTicks(way) + static_cast<int>(kAliveSeconds * way.detector.w.tps); }
+            static int backTicks(Way const& way) { return std::max(1, static_cast<int>(kBackSeconds * way.detector.w.tps)); }
+        };
+
         // a detour still alive a while after it left the way
         struct Exit {
             int key = 0;  // gate left out first, or below 0 a place outside
@@ -229,10 +267,8 @@ namespace ap::sim {
                 PressMeters meters;
                 int log = -1;
                 int key = kOnWay;
-                int left = 0;   // tick it left the way
-                int after = 0;  // and what the route did since then does not count as back, see Way::isOn
-                Stay outside;
-                int on = 0;     // ticks back on the way
+                int left = 0;  // tick it left the way
+                Detour detour;
                 uint8_t buttons = 0;
             };
             using Slot = std::unique_ptr<State>;
@@ -281,13 +317,10 @@ namespace ap::sim {
                 int gate = -1;
                 if (!g.completed)
                     if (int const i = m_d.rule.missed(g, before); i >= 0) gate = m_way.gateOf(i);
-                if (gate >= 0) {
-                    s.after = std::max(s.after, m_way.takenAt(gate));
-                    s.on = 0;
-                }
+                bool const leaves = !g.completed && s.detour.step(m_way, g, gate);
                 if (s.key != kOnWay) return !done(s.key) && follow(s, back);
                 if (g.completed) return false;
-                if (!s.outside.step(m_d, g, !m_way.outsideAt(g.p1.x)) && gate < 0) return true;
+                if (!leaves) return true;
                 s.key = gate >= 0 ? gate : -1 - static_cast<int>(Way::columnOf(g.p1.x) / 20);
                 s.left = g.tick;
                 return !done(s.key);
@@ -298,19 +331,17 @@ namespace ap::sim {
             bool follow(State& s, Back&& back) {
                 Game& g = s.game;
                 double const tps = m_d.w.tps;
-                if (s.on >= static_cast<int>(kBackSeconds * tps) || m_way.isOn(g, s.after)) ++s.on;
-                else s.on = 0;
-                if (g.completed || s.on > static_cast<int>((kBackSeconds + kAliveSeconds) * tps) + 1) {
+                if (g.completed || s.detour.isBack(m_way)) {
                     if (++m_backs[s.key] <= 2 * kTries) back(s.key, inputsOf(s));
                     return false;
                 }
                 int const age = g.tick - s.left;
-                if (age == static_cast<int>(kTrySeconds * tps) && s.on == 0) {
+                if (age == static_cast<int>(kTrySeconds * tps) && s.detour.on == 0) {
                     size_t same = 0;
                     for (Exit const& e : m_exits) same += e.key == s.key ? (std::fabs(e.y - g.p1.y) < kColumn ? kTries : 1) : 0;
                     if (same < kTries) m_exits.push_back({s.key, g, inputsOf(s), g.p1.y});
                 }
-                return s.on > 0 || age < static_cast<int>(kFollowSeconds * tps);
+                return s.detour.on > 0 || age < static_cast<int>(kFollowSeconds * tps);
             }
 
             std::vector<uint8_t> inputsOf(State const& s) const {
@@ -386,59 +417,46 @@ namespace ap::sim {
         // way and stays alive. False when it never gets there. `from`: ticks that are those of the route.
         bool measure(Way const& way, std::vector<uint8_t> const& inputs, size_t from, SecretWay& out) {
             Detector const& d = way.detector;
-            int const back = std::max(1, static_cast<int>(kBackSeconds * d.w.tps));
-            int const alive = static_cast<int>(kAliveSeconds * d.w.tps);
             size_t const part = std::min(from / way.stretch, way.stretches.size() - 1);
             Game g = way.stretches[part];
             for (size_t t = part * way.stretch; t < from; ++t) stepTick(g, inputs[t]);
             out = {};
-            bool left = false;
-            Stay outside;
-            int onFor = 0;
-            int after = 0;
+            Detour detour;
             std::vector<int> gates;
             PortalRule::Near before;
             for (size_t t = from; t < inputs.size(); ++t) {
                 d.rule.look(g, before);
                 float const x = g.p1.x;
+                int const tick = static_cast<int>(t);
                 stepTick(g, inputs[t]);
                 if (g.died) return false;
-                auto leaves = [&](int tick, float at) {
-                    if (!left) {
-                        out.fromTick = tick;
-                        out.from = d.percent(at);
-                    }
-                    left = true;
-                    onFor = 0;
-                };
                 if (g.completed) {
-                    if (left && onFor == 0) {
-                        out.toTick = static_cast<int>(t);
+                    if (detour.left && detour.on == 0) {
+                        out.toTick = tick;
                         out.to = 100.0;
                     }
-                    return left;
+                    return detour.left;
                 }
-                if (int const i = d.rule.missed(g, before); i >= 0)
-                    if (int const gate = way.gateOf(i); gate >= 0 && std::find(gates.begin(), gates.end(), gate) == gates.end()) {
+                int const missed = d.rule.missed(g, before);
+                int const gate = missed >= 0 ? way.gateOf(missed) : -1;
+                bool const first = !detour.left;
+                if (detour.step(way, g, gate)) {
+                    if (gate >= 0 && std::find(gates.begin(), gates.end(), gate) == gates.end()) {
                         gates.push_back(gate);
                         ++out.portals;
-                        after = std::max(after, way.takenAt(gate));
-                        leaves(static_cast<int>(t), x);
                     }
-                if (outside.step(d, g, !way.outsideAt(g.p1.x))) {
-                    out.outside = true;
-                    leaves(static_cast<int>(t) - outside.ticks + 1, x);
+                    bool const stays = detour.outside.now && detour.outside.ticks >= d.atLeast();
+                    out.outside = out.outside || stays;
+                    if (first) {
+                        out.fromTick = stays ? tick - (g.tick - detour.first) : tick;
+                        out.from = d.percent(stays ? detour.firstX : x);
+                    }
                 }
-                if (!left) continue;
-                if (onFor >= back) {
-                    if (++onFor >= back + alive) return out.toTick - out.fromTick >= back;  // else the portal made no difference
-                } else if (outside.ticks == 0 && way.isOn(g, after)) {
-                    if (onFor++ == 0) {
-                        out.toTick = static_cast<int>(t);
-                        out.to = std::max(out.from, d.percent(g.p1.x));
-                    }
-                } else
-                    onFor = 0;
+                if (detour.on == 1) {
+                    out.toTick = tick;
+                    out.to = std::max(out.from, d.percent(g.p1.x));
+                }
+                if (detour.isBack(way)) return out.toTick - out.fromTick >= Detour::backTicks(way);  // else the portal made no difference
             }
             return false;
         }
