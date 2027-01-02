@@ -4,11 +4,12 @@
 - **Find secret ways** works differently: once the bot has a route, it tries other clicks all along it and lists where a player can skip portals or fly outside of the level and still get back. Each one is replayed before it is listed. It finishes wherever the normal search does.
 
 ### How the route looks
-- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, and two players in one corridor where the level has one for each.
+- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, who leave a corridor right after the portal that leads into it, and two players in one corridor where the level has one for each.
 
 ### Searching
 - Searches need up to 1.4 times fewer instructions for each simulated tick, large levels load in about half the time, and the long search needs less memory.
 - A search that goes on from a fixed part counts the clicks before it: the click limits hold where the two meet.
+- The long search reads the level's persistent items and timers itself before starting, and starts over (keeping the old file) when a saved search was made for different ones.
 
 ### Live mode, macros and menus
 - Corrections from the real game are applied by the game thread, and a stop or restart is never lost. This could leave a button held or spoil the next attempt.
