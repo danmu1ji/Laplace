@@ -3,7 +3,7 @@
 Everything new since v1.1.0-Laplace-Beta.
 
 ### Carmine Bullet
-- The **long search** routed **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **27m28s on a Ryzen 5 7500F** (12 threads). The route stays within the Impossible Levels List click rules and completes in the simulator. It still uses secret ways in a few places, such as 36-38% and 84-85%.
+- The **long search** routed **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **27m28s on a Ryzen 5 7500F** (12 threads). The route stays within the Impossible Levels List click rules and completes in the simulator. It still uses secret ways in a few places, such as 35-38% and 84-85%.
 
 ### New
 - **Find secret ways**: for level creators. The opposite of Anti-secret-way, which it turns off: the bot tries to skip portals and to leave the intended way, then lists the parts where it got away with it. The (i) button shows the last result.
