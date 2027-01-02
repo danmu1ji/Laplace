@@ -7,6 +7,7 @@ project(Laplace VERSION 1.1.0)
 
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp
+    src/secret_report.cpp
     src/settings.cpp
     src/tps_bypass.cpp
     src/log.cpp
@@ -47,7 +48,9 @@ add_library(${PROJECT_NAME} SHARED
     sim/search_intent.cpp
     sim/search_layer.cpp
     sim/search_maps.cpp
+    sim/search_portals.cpp
     sim/search_restart.cpp
+    sim/secret_ways.cpp
     sim/timeline.cpp
     sim/triggers.cpp
     sim/triggers_analyze.cpp

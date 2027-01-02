@@ -103,6 +103,8 @@ namespace ap::sim {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = true;  // in two player parts also a hard rule, see PortalRule
+        bool findSecretWays = false;  // the opposite, see secretWayOptions: never together with antiSecretWay
+        int secretPortalCost = 150;   // for every portal taken while looking for them
         SwiftLimits swift;
         // Click limits of each player, as the Impossible Levels List has them. They hold on every rung, whatever minPressGap
         // (a preference) is lowered to. 0: no limit.
@@ -170,6 +172,21 @@ namespace ap::sim {
         int robustRecoveryCentered = 0;
         bool robustValidated = false;
     };
+
+    // the options without anything that keeps the bot on the way of the level; searchPath does it by itself for findSecretWays
+    SearchOptions secretWayOptions(SearchOptions opt);
+
+    // part of a route that leaves the way the creator made
+    struct SecretWay {
+        int fromTick = 0;
+        int toTick = 0;
+        double from = 0.0;  // percent
+        double to = 0.0;
+        int portals = 0;    // game mode and speed portals flown past, in two player parts size and gravity portals too
+        bool outside = false;
+    };
+    std::vector<SecretWay> findSecretWays(Game const& start, std::vector<uint8_t> const& inputs);
+    std::string secretWayText(SecretWay const& way);  // "34.6-38.0%: 12 portals skipped"
 
     struct DeathGimmickInfo {
         bool hasOnDeath = false;

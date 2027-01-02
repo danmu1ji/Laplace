@@ -207,6 +207,12 @@
 			"type": "bool",
 			"default": true
 		},
+		"find-secret-ways": {
+			"name": "Find secret ways",
+			"description": "For level creators: the opposite of Anti-secret-way, which it turns off. The bot tries to skip portals and to leave the intended way on purpose, then lists the parts where it got away with it. Used by live, whole level and long search.",
+			"type": "bool",
+			"default": false
+		},
 		"swift-clicks": {
 			"name": "Swift clicks",
 			"description": "Lets the bot click several times inside one tick, but only where it finds no other way through. Off: at most one press or release per tick.",

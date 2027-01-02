@@ -42,6 +42,7 @@ namespace ap {
         sim::Game m_start;
         std::string m_levelName;
         int m_levelId = 0;
+        bool m_secretWays = false;
 
         sim::RoutePath m_route;
         sim::Thread m_thread;

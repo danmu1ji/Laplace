@@ -49,9 +49,9 @@ namespace ap::ui {
             CCLabelBMFont* m_corner = nullptr;
             CCLabelBMFont* m_tpsNote = nullptr;
             static constexpr char const* kToggleKeys[] = {
-                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks",
+                "auto-reset", "fast-search", "tps-bypass", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks", "find-secret-ways",
             };
-            static constexpr int kToggleCount = 7;
+            static constexpr int kToggleCount = 8;
             std::vector<CCMenuItemToggler*> m_toggles;
 
             static std::string formatRowValue(NumberRow const& row) {
@@ -141,6 +141,7 @@ namespace ap::ui {
                     "Human clicks",
                     "Anti-secret-way",
                     "Swift clicks",
+                    "Find secret ways",
                 };
                 for (int i = 0; i < kToggleCount; ++i) {
                     int const col = i % 2;
@@ -162,6 +163,8 @@ namespace ap::ui {
                         addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onAntiSecretInfo));
                     if (std::string_view(kToggleKeys[i]) == "swift-clicks")
                         addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onSwiftInfo));
+                    if (std::string_view(kToggleKeys[i]) == "find-secret-ways")
+                        addInfo(tName, ccp(baseX, y), menu_selector(SettingsPopup::onFindSecretInfo));
                 }
 
                 m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
@@ -200,6 +203,7 @@ namespace ap::ui {
 
             void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
             void onSwiftInfo(CCObject*) { showSwiftInfo(); }
+            void onFindSecretInfo(CCObject*) { showFindSecretInfo(); }
             void onClickLimitsInfo(CCObject*) { showClickLimitsInfo(); }
 
             // - or + button
@@ -238,6 +242,9 @@ namespace ap::ui {
                 bool const on = !static_cast<CCMenuItemToggler*>(sender)->isToggled();
                 Mod::get()->setSettingValue<bool>(kToggleKeys[i], on);
                 Settings::get().reload();
+                // turning on one of the two secret way options turned the other one off
+                for (int k = 0; k < kToggleCount; ++k)
+                    if (k != i) m_toggles[static_cast<size_t>(k)]->toggle(Mod::get()->getSettingValue<bool>(kToggleKeys[k]));
                 for (auto* w : windows()) w->refreshSettings();
                 refreshTpsNote();
             }
@@ -620,6 +627,7 @@ namespace ap::ui {
             SimpleTextArea* m_info = nullptr;
             std::vector<std::pair<CCLabelBMFont*, Action>> m_keycaps;
             CCMenuItemToggler* m_antiSecretToggle = nullptr;
+            CCMenuItemToggler* m_findSecretToggle = nullptr;
             CCMenuItemToggler* m_humanClicksToggle = nullptr;
 
         public:
@@ -635,7 +643,7 @@ namespace ap::ui {
             }
 
         protected:
-            enum Check { ShowPath, ShowInfo, SafeMode, AntiSecretWay, HumanClicks, Record, Play, SaveOnDeath };
+            enum Check { ShowPath, ShowInfo, SafeMode, AntiSecretWay, FindSecretWays, HumanClicks, Record, Play, SaveOnDeath };
 
             // checkbox with its text, in a section
             float addCheck(Check check, char const* text, bool on, CCPoint pos, CCMenuItemToggler** outToggle = nullptr) {
@@ -660,6 +668,7 @@ namespace ap::ui {
             }
 
             void onAntiSecretInfo(CCObject*) { showAntiSecretInfo(); }
+            void onFindSecretInfo(CCObject*) { showFindSecretInfo(); }
             void onLongSearchInfo(CCObject*) { showLongSearchInfo(); }
 
             // section title
@@ -701,11 +710,14 @@ namespace ap::ui {
                     m_mainLayer->addChildAtPosition(line, Anchor::Center, left + ccp(-58.f, y));
                 }
                 addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 22.f));
-                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(-80.f, 5.5f));
-                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, -11.f));
+                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(15.f, 22.f));
+                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, 5.5f));
                 float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay,
-                                                     left + ccp(-80.f, -27.5f), &m_antiSecretToggle);
-                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -27.5f), menu_selector(MenuPopup::onAntiSecretInfo));
+                                                     left + ccp(-80.f, -11.f), &m_antiSecretToggle);
+                addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -11.f), menu_selector(MenuPopup::onAntiSecretInfo));
+                float const findSecretEnd = addCheck(FindSecretWays, "Find secret ways", options.findSecretWays,
+                                                     left + ccp(-80.f, -27.5f), &m_findSecretToggle);
+                addInfo(left + ccp(-80.f + findSecretEnd + 9.f, -27.5f), menu_selector(MenuPopup::onFindSecretInfo));
                 addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -44.f),
                          &m_humanClicksToggle);
                 auto* longSearch = CCMenuItemSpriteExtra::create(buttonSprite("Long search", "GJ_button_01.png", .5f), this, menu_selector(MenuPopup::onLongSearch));
@@ -775,6 +787,7 @@ namespace ap::ui {
             void refreshSettings() override {
                 auto const& s = Settings::get();
                 if (m_antiSecretToggle) m_antiSecretToggle->toggle(s.antiSecretWay);
+                if (m_findSecretToggle) m_findSecretToggle->toggle(s.findSecretWays);
                 if (m_humanClicksToggle) m_humanClicksToggle->toggle(s.humanClicks);
             }
 
@@ -800,7 +813,13 @@ namespace ap::ui {
                     break;
                 case AntiSecretWay:
                     Mod::get()->setSettingValue<bool>("anti-secret-way", on);
-                    Settings::get().antiSecretWay = on;
+                    Settings::get().reload();
+                    if (on && m_findSecretToggle) m_findSecretToggle->toggle(false);
+                    break;
+                case FindSecretWays:
+                    Mod::get()->setSettingValue<bool>("find-secret-ways", on);
+                    Settings::get().reload();
+                    if (on && m_antiSecretToggle) m_antiSecretToggle->toggle(false);
                     break;
                 case HumanClicks:
                     Mod::get()->setSettingValue<bool>("human-clicks", on);

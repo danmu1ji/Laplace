@@ -4,6 +4,7 @@
 
 #include "log.hpp"
 #include "platform/platform.hpp"
+#include "secret_report.hpp"
 #include "settings.hpp"
 #include "world_export.hpp"
 
@@ -621,6 +622,13 @@ namespace ap {
         return true;
     }
 
+    // lists where a route leaves the intended way, from a search thread
+    static void announceSecretWays(std::string const& level, sim::Game const& start, std::vector<uint8_t> const& inputs) {
+        Loader::get()->queueInMainThread([text = secret_report::check(level, start, inputs)] {
+            Notification::create(text, NotificationIcon::Info, 6.f)->show();
+        });
+    }
+
     // offline search thread
     void SimPlanner::offlineThread() {
         platform::lowerThreadPriority();
@@ -634,6 +642,7 @@ namespace ap {
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;
         options.antiSecretWay = settings.antiSecretWay;
+        options.findSecretWays = settings.findSecretWays;
         options.minPressGap = minGapForTps(settings, tps);
         options.maxCps = settings.maxCps;
         options.maxRate = settings.maxStintRate;
@@ -649,7 +658,7 @@ namespace ap {
                     plan.threads, std::thread::hardware_concurrency(), platform::physicalCores(), tps,
                     settings.centerClicks ? ", center clicks on" : "",
                     settings.humanClicks ? ", human clicks on" : "",
-                    settings.antiSecretWay ? ", anti-secret-way on" : ", anti-secret-way off",
+                    settings.findSecretWays ? ", looking for secret ways" : settings.antiSecretWay ? ", anti-secret-way on" : ", anti-secret-way off",
                     settings.swiftClicks ? fmt::format(", swift clicks up to {} a tick", settings.maxPressesPerTick) : std::string(),
                     plan.choices.empty() ? std::string()
                                         : fmt::format(", the search measures the fastest of {}", choicesText(plan.choices)));
@@ -700,6 +709,8 @@ namespace ap {
         if (!m_cancel.load()) {
             if (m_offlineResult.hasSetup) sim::resetGameWithCarryOver(g, m_offlineResult.carryOver);
             m_route.finish(g, m_offlineResult.inputs);
+            if (settings.findSecretWays && m_offlineResult.success && !m_offlineResult.menuDone)
+                announceSecretWays(m_world ? m_world->levelName : std::string(), g, m_offlineResult.inputs);
         }
         if (!m_offlineResult.success && !m_cancel.load()) diagnose();
         m_threadDone = true;
@@ -1201,6 +1212,7 @@ namespace ap {
                 options.humanClicks = settings.humanClicks;
                 options.centerClicks = settings.centerClicks;
                 options.antiSecretWay = settings.antiSecretWay;
+                options.findSecretWays = settings.findSecretWays;
                 options.minPressGap = minGapForTps(settings, tps);
                 options.maxCps = settings.maxCps;
                 options.maxRate = settings.maxStintRate;
@@ -1295,6 +1307,7 @@ namespace ap {
                 generation = m_generation.load();
                 if (result.success) {
                     publishPlan(result.inputs, true);
+                    if (settings.findSecretWays) announceSecretWays(m_world->levelName, freshGame(), result.inputs);
                     m_searchComplete = true;
                     Log::printf("live: full plan ({} ticks, {} presses) found in {:.1f} s ({} threads in use)",
                                 result.inputs.size(), result.presses, result.stats.seconds, result.stats.threadsUsed);

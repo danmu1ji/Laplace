@@ -1202,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1394,6 +1394,8 @@ namespace {
                 opt.antiSecretWay = true;
             else if (!std::strcmp(argv[i], "--no-anti-secret-way"))
                 opt.antiSecretWay = false;
+            else if (!std::strcmp(argv[i], "--find-secret-ways"))
+                opt.findSecretWays = true, opt.antiSecretWay = false;
             else if (!std::strcmp(argv[i], "--nofragile")) {
                 opt.fragileCost = 0;
                 opt.fragileObbCost = 0;
@@ -1839,6 +1841,9 @@ namespace {
             size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
             if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
             else std::printf("portals : all taken\n");
+            auto const ways = findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu\n", ways.size());
+            for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
             std::printf(
@@ -5551,6 +5556,46 @@ namespace {
             check(rBlk.success && !repBlk.died && repBlk.completed,
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
 
+            // find secret ways: leaves the corridor by itself, also with the other option left on, and says so
+            SearchOptions optFind = optOn;
+            optFind.findSecretWays = true;
+            SearchResult const rFind = searchPath(gOpen, optFind);
+            Game const repFind = replayCheck(gOpen, rFind.inputs);
+            check(rFind.success && repFind.completed && !hitGravityPortal(gOpen, rFind.inputs),
+                  "secret_ways : the search goes past the portal on purpose");
+
+            // a ship flying over a level that is closed at the top, and one that leaves out a mode portal
+            auto waysOf = [&](bool roof, float portalY) {
+                World w;
+                w.levelName = "secret_ways";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 400.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = 300.f; x <= 2400.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (roof) w.objs.push_back(makeBlock(uid++, x, 240.f, Solid, 30.f, 30.f));
+                }
+                for (float x = 450.f; x <= 2400.f; x += 300.f) w.objs.push_back(makeBlock(uid++, x, 120.f, YellowJumpRing, 30.f, 30.f));
+                if (portalY > 0.f) {
+                    Obj portal = makeBlock(uid++, 1500.f, portalY, BallPortal, 36.f, 60.f);
+                    portal.id = 47;
+                    w.objs.push_back(portal);
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                std::vector<uint8_t> fly;  // keeps its height
+                for (Game at = g; fly.size() < 1200 && !at.died && !at.completed; stepTick(at, fly.back())) fly.push_back(at.p1.y < 400.f);
+                return findSecretWays(g, fly);
+            };
+            auto const over = waysOf(true, 0.f);
+            auto const past = waysOf(false, 520.f);
+            check(over.size() == 1 && over[0].outside && over[0].portals == 0 && over[0].to > over[0].from, "secret_ways : flying over the level is found");
+            check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
+            check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
+
             // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
             auto keeps = [&](bool wall, float portalY, bool teleport = false) {
                 World w;
@@ -5993,7 +6038,7 @@ namespace {
     int cmdCampaign(int argc, char** argv) {
         char const* const usage =
                 "usage: apsim campaign <level.objects.jsonl> --dir D [--tps T] [--hours H] [--threads N] [--memory MB] "
-                "[--seed N] [--no-swift] [--no-anti-secret-way] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
+                "[--seed N] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
         if (argc < 3) {
             std::fputs(usage, stderr);
             return 2;
@@ -6007,6 +6052,7 @@ namespace {
             else if (is("--no-swift")) opt.swift.on = false;
             else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
             else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
+            else if (is("--find-secret-ways")) opt.beam.findSecretWays = true, opt.beam.antiSecretWay = false;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;
@@ -6038,7 +6084,7 @@ namespace {
         w.setTps(tps);
         Game start;
         setupGame(start, w);
-        opt.file = campaignFile(dir, start);
+        opt.file = campaignFile(dir, start, 0, opt.beam.findSecretWays);
         opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
         auto print = [](CampaignStatus const& s) {
             std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
@@ -6062,6 +6108,8 @@ namespace {
         std::filesystem::path route = opt.file;
         route.replace_extension(".route.txt");
         std::ofstream(route) << routeText(r.inputs) << "\n";
+        if (r.completed)
+            for (auto const& way : findSecretWays(start, r.inputs)) std::printf("secret way : %s\n", secretWayText(way).c_str());
         std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
         return r.completed ? 0 : 3;
     }

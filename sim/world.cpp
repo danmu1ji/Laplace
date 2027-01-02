@@ -8,6 +8,7 @@
 #include "timeline.hpp"
 #include "triggers.hpp"
 #include "jsonl.hpp"
+#include "k4_loader.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2265,7 +2266,29 @@ namespace ap::sim {
     }
 
     // loads a Recorder export (levels/<level>.objects.jsonl), fills err on failure
+#if defined(__linux__) && !defined(__ANDROID__)
+    // a level kept as gzip: unpacked in memory, then read like any other; false if it isn't one
+    static bool loadPacked(std::string const& path, World& world, std::string* err, bool& loaded) {
+        std::ifstream file(path, std::ios::binary);
+        char magic[2] = {};
+        if (!file.read(magic, 2) || magic[0] != '\x1f' || magic[1] != '\x8b') return false;
+        file.seekg(0);
+        std::vector<uint8_t> const packed((std::istreambuf_iterator<char>(file)), {});
+        std::string text;
+        int const fd = k4_detail::decompressBytes(packed, text, err) ? ::memfd_create("level", 0) : -1;
+        size_t done = 0;
+        for (ssize_t n = 1; fd >= 0 && n > 0 && done < text.size(); done += static_cast<size_t>(std::max<ssize_t>(n, 0)))
+            n = ::write(fd, text.data() + done, text.size() - done);
+        loaded = fd >= 0 && done == text.size() && loadLevel("/proc/self/fd/" + std::to_string(fd), world, err);
+        if (fd >= 0) ::close(fd);
+        return true;
+    }
+#endif
+
     bool loadLevel(std::string const& path, World& world, std::string* err) {
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (bool loaded = false; loadPacked(path, world, err, loaded)) return loaded;
+#endif
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             if (err) *err = "cannot open " + path;

@@ -123,12 +123,13 @@ namespace ap::sim {
         return h.v;
     }
 
-    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps) {
+    std::filesystem::path campaignFile(std::filesystem::path const& dir, Game const& start, double tps, bool secretWays) {
         World const& w = *start.world;
         std::string name = w.levelId > 0 ? std::to_string(w.levelId) : "local-" + hex(campaignLevelHash(start));
         long long const ms = milli(tps > 0 ? tps : w.tps);
         name += "@" + std::to_string(ms / 1000);
         if (ms % 1000) name += "." + std::to_string(1000 + ms % 1000).substr(1);
+        if (secretWays) name += "-secret";
         return dir / (name + ".campaign");
     }
 
@@ -517,7 +518,7 @@ namespace ap::sim {
                 SwiftRules const rules(m_opt.swift, m_tps, m_opt.beam.maxCps, m_opt.beam.maxRate);
                 for (auto const& inputs : saved.routes) {
                     size_t ok = ticksWithinRules(inputs, rules, 0, true);
-                    if (m_opt.beam.antiSecretWay) ok = std::min(ok, search_impl::ticksWithPortals(m_start, inputs, false));
+                    if (m_opt.beam.antiSecretWay && !m_opt.beam.findSecretWays) ok = std::min(ok, search_impl::ticksWithPortals(m_start, inputs, false));
                     auto r = measure({inputs.begin(), inputs.begin() + static_cast<long>(ok)});
                     if (!r) {
                         result.error = "stopped while loading";
@@ -690,7 +691,8 @@ namespace ap::sim {
                     o.swift = m_opt.swift;
                     if (longOnes % 3 == 1) o.swift.on = false;
                     o.maxCps = m_opt.beam.maxCps;
-                    o.antiSecretWay = m_opt.beam.antiSecretWay;
+                    o.antiSecretWay = m_opt.beam.antiSecretWay && !m_opt.beam.findSecretWays;
+                    o.payTolls = o.keepLane = !m_opt.beam.findSecretWays;
                     o.soloPortals = build == 0;
                     o.maxRate = m_opt.beam.maxRate;
                     o.threadInit = m_opt.threadInit;

@@ -758,6 +758,31 @@ namespace ap::sim::search_impl {
             return (sep ? 18 : 10) + dist;
         }
 
+        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and nothing for
+        // a good while behind, ahead and further out.
+        bool beyondEverything(Player const& p) const {
+            if (intentLo.empty() || numCols == 0 || p.isSideways) return false;
+            long const c = static_cast<long>(std::floor((p.x - x0) / 30.f));
+            constexpr long kWide = 6;
+            if (c < kWide || c + kWide >= static_cast<long>(numCols)) return false;
+            float const lo = intentLo[static_cast<size_t>(c)];
+            float const hi = intentHi[static_cast<size_t>(c)];
+            if (!(lo <= hi) || (p.y >= lo && p.y <= hi)) return false;
+            bool const above = p.y > hi;
+            int walls = 0;
+            for (long k = c - kWide; k <= c + kWide; ++k) {
+                size_t const cu = static_cast<size_t>(k);
+                bool wall = false;
+                for (uint32_t i = colOff[cu]; i < colOff[cu + 1]; ++i) {
+                    auto const [y0, y1] = colData[i];
+                    if (above ? y1 > p.y : y0 < p.y) return false;
+                    wall = wall || (above ? y0 >= hi : y1 <= lo);
+                }
+                walls += wall;
+            }
+            return walls > kWide;
+        }
+
         // fills the map from the level geometry, flattening columns and pre-sorting 3-column escaped windows
         void build(World const& w) {
             float minX = 1e30f;
@@ -2987,6 +3012,8 @@ namespace ap::sim::search_impl {
             bool const& prevObbFragile;
             float const& prevHaz;
             float const& prevSpeed;
+            uint8_t const& prevModeBit;
+            uint8_t const& prevModeBit2;  // 0 without a second player
             SmallVec<std::pair<int, bool>, 8>& openPortals;
             bool const& prevRotAmb;
             RingList const& prevRings1;

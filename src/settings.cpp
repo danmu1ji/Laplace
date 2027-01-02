@@ -23,6 +23,7 @@ namespace ap {
             "center-clicks",
             "human-clicks",
             "anti-secret-way",
+            "find-secret-ways",
             "swift-clicks",
             "max-presses-per-tick",
             "tps-bypass",
@@ -70,7 +71,8 @@ namespace ap {
         tpsValue = std::isfinite(rawTps) ? std::clamp(rawTps, 10.0, 10000.0) : 240.0;
         centerClicks = mod->getSettingValue<bool>("center-clicks");
         humanClicks = mod->getSettingValue<bool>("human-clicks");
-        antiSecretWay = mod->getSettingValue<bool>("anti-secret-way");
+        findSecretWays = mod->getSettingValue<bool>("find-secret-ways");
+        antiSecretWay = mod->getSettingValue<bool>("anti-secret-way") && !findSecretWays;
         swiftClicks = mod->getSettingValue<bool>("swift-clicks");
         maxPressesPerTick = std::clamp(getInt("max-presses-per-tick"), 1, 5);
 
@@ -192,9 +194,18 @@ $on_mod(Loaded) {
         ap::Settings::get().reload();
         ap::Overlay::applySettings();
     };
-    for (auto key : {"overlay", "safe-mode", "auto-reset", "save-on-death", "fast-search", "center-clicks", "human-clicks", "anti-secret-way", "swift-clicks", "tps-bypass", "show-status"}) {
+    for (auto key : {"overlay", "safe-mode", "auto-reset", "save-on-death", "fast-search", "center-clicks", "human-clicks", "swift-clicks", "tps-bypass", "show-status"}) {
         listenForSettingChanges<bool>(key, [onChange](bool) { onChange(); });
     }
+    // one of them turns the other one off
+    listenForSettingChanges<bool>("anti-secret-way", [onChange](bool on) {
+        if (on && Mod::get()->getSettingValue<bool>("find-secret-ways")) Mod::get()->setSettingValue<bool>("find-secret-ways", false);
+        onChange();
+    });
+    listenForSettingChanges<bool>("find-secret-ways", [onChange](bool on) {
+        if (on && Mod::get()->getSettingValue<bool>("anti-secret-way")) Mod::get()->setSettingValue<bool>("anti-secret-way", false);
+        onChange();
+    });
     for (auto key : {"click-limit-second", "click-limit-stint", "max-presses-per-tick", "search-beam", "search-time-limit"}) {
         listenForSettingChanges<int64_t>(key, [onChange](int64_t) { onChange(); });
     }

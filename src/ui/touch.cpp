@@ -326,6 +326,7 @@ namespace ap::ui {
                 {"show-status", "Show the bot info", nullptr},
                 {"safe-mode", "Safe mode", nullptr},
                 {"anti-secret-way", "Anti-secret-way", showAntiSecretInfo},
+                {"find-secret-ways", "Find secret ways", showFindSecretInfo},
                 {"human-clicks", "Human clicks", nullptr},
                 {"center-clicks", "Center clicks", nullptr},
                 {"swift-clicks", "Swift clicks", showSwiftInfo},
@@ -403,6 +404,9 @@ namespace ap::ui {
                         Mod::get()->setSettingValue<bool>(key, on);
                         Settings::get().reload();
                         Overlay::applySettings();
+                        // one of the two secret way options turns the other one off
+                        for (size_t k = 0; k < m_toggles.size(); ++k)
+                            if (std::string_view(kToggles[k].key) != key) m_toggles[k]->toggle(Mod::get()->getSettingValue<bool>(kToggles[k].key));
                         showTpsNote();
                     }));
                 }

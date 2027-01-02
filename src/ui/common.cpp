@@ -3,6 +3,7 @@
 #include "common.hpp"
 
 #include "../paths.hpp"
+#include "../secret_report.hpp"
 #include "../simplanner.hpp"
 
 #include <algorithm>
@@ -112,6 +113,18 @@ namespace ap::ui {
             "In two player parts, flying past a portal of your path <cr>counts as dead</c>, unless it would change nothing. The rest is "
             "<co>relaxed</c> where the bot is stuck.",
             "OK", nullptr, 360.f)->show();
+    }
+
+    // what the Find secret ways checkbox does and what the last search found, shown by its (i) button
+    void showFindSecretInfo() {
+        std::string const last = secret_report::last();
+        FLAlertLayer::create(
+            nullptr, "Find secret ways",
+            "For level creators: the bot tries to <cy>skip portals</c> and to <cy>leave the intended way</c> on purpose, "
+            "then lists the parts where it got away with it.\n\n"
+            "It turns <cy>Anti-secret-way</c> off. Finding nothing is <co>no proof</c> that there is no secret way.\n\n" +
+                (last.empty() ? std::string("No search has finished yet.") : "<cg>Last search</c>\n" + last),
+            "OK", nullptr, 380.f)->show();
     }
 
     // what the Swift clicks checkbox does, shown by its (i) button

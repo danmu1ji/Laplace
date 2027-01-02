@@ -6,6 +6,7 @@
 #include "macro.hpp"
 #include "paths.hpp"
 #include "platform/platform.hpp"
+#include "secret_report.hpp"
 #include "settings.hpp"
 #include "simplanner.hpp"
 
@@ -52,7 +53,7 @@ namespace ap {
         auto const& planner = SimPlanner::get();
         if (!planner.hasWorld()) return false;
         std::error_code ec;
-        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
+        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps(), Settings::get().findSecretWays), ec);
     }
 
     bool LongSearch::start(PlayLayer* pl, std::string& why) {
@@ -81,10 +82,12 @@ namespace ap {
 
         auto const& settings = Settings::get();
         sim::CampaignOptions options;
+        m_secretWays = settings.findSecretWays;
         options.beam.beamWidth = settings.beamWidth;
         options.beam.centerClicks = settings.centerClicks;
         options.beam.humanClicks = settings.humanClicks;
         options.beam.antiSecretWay = settings.antiSecretWay;
+        options.beam.findSecretWays = settings.findSecretWays;
         options.beam.minPressGap = settings.minGapTicks();
         options.beam.scalePressGap = false;
         options.swift.on = settings.swiftClicks;
@@ -94,7 +97,7 @@ namespace ap {
         options.threads = backgroundSearchThreads();
         options.threadInit = platform::lowerThreadPriority;
         options.memoryMb = memoryLimitMb();
-        options.file = sim::campaignFile(searchDir(), m_start);
+        options.file = sim::campaignFile(searchDir(), m_start, 0, settings.findSecretWays);
         options.resume = true;
         options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
         options.progress = [this](sim::CampaignStatus const& status) {
@@ -152,6 +155,10 @@ namespace ap {
                     duration(result.status.elapsed), result.status.walls);
         if (result.completed) {
             m_route.finish(m_start, result.inputs);
+            if (m_secretWays)
+                Loader::get()->queueInMainThread([text = secret_report::check(m_levelName, m_start, result.inputs)] {
+                    Notification::create(text, NotificationIcon::Info, 6.f)->show();
+                });
             Loader::get()->queueInMainThread([name = m_levelName, id = m_levelId, tps = m_world->tps, seed = m_start.rngSeed,
                                               random = m_world->hasRandom || m_world->tpMulti, known = result.alreadyComplete,
                                               route = m_route.points(),

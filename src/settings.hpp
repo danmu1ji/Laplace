@@ -22,6 +22,7 @@ namespace ap {
         bool centerClicks = false;
         bool humanClicks = false;
         bool antiSecretWay = true;
+        bool findSecretWays = false;  // never together with antiSecretWay
         bool swiftClicks = true;
         int maxPressesPerTick = 3;
 

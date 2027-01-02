@@ -49,6 +49,7 @@ namespace ap::ui {
     std::string currentMacroText();
 
     void showAntiSecretInfo();
+    void showFindSecretInfo();
     void showSwiftInfo();
     void showClickLimitsInfo();
     void showLongSearchInfo();
