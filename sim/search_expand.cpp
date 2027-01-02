@@ -280,6 +280,7 @@ namespace ap::sim {
                 if (auto const* state = parentGame->osFind(choiceObjs[k].second); state && state->activated)
                     pn.choiceAct[(k - pn.choiceLo) >> 6] |= 1ull << ((k - pn.choiceLo) & 63);
         }
+        cues.portals.look(*parentGame, pn.portals);
         for (int ai = 0; ai < nActs; ++ai) {
             expandAction(wk, pn, ai);
         }
@@ -335,7 +336,6 @@ namespace ap::sim {
             c.game = wk.arena.alloc();
             *c.game = *pn.parentGame;
         }
-        cues.portals.look(*c.game, c.portals);
         stepTick(*c.game, c.act);
         ++wk.nSteps;
         if (c.act == 0) pn.relItemDelta = c.game->itemChanges - pn.prevItemChanges;
@@ -575,7 +575,7 @@ namespace ap::sim {
             c.game->died = true;
             c.game->killerUid = kEscapeKiller;
         }
-        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, c.portals, currentRung <= 2) >= 0) {
+        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, pn.portals, currentRung <= 2) >= 0) {
             c.game->died = true;
             c.game->killerUid = kEscapeKiller;
         }
