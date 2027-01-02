@@ -115,32 +115,65 @@ namespace {
         auto& planner = SimPlanner::get();
         auto& engine = Engine::get();
         auto const& settings = ap::Settings::get();
+        auto const phase = planner.phase();
+        bool const playing = engine.playing();
+        bool const recording = ap::Recorder::get().enabled();
+        bool const longRunning = ap::LongSearch::get().running();
 
-        auto withRecording = [](std::string text) {
-            if (ap::Recorder::get().enabled()) text += " (debug recording)";
-            return text;
+        struct StatusKey {
+            PlayLayer* layer = nullptr;
+            SimPlanner::Phase phase = SimPlanner::Phase::Idle;
+            bool playing = false;
+            bool recording = false;
+            bool longRunning = false;
+            size_t playInputs = 0;
+            bool operator==(StatusKey const&) const = default;
         };
-        if (planner.phase() == SimPlanner::Phase::Live) {
-            {
-                static auto lastStatus = std::chrono::steady_clock::time_point{};
-                auto const now = std::chrono::steady_clock::now();
-                if (now - lastStatus > std::chrono::milliseconds(100)) {
-                    lastStatus = now;
-                    ap::Overlay::setStatus(withRecording(planner.statusText()));
-                }
+        static StatusKey lastKey{};
+        static auto lastStatus = std::chrono::steady_clock::time_point{};
+        StatusKey const key{pl, phase, playing, recording, longRunning, playing ? engine.playMacroInputs() : 0u};
+        auto const now = std::chrono::steady_clock::now();
+        if (key != lastKey || now - lastStatus >= std::chrono::milliseconds(100)) {
+            lastKey = key;
+            lastStatus = now;
+            auto withRecording = [recording](std::string text) {
+                if (recording) text += " (debug recording)";
+                return text;
+            };
+            if (phase == SimPlanner::Phase::Live || phase == SimPlanner::Phase::OfflineSearch) {
+                ap::Overlay::setStatus(withRecording(planner.statusText()));
+            } else if (playing) {
+                ap::Overlay::setStatus(withRecording(fmt::format(
+                        "Laplace: playing the macro ({} inputs) - {} to stop", key.playInputs, ap::stopName(ap::Action::Play))));
+            } else if (phase == SimPlanner::Phase::OfflineDone || phase == SimPlanner::Phase::OfflineFailed) {
+                ap::Overlay::setStatus(withRecording(planner.statusText()));
+            } else {
+                std::string text = ap::Recorder::get().statusText();
+                if (text.empty() && longRunning) text = ap::LongSearch::get().shortStatus();
+                ap::Overlay::setStatus(text);
             }
+        }
+
+        if (phase == SimPlanner::Phase::Live) {
+            static PlayLayer* lastPathLayer = nullptr;
             static unsigned lastVersion = ~0u;
             static int lastBucket = -1;
+            static auto lastDraw = std::chrono::steady_clock::time_point{};
+            if (lastPathLayer != pl) {
+                lastPathLayer = pl;
+                lastVersion = ~0u;
+                lastBucket = -1;
+            }
             if (settings.overlay) {
-                static auto lastDraw = std::chrono::steady_clock::time_point{};
                 int const liveStep = planner.liveStep();
                 double const tps = std::max(1.0, planner.runTps());
                 int const bucketTicks = std::max(1, static_cast<int>(std::llround(tps)));
                 int const bucket = liveStep / bucketTicks;
                 unsigned const version = planner.pathVersion();
-                auto const now = std::chrono::steady_clock::now();
-                if ((version != lastVersion || bucket != lastBucket) &&
-                    (bucket != lastBucket || now - lastDraw > std::chrono::milliseconds(200))) {
+                bool const cameraMoved = ap::Overlay::pointsNeedRedraw();
+                if (cameraMoved ||
+                    ((version != lastVersion || bucket != lastBucket) &&
+                     (bucket != lastBucket || now - lastDraw > std::chrono::milliseconds(200)))) {
                     lastVersion = version;
                     lastBucket = bucket;
                     lastDraw = now;
@@ -154,26 +187,15 @@ namespace {
                 ap::Overlay::clearPath();
                 lastBucket = -1;  // drawn at once when it is turned on again
             }
-        } else if (planner.phase() == SimPlanner::Phase::OfflineSearch) {
-            ap::Overlay::setStatus(withRecording(planner.statusText()));
-        } else if (engine.playing()) {
-            ap::Overlay::setStatus(
-                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::stopName(ap::Action::Play))));
-        } else if (planner.phase() == SimPlanner::Phase::OfflineDone || planner.phase() == SimPlanner::Phase::OfflineFailed) {
-            ap::Overlay::setStatus(withRecording(planner.statusText()));
-        } else {
-            std::string text = ap::Recorder::get().statusText();
-            if (text.empty() && ap::LongSearch::get().running()) text = ap::LongSearch::get().shortStatus();
-            ap::Overlay::setStatus(text);
+            return;
         }
 
-        if (planner.phase() == SimPlanner::Phase::Live) return;
         ap::sim::RoutePoints route;
         // a solved route is drawn while it plays, a search's best while it runs or after it failed
-        if (settings.overlay && (engine.playing() || planner.phase() == SimPlanner::Phase::OfflineSearch ||
-                                 planner.phase() == SimPlanner::Phase::OfflineFailed))
+        if (settings.overlay && (playing || phase == SimPlanner::Phase::OfflineSearch ||
+                                 phase == SimPlanner::Phase::OfflineFailed))
             route = planner.routePoints();
-        if (settings.overlay && !route && !engine.playing()) route = ap::LongSearch::get().routePoints(pl);
+        if (settings.overlay && !route && !playing && longRunning) route = ap::LongSearch::get().routePoints(pl);
         ap::Overlay::drawRoute(route);
     }
 

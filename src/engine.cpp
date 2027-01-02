@@ -132,6 +132,7 @@ namespace ap {
         m_active = false;
         m_editing = false;
         m_playing = false;
+        m_playMacroInputs = 0;
         m_pendingReset = false;
         m_redoReset = false;
         m_redoCount = 0;
@@ -150,6 +151,7 @@ namespace ap {
         m_active = false;
         m_editing = false;
         m_playing = false;
+        m_playMacroInputs = 0;
         m_setupPhase = false;
         m_pendingReset = false;
         m_redoReset = false;
@@ -333,6 +335,7 @@ namespace ap {
         if (!pl || m_active) return;
         m_layer = pl;
         m_playMacro = macro;
+        m_playMacroInputs = m_playMacro.inputCount();
         m_playing = true;
         double const activeTps = Settings::get().effectiveTps();
         double const macroTps = macro.tps > 0.0 ? macro.tps : 240.0;
@@ -359,6 +362,7 @@ namespace ap {
     void Engine::replacePlayback(Macro const& macro) {
         if (!m_playing) return;
         m_playMacro = macro;
+        m_playMacroInputs = m_playMacro.inputCount();
         setScript(&m_playMacro.toggles);
     }
 
@@ -388,6 +392,7 @@ namespace ap {
     void Engine::stopPlayback() {
         if (!m_playing) return;
         m_playing = false;
+        m_playMacroInputs = 0;
         m_setupPhase = false;
         if (!m_active) {
             m_script = nullptr;

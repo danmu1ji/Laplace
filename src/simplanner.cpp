@@ -1832,11 +1832,13 @@ namespace ap {
     // every stride-th planned position between two ticks, for the overlay
     std::vector<cocos2d::CCPoint> SimPlanner::plannedPath(int fromTick, int toTick, int stride) const {
         std::vector<cocos2d::CCPoint> out;
+        stride = std::max(1, stride);
         std::lock_guard<std::mutex> lock(m_pathMx);
         auto const& path = m_pathFrozen.load() ? m_frozenPath : m_path;
         int const count = static_cast<int>(path.size());
         fromTick = std::max(0, fromTick);
         toTick = std::min(toTick, count - 1);
+        if (fromTick <= toTick) out.reserve(static_cast<size_t>((toTick - fromTick) / stride + 1));
         for (int i = fromTick; i <= toTick; i += stride) out.push_back(path[static_cast<size_t>(i)]);
         return out;
     }

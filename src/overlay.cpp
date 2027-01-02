@@ -16,6 +16,7 @@ namespace ap {
     int Overlay::s_pathSegments = 0;
     sim::RoutePoints Overlay::s_route;
     CCRect Overlay::s_routeArea;
+    CCRect Overlay::s_pointsArea;
     std::string Overlay::s_lastStatus;
     std::vector<CCPoint> Overlay::s_lastPoints;
     int Overlay::s_lastFrom = -1;
@@ -77,6 +78,8 @@ namespace ap {
         s_label = nullptr;
         s_pathSegments = 0;
         s_route.reset();
+        s_routeArea = CCRect{};
+        s_pointsArea = CCRect{};
         s_lastStatus.clear();
         s_lastPoints.clear();
         s_lastFrom = -1;
@@ -101,18 +104,25 @@ namespace ap {
         s_route.reset();
     }
 
+    namespace {
+        void visibleBounds(CCNode* node, CCPoint& low, CCPoint& high) {
+            auto const win = CCDirector::sharedDirector()->getWinSize();
+            low = node->convertToNodeSpace({0.f, 0.f});
+            high = low;
+            for (CCPoint const corner : {CCPoint{win.width, 0.f}, CCPoint{0.f, win.height}, CCPoint{win.width, win.height}}) {
+                CCPoint const p = node->convertToNodeSpace(corner);
+                low = CCPoint(std::min(low.x, p.x), std::min(low.y, p.y));
+                high = CCPoint(std::max(high.x, p.x), std::max(high.y, p.y));
+            }
+        }
+    }
+
     // draws the part of a whole route around the screen, again only for a new route or when the camera leaves that part
     void Overlay::drawRoute(sim::RoutePoints const& points) {
         if (!points) return clearPath();
         if (!s_path) return;
-        auto const win = CCDirector::sharedDirector()->getWinSize();
-        CCPoint low = s_path->convertToNodeSpace({0.f, 0.f});
-        CCPoint high = low;
-        for (CCPoint const corner : {CCPoint{win.width, 0.f}, CCPoint{0.f, win.height}, CCPoint{win.width, win.height}}) {
-            CCPoint const p = s_path->convertToNodeSpace(corner);
-            low = CCPoint(std::min(low.x, p.x), std::min(low.y, p.y));
-            high = CCPoint(std::max(high.x, p.x), std::max(high.y, p.y));
-        }
+        CCPoint low, high;
+        visibleBounds(s_path, low, high);
         if (s_route == points && low.x >= s_routeArea.getMinX() && high.x <= s_routeArea.getMaxX() &&
             low.y >= s_routeArea.getMinY() && high.y <= s_routeArea.getMaxY()) return;
         float const marginX = high.x - low.x;
@@ -140,17 +150,36 @@ namespace ap {
         if (s_path) s_path->setVisible(visible);
     }
 
-    // draws a line through the points, redraws only if they changed
+    bool Overlay::pointsNeedRedraw() {
+        if (!s_path || s_route || s_lastNode != s_path || s_pathSegments == 0) return false;
+        CCPoint low, high;
+        visibleBounds(s_path, low, high);
+        return low.x < s_pointsArea.getMinX() || high.x > s_pointsArea.getMaxX() ||
+               low.y < s_pointsArea.getMinY() || high.y > s_pointsArea.getMaxY();
+    }
+
+    // draws the part of the live path around the screen, redraws only if the points changed or the camera left that part
     void Overlay::drawPoints(std::vector<cocos2d::CCPoint> const& points, int fromStep) {
         if (!s_path) return;
-        bool const same = !s_route && s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 && s_lastPoints.size() == points.size() &&
-                        std::equal(points.begin(), points.end(), s_lastPoints.begin(), [](cocos2d::CCPoint const& a, cocos2d::CCPoint const& b) {
-            return a.x == b.x && a.y == b.y;
-        });
+        CCPoint low, high;
+        visibleBounds(s_path, low, high);
+        bool const inArea = low.x >= s_pointsArea.getMinX() && high.x <= s_pointsArea.getMaxX() &&
+                            low.y >= s_pointsArea.getMinY() && high.y <= s_pointsArea.getMaxY();
+        bool const same = !s_route && inArea && s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 &&
+                          s_lastPoints.size() == points.size() &&
+                          std::equal(points.begin(), points.end(), s_lastPoints.begin(),
+                                     [](cocos2d::CCPoint const& a, cocos2d::CCPoint const& b) {
+                                         return a.x == b.x && a.y == b.y;
+                                     });
         if (same) {
             s_path->setVisible(true);
             return;
         }
+        float const width = high.x - low.x;
+        float const height = high.y - low.y;
+        float const marginX = 1.5f * width;
+        float const marginY = 1.5f * height;
+        s_pointsArea = CCRect(low.x - marginX, low.y - marginY, width + 2.f * marginX, height + 2.f * marginY);
         s_route.reset();
         s_lastPoints = points;
         s_lastFrom = fromStep;
@@ -159,7 +188,12 @@ namespace ap {
         s_path->setVisible(true);
         s_pathSegments = 0;
         if (points.size() < 2) return;
+        auto const inside = [](CCPoint const& p) {
+            return p.x >= s_pointsArea.getMinX() && p.x <= s_pointsArea.getMaxX() &&
+                   p.y >= s_pointsArea.getMinY() && p.y <= s_pointsArea.getMaxY();
+        };
         for (size_t i = 0; i + 1 < points.size(); ++i) {
+            if (!inside(points[i]) && !inside(points[i + 1])) continue;
             s_path->drawSegment(points[i], points[i + 1], kPathRadius, kPathColor);
             ++s_pathSegments;
         }

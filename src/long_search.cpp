@@ -30,7 +30,8 @@ namespace ap {
 
     namespace {
         bool isLevel(PlayLayer* pl, int id, std::string const& name) {
-            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id && std::string(pl->m_level->m_levelName) == name;
+            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
+                   std::string_view(pl->m_level->m_levelName) == name;
         }
     }
 
