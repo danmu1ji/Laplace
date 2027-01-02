@@ -15,19 +15,6 @@
 namespace ap::sim {
     void applyStartSettings(Game& g);
 
-    // platformer objects can always be activated again
-    static bool canMultiActivate(GObj object, bool platformer) {
-        if (platformer) return true;
-        return object.o->multiActivate;
-    }
-
-    // true if this player already activated the object
-    bool hasBeenActivatedByPlayer(Player const& p, GObj object) {
-        if (canMultiActivate(object, p.isPlatformer)) return false;
-        if (object.g && trigHasSlot(*object.g, object.index)) return trigActivatedBit(*object.g, object.index);
-        return p.uniqueID == 1 ? object.st().activatedByPlayer1 : object.st().activatedByPlayer2;
-    }
-
     // marks the object as activated by both players
     void triggerActivated(GObj object) {
         ObjState& state = object.mut();

@@ -2,6 +2,7 @@
 
 #pragma once
 #include "object_ids.hpp"
+#include <limits>
 #include <cmath>
 #include <cstdlib>
 
@@ -552,6 +553,12 @@ namespace ap::sim {
     };
     static_assert(sizeof(HotObb) == 64, "HotObb must fit in one 64B cache line");
 
+    // solid or hazard whose hitbox is its plain box as long as no trigger turns or scales it
+    inline bool plainBox(HotObj const& ho) {
+        return (ho.type == Solid || ho.type == Hazard || ho.type == AnimatedHazard) && ho.radius <= 0.f &&
+               (ho.flags & (HF_HasObb | HF_UseOuterOb)) == 0;
+    }
+
     // what the collision pass does with an object
     enum class CandKind : uint16_t { None, Solid, Hazard, Interact, Noop };
 
@@ -567,15 +574,23 @@ namespace ap::sim {
     struct alignas(32) BandHot {
         int idx = 0;
         unsigned uid = 0;
+        // All four compare with "greater than" and reject the entry, NaN keeps it. An entry without x bounds has -infinity.
         float minY = 0;
-        float maxY = 0;
+        float negMaxY = 0;
         float x0 = 0;
-        float x1 = 0;
+        float negX1 = 0;
         uint32_t flags = 0;
-        uint16_t type = 0;
+        uint16_t exact = 0;  // the box is the whole hitbox: no circle, no oriented box
         CandKind kind = CandKind::None;
     };
     static_assert(sizeof(BandHot) == 32, "BandHot must be 32 bytes");
+
+    inline BandHot makeBandHot(HotObj const& ho, int idx, float minY, float maxY, float x0, float x1, bool exact, CandKind kind) {
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        bool const bounded = (ho.flags & HF_WideBand) == 0 && x0 <= x1;
+        return BandHot{idx, static_cast<unsigned>(ho.uid), minY, -maxY, bounded ? x0 : -kInf, bounded ? -x1 : -kInf,
+                       ho.flags, static_cast<uint16_t>(exact && bounded ? 1 : 0), kind};
+    }
 
     struct ExtProps {
         std::vector<std::pair<int, double>> kv;
@@ -937,12 +952,12 @@ namespace ap::sim {
         struct CellIndex {
             static constexpr float kBandH = 64.f;
             static constexpr int kMaxBand = 4095;
-            // entries of one band and the x range they cover (endless if one of them has no x bounds)
+            // entries of one band and the x range they cover
             struct Band {
                 uint32_t begin = 0;
                 uint32_t end = 0;
                 float x0 = 0;
-                float x1 = 0;
+                float negX1 = 0;
             };
             std::vector<Band> bands;
             std::vector<BandHot> entries;

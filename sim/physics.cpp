@@ -633,6 +633,10 @@ namespace ap::sim {
     // keeps only the orbs touched during the last collision pass
     static void resetTouchedRings(Player& p) {
         int* const rings = p.touchingRings.buf();
+        if (p.touchingRings.n == p.touchedRings.n && std::equal(rings, rings + p.touchingRings.n, p.touchedRings.buf())) {
+            p.touchedRings.clear();
+            return;
+        }
         int kept = 0;
         for (int i = 0; i < p.touchingRings.n; ++i)
             if (p.touchedRings.contains(rings[i])) rings[kept++] = rings[i];

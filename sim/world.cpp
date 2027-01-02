@@ -97,19 +97,18 @@ namespace ap::sim {
     void World::CellIndex::setBands(std::vector<BandHot> const& objects) {
         auto bandRange = [](BandHot const& e) {
             int const first = std::clamp(static_cast<int>(std::floor(e.minY / kBandH)), 0, kMaxBand);
-            return std::pair{first, std::clamp(static_cast<int>(std::floor(e.maxY / kBandH)), first, kMaxBand)};
+            return std::pair{first, std::clamp(static_cast<int>(std::floor(-e.negMaxY / kBandH)), first, kMaxBand)};
         };
         constexpr float kInf = std::numeric_limits<float>::infinity();
         bands.clear();
         for (auto const& e : objects) {
             auto const [first, last] = bandRange(e);
-            if (static_cast<size_t>(last) >= bands.size()) bands.resize(static_cast<size_t>(last) + 1, Band{0, 0, kInf, -kInf});
-            bool const bounded = (e.flags & HF_WideBand) == 0 && e.x0 <= e.x1;
+            if (static_cast<size_t>(last) >= bands.size()) bands.resize(static_cast<size_t>(last) + 1, Band{0, 0, kInf, kInf});
             for (int b = first; b <= last; ++b) {
                 Band& band = bands[static_cast<size_t>(b)];
                 ++band.end;
-                band.x0 = std::min(band.x0, bounded ? e.x0 : -kInf);
-                band.x1 = std::max(band.x1, bounded ? e.x1 : kInf);
+                band.x0 = std::min(band.x0, e.x0);
+                band.negX1 = std::min(band.negX1, e.negX1);
             }
         }
         uint32_t total = 0;
@@ -563,7 +562,7 @@ namespace ap::sim {
                 if (isTeleport) index.teleporter = true;
                 CandKind const kind = candKind(ho);
                 if (kind != CandKind::None)
-                    bandObjs.push_back(BandHot{idx, static_cast<unsigned>(o.uid), minY, maxY, ho.x0, ho.x1, ho.flags, ho.type, kind});
+                    bandObjs.push_back(makeBandHot(ho, idx, minY, maxY, ho.x0, ho.x1, (ho.flags & HF_SimpleStatic) != 0, kind));
             }
             index.setBands(bandObjs);
             index.computeSorted();

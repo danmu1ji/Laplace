@@ -7,33 +7,6 @@
 
 namespace ap::sim {
 
-    // player box scaled by scaleW / scaleH, centered on the player
-    static Rect playerRectWH(Player const& p, float scaleW, float scaleH, float baseWidth, float baseHeight) {
-        float width = std::fabs(p.scaleX) * baseWidth * scaleW;
-        float height = std::fabs(p.scaleY) * baseHeight * scaleH;
-        return Rect{p.x - width * 0.5f, p.y - height * 0.5f, width, height};
-    }
-
-    // copies the current size into the box cache when the player has moved
-    void refreshPlayerRect(Player const& p) {
-        if (p.rectDirty) {
-            p.rectScaleW = p.spriteWidthScale;
-            p.rectScaleH = p.spriteHeightScale;
-            p.rectWidth = p.width;
-            p.rectHeight = p.height;
-            p.rectDirty = false;
-        }
-    }
-
-    // normal player hitbox, uses the cached size like the game does
-    Rect playerRect(Player const& p) {
-        refreshPlayerRect(p);
-        return playerRectWH(p, p.rectScaleW, p.rectScaleH, p.rectWidth, p.rectHeight);
-    }
-
-    // inner hitbox (30% of the base size), the player dies if a block touches it
-    Rect playerInnerRect(Player const& p) { return playerRectWH(p, 0.3f, 0.3f, p.width, p.height); }
-
     // moves the player and marks its box as dirty
     static void setPosition(Player& p, float x, float y) {
         p.x = x;

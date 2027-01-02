@@ -403,7 +403,14 @@ namespace ap::sim {
 
         bool contains(T const& value) const {
             T const* p = buf();
-            for (int i = 0; i < n; ++i)
+            int i = 0;
+            // eight at once so that the compiler can use vector compares
+            for (; i + 8 <= n; i += 8) {
+                bool hit = false;
+                for (int k = 0; k < 8; ++k) hit |= p[i + k] == value;
+                if (hit) return true;
+            }
+            for (; i < n; ++i)
                 if (p[i] == value) return true;
             return false;
         }
