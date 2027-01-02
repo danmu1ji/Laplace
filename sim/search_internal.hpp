@@ -1086,7 +1086,7 @@ namespace ap::sim::search_impl {
 
         void build(World const& w);
         bool empty() const { return fixed.empty() && moving.empty(); }
-        void look(Game const& g, Near& near) const;
+        void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
         // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
         int missed(Game const& g, Near const& before, bool solo = true) const;

@@ -197,15 +197,15 @@ namespace ap::sim {
             std::sort(repeated.begin(), repeated.end());
         }
 
-        void PortalRule::look(Game const& g, Near& near) const {
-            near.n = 0;
+        void PortalRule::look(Game const& g, Near& out) const {
+            out.n = 0;
             for (int const i : moving) {
                 Rect const r = trigRectCached(g, i);
                 for (int who = 1; who <= (g.isDualMode ? 2 : 1); ++who) {
                     Player const& p = who == 1 ? g.p1 : g.p2;
-                    if (near.n == static_cast<int>(near.portals.size()) || !meets(p, r)) continue;
-                    near.who[static_cast<size_t>(near.n)] = static_cast<uint8_t>(who);
-                    near.portals[static_cast<size_t>(near.n++)] = {i, p.x};
+                    if (out.n == static_cast<int>(out.portals.size()) || !meets(p, r)) continue;
+                    out.who[static_cast<size_t>(out.n)] = static_cast<uint8_t>(who);
+                    out.portals[static_cast<size_t>(out.n++)] = {i, p.x};
                 }
             }
         }
