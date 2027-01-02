@@ -491,6 +491,7 @@ namespace ap::sim {
 
     void MovedByX::find(Game const& g, float lo, float hi, std::vector<int>& out) const {
         out.clear();
+        if (lots.empty()) return;  // then the level may have no trigger state at all
         Placed const& at = placed(g);
         double const reach = roundingAt(std::max(std::fabs(lo), std::fabs(hi)));
         for (size_t l = 0; l < lots.size(); ++l) {
