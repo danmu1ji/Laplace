@@ -5632,6 +5632,18 @@ namespace {
                 check(ghosts.size() == 1 && ghosts[0].escapes && ghosts[0].fromTick == 240 && seconds >= 4.0 && ghosts[0].fromTick + ghosts[0].poses.size() < way.inputs.size() && !ghosts[0].poses[0][1].there &&
                               ghosts[0].poses.back()[0].y > 330.f,
                       "secret_ways : the ghost of a way over the level ends once it is clearly outside");
+                // one in the first 3 seconds, and one that starts with the level and shares no click with the route
+                bool early = true;
+                for (int from : {0, 100}) {
+                    way.fromTick = from;
+                    std::vector<uint8_t> route = hover(350.f);
+                    if (from == 0) route[0] = way.inputs[0] ^ 1;
+                    auto const at = secretGhosts(g, route, {way});
+                    Game first = g;
+                    stepTick(first, way.inputs[0]);
+                    early = early && at.size() == 1 && at[0].fromTick == 0 && at[0].escapes && at[0].poses[0][0].x == first.p1.x && at[0].poses[0][0].y == first.p1.y;
+                }
+                check(early, "secret_ways : a way in the first seconds has its ghost from the first tick on");
             }
 
             // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
