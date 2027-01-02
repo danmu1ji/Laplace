@@ -1756,8 +1756,12 @@ namespace ap {
     void SimPlanner::onRealComplete(PlayLayer* pl, int step) {
         if (m_phase != Phase::Live || pl != m_layer) return;
         Log::printf("live: level complete at tick {}!", step);
+        bool const random = m_world && (m_world->hasRandom || m_world->tpMulti);
+        uint32_t const seed = random ? freshGame().rngSeed : 0;
         std::lock_guard<std::mutex> lock(m_mx);
         m_macro.clear();
+        m_macro.hasSeed = random;
+        m_macro.seed = seed;
         m_macro.tps = m_runTps.load();
         m_macroTicks = static_cast<int>(m_plan.size());
         m_macro.toggles = togglesOf(m_plan);

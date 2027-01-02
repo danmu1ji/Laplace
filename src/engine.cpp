@@ -369,6 +369,11 @@ namespace ap {
         m_editing = false;
         m_active = false;
         clearFlags();
+        if (!m_playing && m_script) {
+            // stopPlayback while editing left this to the end of the edit
+            m_script = nullptr;
+            restoreFlags(m_layer);
+        }
         resyncScript();
     }
 

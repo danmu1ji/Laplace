@@ -25,14 +25,6 @@ namespace ap {
         int editStateGap() { return scaledTicks(Settings::get().effectiveTps(), 1.0 / 8.0); }
         int maxTicksPerFrame() { return scaledTicks(Settings::get().effectiveTps(), 1.0, 60); }
 
-        // macro of per tick inputs
-        Macro macroOf(std::vector<uint8_t> const& inputs) {
-            Macro macro;
-            macro.tps = Settings::get().effectiveTps();
-            macro.toggles = togglesOf(inputs);
-            return macro;
-        }
-
         // in 2 player mode, game option "0010" swaps the players
         bool playersSwapped(PlayLayer* pl) {
             return pl && pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode &&
@@ -139,6 +131,9 @@ namespace ap {
         if (planner.phase() == SimPlanner::Phase::Live) {
             m_source = Source::Live;
             m_inputs = planner.liveInputs();
+        } else if (engine.inSetup()) {
+            notify("wait for the next attempt, this one only sets it up", NotificationIcon::Warning);
+            return;
         } else if (engine.playing()) {
             m_source = Source::Playback;
             m_inputs = engine.playbackMacro().inputs();
@@ -201,9 +196,12 @@ namespace ap {
             planner.setMacroFromInputs(prefix);
             notify(fmt::format("the bot goes on from tick {}", m_cursor), NotificationIcon::Success);
         } else if (m_source == Source::Playback && engine.playing()) {
-            Macro const macro = macroOf(m_inputs);
+            // its setup attempt and seed stay
+            Macro macro = engine.playbackMacro();
+            macro.tps = Settings::get().effectiveTps();
+            macro.toggles = togglesOf(m_inputs);
             engine.replacePlayback(macro);
-            planner.setMacroFromInputs(m_inputs);
+            planner.setMacro(macro, static_cast<int>(m_inputs.size()));
             notify(fmt::format("the macro goes on from tick {}", m_cursor), NotificationIcon::Success);
         }
     }
@@ -404,7 +402,7 @@ namespace ap {
         m_info->setPosition({winSize.width / 2.f, winSize.height - 36.f});
         m_hud->addChild(m_info);
 
-        auto* keys = CCLabelBMFont::create(fmt::format("Left / A: back    Right / D: forward (hold to go faster) Jump held: press on those ticks    {}: let the bot go on", keyName(Action::Edit)).c_str(), "chatFont.fnt");
+        auto* keys = CCLabelBMFont::create(fmt::format("Left / A: back    Right / D: forward (hold to go faster)    Jump held: press on those ticks    {}: let the bot go on", keyName(Action::Edit)).c_str(), "chatFont.fnt");
         keys->setScale(.42f);
         keys->setPosition({winSize.width / 2.f, 12.f});
         keys->setOpacity(220);
