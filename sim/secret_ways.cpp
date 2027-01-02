@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ap::sim {
@@ -21,6 +23,8 @@ namespace ap::sim {
         constexpr double kOutsideSeconds = 0.25;  // shorter than that outside is only a wide turn
         constexpr double kBackSeconds = 0.1;      // as long in the state of the route: back on the way
         constexpr double kAliveSeconds = 1.0;     // and that long alive after it
+        constexpr double kTrySeconds = 2.0;       // alive for that long outside of the way: worth the real search
+        constexpr double kFollowSeconds = 8.0;    // the sweep goes along for that long
         constexpr float kBackHeight = 45.f;
         constexpr float kColumn = 30.f;
         constexpr float kSameGate = 22.f;
@@ -123,27 +127,29 @@ namespace ap::sim {
             }
         };
 
-        // a detour that has just left the way
+        // a detour still alive a while after it left the way
         struct Exit {
-            int key = 0;  // gate left out, or below 0 a place outside
+            int key = 0;  // gate left out first, or below 0 a place outside
             Game game;
             std::vector<uint8_t> inputs;  // from the start
             float y = 0.f;
         };
 
-        // Follows the route tick by tick with a layer of states that left it by other clicks, and collects those that go past
-        // a portal of the route or outside of the level.
+        // Follows the route tick by tick with a layer of states that left it by other clicks. Those that go past a portal of
+        // the route or outside of the level stay in it with a share of their own, until they are back or dead.
         class Sweep {
         public:
             static constexpr size_t kExits = 4;  // tries for one place
+            static constexpr int kOnWay = std::numeric_limits<int>::min();
 
             Sweep(Way const& way, Game const& start, std::vector<uint8_t> const& route, SwiftRules const& rules, size_t width, uint64_t salt)
                 : m_way(way), m_d(way.detector), m_start(start), m_route(route), m_rules(rules), m_width(width), m_salt(salt),
                   m_stride(std::max(1, static_cast<int>(std::lround(way.detector.w.tps / 60.0)))) {}
 
-            // `done(key)`: no more exits wanted there; `go(tick)`: false stops
-            template <class Done, class Go>
-            std::vector<Exit> run(Done&& done, Go&& go) {
+            // `done(key)`: nothing more wanted there; `back(key, inputs)`: a detour is back on the way or through the level;
+            // `go(tick)`: false stops. Returns detours that lived on without getting back.
+            template <class Done, class Back, class Go>
+            std::vector<Exit> run(Done&& done, Back&& back, Go&& go) {
                 Game on = m_start;
                 PressMeters meters{};
                 for (size_t t = 0; t < m_way.spots.size(); ++t) {
@@ -154,7 +160,7 @@ namespace ap::sim {
                     }
                     size_t out = 0;
                     for (size_t i = 0; i < m_layer.size(); ++i) {
-                        if (!advance(m_layer[i], done)) continue;
+                        if (!advance(m_layer[i], done, back)) continue;
                         if (out != i) std::swap(m_layer[out], m_layer[i]);
                         ++out;
                     }
@@ -172,7 +178,10 @@ namespace ap::sim {
                 Game game;
                 PressMeters meters;
                 int log = -1;
+                int key = kOnWay;
+                int left = 0;  // tick it left the way
                 int outside = 0;
+                int on = 0;    // ticks back on the way
                 uint8_t buttons = 0;
             };
             // a change of buttons, `from` -1: on the route before it
@@ -205,49 +214,68 @@ namespace ap::sim {
                     });
                 uint8_t const held = search_impl::heldButtons(on);
                 auto seed = [&](uint8_t b) {
-                    State next{on, meters, -1, 0, held};
+                    State next{.game = on, .meters = meters, .buttons = held};
                     if (change(next, b)) m_layer.push_back(std::move(next));
                 };
                 seed(held);
                 others(on, held, seed);
             }
 
-            template <class Done>
-            bool advance(State& s, Done&& done) {
+            template <class Done, class Back>
+            bool advance(State& s, Done&& done, Back&& back) {
                 Game& g = s.game;
                 PortalRule::Near before;
                 m_d.rule.look(g, before);
                 noteTick(s.meters, g.tick, search_impl::heldButtons(g), s.buttons, m_rules);
                 stepTick(g, s.buttons);
                 ++steps;
-                if (g.died || g.completed) return false;
+                if (g.died) return false;
+                if (s.key != kOnWay) {
+                    if (done(s.key)) return false;
+                    return follow(s, back);
+                }
+                if (g.completed) return false;
+                auto leave = [&](int key) {
+                    s.key = key;
+                    s.left = g.tick;
+                    return !done(key);
+                };
                 if (int const i = m_d.rule.missed(g, before); i >= 0)
-                    if (int const gate = m_way.gateOf(i); gate >= 0) {
-                        leave(s, gate, done);
-                        return false;
-                    }
-                s.outside = m_d.outside(g) ? s.outside + 1 : 0;
-                if (s.outside < m_d.atLeast()) return true;
-                if (!m_way.outsideAt(g.p1.x)) leave(s, -1 - static_cast<int>(Way::columnOf(g.p1.x) / 20), done);
-                return false;
+                    if (int const gate = m_way.gateOf(i); gate >= 0) return leave(gate);
+                s.outside = m_d.outside(g) && !m_way.outsideAt(g.p1.x) ? s.outside + 1 : 0;
+                return s.outside < m_d.atLeast() || leave(-1 - static_cast<int>(Way::columnOf(g.p1.x) / 20));
             }
 
-            template <class Done>
-            void leave(State& s, int key, Done&& done) {
-                if (done(key)) return;
-                size_t same = 0;
-                for (Exit const& e : m_exits)
-                    if (e.key == key && (std::fabs(e.y - s.game.p1.y) < kColumn || ++same >= kExits)) return;
-                Exit e{key, s.game, {}, s.game.p1.y};
-                int end = s.game.tick - m_start.tick;
+            // a state that left the way
+            template <class Back>
+            bool follow(State& s, Back&& back) {
+                Game& g = s.game;
+                double const tps = m_d.w.tps;
+                if (s.on >= static_cast<int>(kBackSeconds * tps) || m_way.isOn(g)) ++s.on;
+                else s.on = 0;
+                if (g.completed || s.on > static_cast<int>((kBackSeconds + kAliveSeconds) * tps) + 1) {
+                    back(s.key, inputsOf(s));
+                    return false;
+                }
+                int const age = g.tick - s.left;
+                if (age == static_cast<int>(kTrySeconds * tps) && s.on == 0) {
+                    size_t same = 0;
+                    for (Exit const& e : m_exits) same += e.key == s.key ? (std::fabs(e.y - g.p1.y) < kColumn ? kExits : 1) : 0;
+                    if (same < kExits) m_exits.push_back({s.key, g, inputsOf(s), g.p1.y});
+                }
+                return s.on > 0 || age < static_cast<int>(kFollowSeconds * tps);
+            }
+
+            std::vector<uint8_t> inputsOf(State const& s) const {
                 std::vector<Change> changes;
                 for (int i = s.log; i >= 0; i = m_log[static_cast<size_t>(i)].from) changes.push_back(m_log[static_cast<size_t>(i)]);
-                e.inputs.assign(m_route.begin(), m_route.begin() + changes.back().tick);
-                for (size_t i = changes.size(); i-- > 0;) e.inputs.resize(static_cast<size_t>(i > 0 ? changes[i - 1].tick : end), changes[i].buttons);
-                m_exits.push_back(std::move(e));
+                std::vector<uint8_t> inputs(m_route.begin(), m_route.begin() + changes.back().tick);
+                for (size_t i = changes.size(); i-- > 0;)
+                    inputs.resize(static_cast<size_t>(i > 0 ? changes[i - 1].tick : s.game.tick - m_start.tick), changes[i].buttons);
+                return inputs;
             }
 
-            // one state of each kind, and no more than the width, spread over the heights
+            // one state of each kind, and no more than the width, spread over the heights; a quarter of it for each place left at
             void reduce(Game const& on) {
                 auto keyOf = [](Game const& g, double scaleX) {
                     auto cell = [](double v, double size) { return static_cast<uint64_t>(std::llround(v / size)); };
@@ -257,10 +285,11 @@ namespace ap::sim {
                         h = KeyHash::splitmix(h ^ v);
                     return h;
                 };
+                auto ofKey = [](uint64_t h, int key) { return key == kOnWay ? h : KeyHash::splitmix(h + static_cast<uint32_t>(key)); };
                 m_seen.clear();
                 m_seen.insert(keyOf(on, 6.0));
-                std::erase_if(m_layer, [&](State const& s) { return !m_seen.insert(keyOf(s.game, 6.0)).second; });
-                if (m_layer.size() <= m_width) return;
+                std::erase_if(m_layer, [&](State const& s) { return !m_seen.insert(ofKey(keyOf(s.game, 6.0), s.key)).second; });
+                if (m_layer.size() <= m_width / 4) return;
                 struct Rank {
                     uint64_t cell;
                     uint64_t order;
@@ -271,16 +300,20 @@ namespace ap::sim {
                 for (size_t i = 0; i < m_layer.size(); ++i) {
                     Game const& g = m_layer[i].game;
                     uint64_t const cell = formOf(g) * 1000003ull + Way::columnOf(g.p1.y) * 4099ull + (g.isDualMode ? Way::columnOf(g.p2.y) : 0u);
-                    ranks.push_back({cell, KeyHash::splitmix(keyOf(g, 6.0) ^ m_salt), i, 0});
+                    ranks.push_back({ofKey(cell, m_layer[i].key), KeyHash::splitmix(keyOf(g, 6.0) ^ m_salt), i, 0});
                 }
                 std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.cell, a.order, a.at) < std::tie(b.cell, b.order, b.at); });
                 for (size_t i = 1; i < ranks.size(); ++i) ranks[i].place = ranks[i].cell == ranks[i - 1].cell ? ranks[i - 1].place + 1 : 0;
                 std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return std::tie(a.place, a.order, a.at) < std::tie(b.place, b.order, b.at); });
-                ranks.resize(m_width);
+                m_taken.clear();
+                std::erase_if(ranks, [&](Rank const& r) {
+                    int const key = m_layer[r.at].key;
+                    return m_taken[key]++ >= (key == kOnWay ? m_width : m_width / 4);
+                });
                 std::sort(ranks.begin(), ranks.end(), [](Rank const& a, Rank const& b) { return a.at < b.at; });
                 for (size_t i = 0; i < ranks.size(); ++i)
                     if (ranks[i].at != i) std::swap(m_layer[i], m_layer[ranks[i].at]);
-                m_layer.resize(m_width);
+                m_layer.resize(ranks.size());
             }
 
             Way const& m_way;
@@ -295,6 +328,7 @@ namespace ap::sim {
             std::vector<Change> m_log;
             std::vector<Exit> m_exits;
             std::unordered_set<uint64_t> m_seen;
+            std::unordered_map<int, size_t> m_taken;  // by key
         };
 
         // The part of a route outside of the way: from the first thing it leaves out to where it is back in the state of the
@@ -416,8 +450,21 @@ namespace ap::sim {
         proof.preferFewInputs = proof.centerClicks = proof.humanClicks = false;
         proof.onRoute = nullptr;
         proof.onPrefix = nullptr;
+        std::vector<int> proven;
+        auto known = [&](int key) { return std::find(proven.begin(), proven.end(), key) != proven.end(); };
+        // plays it from the start: that it is alive, back and within the click limits is checked here for every way
+        auto accept = [&](int key, std::vector<uint8_t> inputs) {
+            size_t const same = static_cast<size_t>(std::mismatch(route.begin(), route.end(), inputs.begin(), inputs.end()).first - route.begin());
+            SecretWay found;
+            if (!measure(way, start, inputs, same, found)) return false;
+            if (ticksWithinRules(inputs, rules, search_impl::heldButtons(start), true, {}, start.tick) != inputs.size()) return false;
+            found.inputs = std::move(inputs);
+            proven.push_back(key);
+            out.push_back(std::move(found));
+            return true;
+        };
         // the real search goes on from the exit, further each time, until the detour is back or ends the level
-        auto prove = [&](Exit const& e, SecretWay& found) {
+        auto prove = [&](Exit const& e) {
             proof.priorInputs = e.inputs;
             int const whole = static_cast<int>(way.spots.size());
             for (int horizon = static_cast<int>(4.0 * tps);; horizon *= 2) {
@@ -427,21 +474,15 @@ namespace ap::sim {
                 proof.maxTicks = 300L * horizon;
                 proof.timeLimit = opt.timeLimit > 0 ? std::max(0.01, left()) : 0.0;
                 SearchResult const r = searchPath(e.game, proof, cancel);
+                if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "  exit key %d tick %d x %.0f (%.1f%%) y %.0f type %d: horizon %d %s, %zu ticks, %s, %ld steps\n", e.key, e.game.tick, e.game.p1.x, d.percent(e.game.p1.x), e.y, e.key >= 0 ? d.w.objs[static_cast<size_t>(e.key)].type : -1, proof.horizonTicks, r.success ? "ok" : "fail", r.inputs.size(), r.why.c_str(), r.stats.ticksSimulated);
                 if (!r.success) return false;
                 std::vector<uint8_t> inputs = e.inputs;
                 inputs.insert(inputs.end(), r.inputs.begin(), r.inputs.end());
-                size_t const same = static_cast<size_t>(std::mismatch(route.begin(), route.end(), inputs.begin(), inputs.end()).first - route.begin());
-                if (measure(way, start, inputs, same, found)) {
-                    if (ticksWithinRules(inputs, rules, search_impl::heldButtons(start), true, {}, start.tick) != inputs.size()) return false;
-                    found.inputs = std::move(inputs);
-                    return true;
-                }
+                if (accept(e.key, std::move(inputs))) return true;
                 if (last || static_cast<int>(r.inputs.size()) < horizon) return false;
             }
         };
 
-        std::vector<int> proven;
-        auto known = [&](int key) { return std::find(proven.begin(), proven.end(), key) != proven.end(); };
         constexpr std::array<size_t, 2> kWidths{192, 768};
         for (size_t pass = 0; pass < kWidths.size() && !stopped(); ++pass) {
             int const base = static_cast<int>(pass * 100 / kWidths.size());
@@ -449,19 +490,14 @@ namespace ap::sim {
                 if (progress) progress(base + static_cast<int>((done * 25 / std::max<size_t>(1, of)) + static_cast<size_t>(share)), kSecretWays);
             };
             Sweep sweep(way, start, route, rules, kWidths[pass], KeyHash::splitmix(pass));
-            std::vector<Exit> const exits = sweep.run(known, [&](int tick) {
+            std::vector<Exit> const exits = sweep.run(known, accept, [&](int tick) {
                 report(static_cast<size_t>(tick), way.spots.size(), 0);
                 return !stopped();
             });
-            if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "sweep %zu: %ld steps, %zu exits, left %.2f\n", pass, sweep.steps, exits.size(), -left());
+            if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "sweep %zu: %ld steps, %zu exits, %zu proven, left %.2f\n", pass, sweep.steps, exits.size(), proven.size(), -left());
             for (size_t i = 0; i < exits.size() && !stopped(); ++i) {
                 report(i, exits.size(), 25);
-                SecretWay found;
-                if (known(exits[i].key) || !prove(exits[i], found)) continue;
-                proven.push_back(exits[i].key);
-                // the route itself may leave the same part, and two places outside may be one way
-                if (std::none_of(out.begin(), out.end(), [&](SecretWay const& w) { return w.fromTick <= found.fromTick && w.toTick >= found.toTick && w.portals >= found.portals && w.outside == found.outside; }))
-                    out.push_back(std::move(found));
+                if (!known(exits[i].key)) prove(exits[i]);
             }
             if (std::getenv("SW_DEBUG")) std::fprintf(stderr, "proofs %zu: %zu proven, left %.2f\n", pass, proven.size(), -left());
         }
