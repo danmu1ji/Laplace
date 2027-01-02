@@ -5645,12 +5645,84 @@ namespace {
                 g.tick = 8;
                 search_impl::PortalRule rule;
                 rule.build(w);
-                return rule.missed(g, {}) >= 0;
+                search_impl::PortalRule::Near before;
+                float const left = g.p1.x - playerRect(g.p1).x;
+                g.p1.x = g.p2.x = 616.f + left;  // the portal ends at 618
+                rule.look(g, before);
+                g.p1.x = g.p2.x = 620.f + left;
+                return rule.missed(g, before) >= 0;
             };
             check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
                   "anti_secret_way : a portal that sets the state the player already has is ignored");
             check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
                   "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
+
+            // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
+            // (y 120 to 200), on top of that blocks that stick out now and then
+            struct Flight {
+                std::function<float(float)> y1, y2;
+                bool upperOrbs = false;
+                bool lowerPortal = false;
+                bool flip = false;  // the whole thing upside down
+            };
+            auto skips = [&](Flight const& f) {
+                World w;
+                w.levelName = "anti_secret_lanes";
+                w.length = 1500.f;
+                w.twoPlayer = true;
+                int uid = 1;
+                auto const at = [&](float y) { return f.flip ? 600.f - y : y; };
+                for (float x = 315.f; x <= 900.f; x += 30.f) {
+                    for (float y : {15.f, 105.f, 215.f}) w.objs.push_back(makeBlock(uid++, x, at(y), Solid, 30.f, 30.f));
+                }
+                for (float x = 465.f; x <= 900.f; x += 120.f) w.objs.push_back(makeBlock(uid++, x, at(275.f), Solid, 30.f, 90.f));
+                w.objs.push_back(makeBlock(uid++, 540.f, at(60.f), YellowJumpRing, 30.f, 30.f));
+                if (f.upperOrbs) w.objs.push_back(makeBlock(uid++, 540.f, at(300.f), YellowJumpRing, 30.f, 30.f));
+                Obj portal = makeBlock(uid++, 615.f, at(160.f), BallPortal, 20.f, 30.f);
+                portal.id = 47;
+                w.objs.push_back(portal);
+                if (f.lowerPortal) {
+                    portal = makeBlock(uid++, 610.f, at(60.f), ShipPortal, 20.f, 60.f);
+                    portal.id = 13;
+                    w.objs.push_back(portal);
+                }
+                w.build();
+                int const lower = f.lowerPortal ? static_cast<int>(std::find_if(w.objs.begin(), w.objs.end(), [](Obj const& o) { return o.type == ShipPortal; }) - w.objs.begin()) : -1;
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p1.isDart = g.p2.isDart = true;
+                g.p1.vehicleSize = g.p2.vehicleSize = 0.6f;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                search_impl::PortalRule::Near before;
+                bool found = false;
+                auto const place = [&](float x) {
+                    g.p1.x = g.p2.x = x;
+                    g.p1.y = at(f.y1(x));
+                    g.p2.y = at(f.y2(x));
+                };
+                place(480.f);
+                for (float x = 481.5f; x < 750.f; x += 1.5f, ++g.tick) {
+                    rule.look(g, before);
+                    place(x);
+                    if (lower >= 0 && x > 600.f)
+                        for (bool first : {true, false})
+                            if ((first ? f.y1 : f.y2)(x) < 90.f) (first ? g.osMut(lower).activatedByPlayer1 : g.osMut(lower).activatedByPlayer2) = true;
+                    found = found || rule.missed(g, before) >= 0;
+                }
+                return found;
+            };
+            auto const along = [](float y) { return [y](float) { return y; }; };
+            // under the portal, and level with it 7 units behind its end at 625
+            float const halfWave = [] { Player p; p.isDart = true; p.vehicleSize = 0.6f; return p.x - playerRect(p).x; }();
+            auto const dips = [&](float x) { return 130.f + std::min(40.f, std::fabs(x - 625.f - halfWave) * 6.f); };
+            check(skips({dips, along(60.f)}), "anti_secret_way : a portal passed in a short dip is missed");
+            check(skips({along(290.f), along(60.f)}) && skips({along(290.f), along(60.f), false, false, true}),
+                  "anti_secret_way : flying over or under the structure is no way, also between the blocks that stick out");
+            check(!skips({along(290.f), along(60.f), true}), "anti_secret_way : above the wall, but with orbs of its own it is a way");
+            check(skips({along(60.f), along(50.f), false, true}), "anti_secret_way : two players in the corridor of one are found");
+            check(!skips({along(290.f), along(60.f), true, true}), "anti_secret_way : each player on a way, the third one may be empty");
         }
 
         return check.failures;
