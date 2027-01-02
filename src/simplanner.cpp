@@ -451,9 +451,11 @@ namespace ap {
     void SimPlanner::resumeFromEdit(std::vector<uint8_t> const& prefix, int firstChange, int played) {
         if (m_phase != Phase::Live) return;
         if (played < 0 || played > static_cast<int>(prefix.size())) played = static_cast<int>(prefix.size());
-        ++m_planEpoch;
+        int epoch;
         {
             std::lock_guard<std::mutex> lock(m_mx);
+            epoch = ++m_planEpoch;
+            m_resync.reset();
             if (m_fixedStart && firstChange >= 0 && firstChange < m_fixedStart->tick) m_fixedStart.reset();
             m_fixedPrefix = prefix;
             m_plan = prefix;
@@ -461,12 +463,15 @@ namespace ap {
             m_executed.clear();
             for (int i = 0; i < played; ++i) m_executed.push_back(prefix[static_cast<size_t>(i)]);
             m_real.clear();
+            m_consumed = played;
+            m_planLen = static_cast<int>(prefix.size());
+            m_doomed = false;
+            m_deadEnd = false;
+            m_searchComplete = false;
+            m_restartSearch = true;
+            m_searchCancel = true;
         }
-        m_consumed = played;
-        m_planLen = static_cast<int>(prefix.size());
         m_lastSent = played == 0 ? 0 : (prefix[static_cast<size_t>(played - 1)] & 3);
-        m_doomed = false;
-        m_deadEnd = false;
         m_abandon = false;
         m_stuckReset = false;
         m_giveUpGen = -1;
@@ -474,42 +479,58 @@ namespace ap {
         m_frozenSince = {};
         m_frozenFor = 0;
         m_starving = false;
-        m_searchComplete = false;
         m_attemptStart = std::chrono::steady_clock::now();
         if (m_pathFrozen.exchange(false)) {
             std::lock_guard<std::mutex> lock(m_pathMx);
             m_frozenPath.clear();
         }
-        publishPlan(prefix, false);
+        publishPlan(prefix, epoch);
         m_editHoldSince = std::chrono::steady_clock::now();
-        m_restartSearch = true;
-        m_searchCancel = true;
         Log::printf("live: {} ticks fixed, live mode goes on from tick {}", prefix.size(), played);
     }
 
-    // a divergence: the inputs played so far stay fixed, the search starts from the corrected state
-    void SimPlanner::resyncFromReal(sim::Game corrected) {
-        if (m_phase != Phase::Live) return;
-        std::vector<uint8_t> prefix;
-        std::vector<uint8_t> plan;
+    // a divergence, on the observer thread: checks if the plan still holds from the corrected state
+    void SimPlanner::offerResync(sim::Game corrected, int epoch, int generation) {
+        auto resync = std::make_unique<Resync>();
         {
             std::lock_guard<std::mutex> lock(m_mx);
-            prefix = m_executed;
-            plan = m_plan;
+            resync->plan = m_plan;
         }
-        int const played = static_cast<int>(prefix.size());
-        bool keepPlan = false;
-        if (plan.size() > prefix.size()) {
+        auto const& plan = resync->plan;
+        if (static_cast<int>(plan.size()) > corrected.tick) {
             sim::Game g = corrected;
             while (!g.died && !g.completed && g.tick < static_cast<int>(plan.size()))
                 sim::stepTick(g, plan[static_cast<size_t>(g.tick)]);
-            keepPlan = !g.died;
+            resync->planHolds = !g.died;
         }
-        if (keepPlan) prefix = plan;
-        int const tick = corrected.tick;
+        resync->corrected = std::move(corrected);
+        resync->epoch = epoch;
+        resync->generation = generation;
+        std::lock_guard<std::mutex> lock(m_mx);
+        m_resync = std::move(resync);
+    }
+
+    // the inputs played so far stay fixed, the search starts from the corrected state
+    void SimPlanner::applyResync(PlayLayer* pl) {
+        std::unique_ptr<Resync> resync;
+        std::vector<uint8_t> prefix;
         {
             std::lock_guard<std::mutex> lock(m_mx);
-            m_fixedStart = std::make_shared<sim::Game>(std::move(corrected));
+            if (!m_resync) return;
+            resync = std::move(m_resync);
+            if (resync->epoch != m_planEpoch.load() || resync->generation != m_generation.load()) return;
+            prefix = m_executed;
+        }
+        if (m_phase != Phase::Live || pl != m_layer || !pl->m_player1 || pl->m_player1->m_isDead) return;
+        int const played = static_cast<int>(prefix.size());
+        int const tick = resync->corrected.tick;
+        if (tick > played) return;
+        bool const keepPlan = resync->planHolds && resync->plan.size() > prefix.size() &&
+                              std::equal(prefix.begin(), prefix.end(), resync->plan.begin());
+        if (keepPlan) prefix = std::move(resync->plan);
+        {
+            std::lock_guard<std::mutex> lock(m_mx);
+            m_fixedStart = std::make_shared<sim::Game>(std::move(resync->corrected));
         }
         Log::printf(
                 "live: the real player differs from the simulator at tick {}; the simulator takes the real position{}.",
@@ -544,7 +565,12 @@ namespace ap {
     // stops the search and live mode, puts back the game flags
     void SimPlanner::stop() {
         Phase const previousPhase = m_phase;
-        m_searchCancel = true;
+        {
+            // together, so that a search about to start sees them
+            std::lock_guard<std::mutex> lock(m_mx);
+            m_cancel = true;
+            m_searchCancel = true;
+        }
         joinThread();
         m_searchCancel = false;
         stopObserver();
@@ -752,6 +778,7 @@ namespace ap {
             std::lock_guard<std::mutex> lock(m_mx);
             m_fixedPrefix.clear();
             m_fixedStart.reset();
+            m_resync.reset();
         }
         m_resyncTicks.clear();
         m_restartSearch = false;
@@ -890,10 +917,12 @@ namespace ap {
     }
 
     // called by the search when its final prefix changes, marks the attempt lost if it changes what was played
-    void SimPlanner::publishPlan(std::vector<uint8_t> const& inputs, bool definitive) {
-        bool const wasDoomed = m_doomed.load();
+    bool SimPlanner::publishPlan(std::vector<uint8_t> const& inputs, int epoch, PlanEnd end) {
+        bool lost = false;
         {
             std::lock_guard<std::mutex> lock(m_mx);
+            if (epoch != m_planEpoch.load()) return false;
+            bool const wasDoomed = m_doomed.load();
             m_committed = inputs;
             int const consumed = m_consumed.load();
             if (m_doomed.load()) {
@@ -939,8 +968,11 @@ namespace ap {
                     }
                 }
             }
+            lost = !wasDoomed && m_doomed.load();
+            if (end == PlanEnd::Complete) m_searchComplete = true;
+            if (end == PlanEnd::DeadEnd) m_doomed = m_deadEnd = true;
         }
-        if (!wasDoomed && m_doomed.load() && !m_pathFrozen.load()) {
+        if (lost && !m_pathFrozen.load()) {
             std::lock_guard<std::mutex> lock(m_pathMx);
             m_frozenPath = m_path;
             m_pathFrozen = true;
@@ -951,7 +983,7 @@ namespace ap {
             m_obsNew = true;
         }
         m_obsCv.notify_one();
-        (void)definitive;
+        return true;
     }
 
     // replays the ticks really played in the mirror game and logs where the real game differs
@@ -960,6 +992,9 @@ namespace ap {
         std::vector<RealSample> prevSamples;
         std::vector<uint8_t> curInputs;
         std::vector<uint8_t> prevInputs;
+        std::shared_ptr<sim::Game> fixed;
+        int epoch;
+        int generation;
         {
             std::lock_guard<std::mutex> lock(m_mx);
             prevSamples.swap(m_prevReal);
@@ -967,6 +1002,14 @@ namespace ap {
             if (m_real.empty() && prevSamples.empty()) return;
             samples.swap(m_real);
             curInputs = m_executed;
+            fixed = m_fixedStart;
+            epoch = m_planEpoch.load();
+            generation = m_generation.load();
+        }
+        if (epoch != m_mirrorEpoch) {
+            // ticks the mirror already played may have been edited
+            m_mirrorEpoch = epoch;
+            m_mirror = fixed ? *fixed : freshGame();
         }
         std::vector<std::pair<RealSample, bool>> allSamples;
         for (auto const& sample : prevSamples) allSamples.emplace_back(sample, true);
@@ -1049,7 +1092,7 @@ namespace ap {
                     corrected.p1.yVelocity = sample.yv;
                     corrected.p1.snapDistance = sample.snap;
                     m_mirror = corrected;
-                    resyncFromReal(std::move(corrected));
+                    offerResync(std::move(corrected), epoch, generation);
                 }
             }
         }
@@ -1088,6 +1131,7 @@ namespace ap {
         platform::lowerThreadPriority();
         resetPath();
         m_mirror = freshGame();
+        m_mirrorEpoch = m_planEpoch.load();
         std::vector<uint8_t> inputs;
         for (;;) {
             bool newPlan = false;
@@ -1107,7 +1151,7 @@ namespace ap {
     }
 
     // live: plays an attempt that only sets the level's settings menu, returns false if not needed or not found
-    bool SimPlanner::startMenuAttempt(sim::SearchOptions const& options, std::function<void(int, int)> const& progress) {
+    bool SimPlanner::startMenuAttempt(sim::SearchOptions const& options, int epoch, std::function<void(int, int)> const& progress) {
         if (m_menuTried || !m_world || !sim::menuWanted(*m_world)) return false;
         m_menuTried = true;
         sim::SearchOptions menuOptions = options;
@@ -1145,8 +1189,11 @@ namespace ap {
         m_menuGen = m_generation.load() + (now ? 0 : 1);
         m_menuPending = true;
         if (!now) m_doomed = true;
-        publishPlan(menuResult.inputs, true);
-        m_searchComplete = true;
+        if (!publishPlan(menuResult.inputs, epoch, PlanEnd::Complete)) {
+            m_menuPending = false;
+            m_doomed = false;
+            return false;
+        }
         Log::printf(
                 "live: the level starts with a settings menu ({}); {} attempt sets them ({} ticks) and ends in the "
                 "menu, the one after plays the level.",
@@ -1194,15 +1241,23 @@ namespace ap {
         int beamMul = 1;
         int generation = m_generation.load();
         while (!m_cancel.load()) {
-            if (haveResult && m_restartSearch.exchange(false)) haveResult = false;
+            if (m_restartSearch.load()) haveResult = false;
             if (!haveResult) {
-                m_searchCancel = false;
-                m_deadEnd = false;
+                std::vector<uint8_t> prefix;
+                std::shared_ptr<sim::Game> fixedStart;
+                int epoch;
                 {
+                    // one step for stop() and resumeFromEdit(): what they ask for now is either in this search or cancels it
                     std::lock_guard<std::mutex> lock(m_mx);
+                    m_restartSearch = false;
+                    m_searchCancel = m_cancel.load();
+                    prefix = m_fixedPrefix;
+                    fixedStart = m_fixedStart;
+                    epoch = m_planEpoch.load();
                     m_committed.clear();
+                    m_deadEnd = false;
+                    m_searchComplete = false;
                 }
-                m_searchComplete = false;
                 m_frontierTick = 0;
                 Settings const settings = Settings::snapshot();
                 sim::SearchOptions options;
@@ -1241,10 +1296,7 @@ namespace ap {
                 options.minLead = tpsTicks(tps, 2.0);
                 options.maxLead = 0;
                 options.waitFor = &m_lostAt;
-                int const epoch = m_planEpoch.load();
-                options.onPrefix = [this, epoch](std::vector<uint8_t> const& prefix) {
-                    if (m_planEpoch.load() == epoch) publishPlan(prefix, true);
-                };
+                options.onPrefix = [this, epoch](std::vector<uint8_t> const& found) { publishPlan(found, epoch); };
                 auto lastStatus = std::chrono::steady_clock::now();
                 auto progress = [this, &lastStatus, &statusLine](int tick, int layer) {
                     m_frontierTick = tick;
@@ -1255,22 +1307,14 @@ namespace ap {
                         setStatus(statusLine(tick, layer));
                     }
                 };
-                std::vector<uint8_t> prefix;
-                std::shared_ptr<sim::Game> fixedStart;
-                {
-                    std::lock_guard<std::mutex> lock(m_mx);
-                    prefix = m_fixedPrefix;
-                    fixedStart = m_fixedStart;
-                }
                 if (!prefix.empty()) {
                     options.onPrefix = [this, prefix, epoch](std::vector<uint8_t> const& found) {
-                        if (m_planEpoch.load() != epoch) return;
                         std::vector<uint8_t> plan = prefix;
                         plan.insert(plan.end(), found.begin(), found.end());
-                        publishPlan(plan, true);
+                        publishPlan(plan, epoch);
                     };
                 }
-                if (prefix.empty() && startMenuAttempt(options, progress)) {
+                if (prefix.empty() && startMenuAttempt(options, epoch, progress)) {
                     result = sim::SearchResult{};
                     haveResult = true;
                     generation = m_generation.load();
@@ -1296,30 +1340,24 @@ namespace ap {
                 for (size_t i = fromTick; i < prefix.size(); ++i) sim::stepTick(searchStart, prefix[i]);
                 options.priorInputs = prefix;  // their clicks count for the limits
                 result = sim::searchPath(searchStart, options, &m_searchCancel, progress);
-                if (m_restartSearch.exchange(false)) {
-                    m_searchCancel = false;
-                    continue;
-                }
+                if (m_restartSearch.load()) continue;
                 result.inputs.insert(result.inputs.begin(), prefix.begin(), prefix.end());
                 m_lastSearchSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                 if (m_cancel.load()) break;
                 haveResult = true;
                 generation = m_generation.load();
                 if (result.success) {
-                    publishPlan(result.inputs, true);
+                    if (!publishPlan(result.inputs, epoch, PlanEnd::Complete)) continue;
                     if (settings.findSecretWays) announceSecretWays(m_world->levelName, freshGame(), result.inputs);
-                    m_searchComplete = true;
                     Log::printf("live: full plan ({} ticks, {} presses) found in {:.1f} s ({} threads in use)",
                                 result.inputs.size(), result.presses, result.stats.seconds, result.stats.threadsUsed);
                     setStatus(
                             fmt::format("Laplace: live - full plan to the end of the level ({} presses, "
                                         "{:.1f} s of search)",
                                         result.presses, result.stats.seconds));
-                } else if (result.fromStart && startMenuAttempt(options, progress)) {
+                } else if (result.fromStart && startMenuAttempt(options, epoch, progress)) {
                 } else {
-                    publishPlan(result.inputs, false);
-                    m_doomed = true;
-                    m_deadEnd = true;
+                    if (!publishPlan(result.inputs, epoch, PlanEnd::DeadEnd)) continue;
                     Log::printf(
                             "live: no path found beyond tick {} ({}); the attempt will fail there, then the search "
                             "starts again with a wider beam.",
@@ -1391,6 +1429,7 @@ namespace ap {
 
     // every frame on the game thread: picks up the offline result, saves the macro and plays it
     void SimPlanner::frame(PlayLayer* pl) {
+        applyResync(pl);
         if (m_phase == Phase::OfflineSearch && m_threadDone.load()) {
             joinThread();
             auto const& result = m_offlineResult;
