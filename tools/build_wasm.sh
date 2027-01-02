@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EMSDK_ENV="${EMSDK_ENV:-/home/admin/Documents/proj/Laplace/.test_env/emsdk/emsdk_env.sh}"
+EMSDK_ENV="${EMSDK_ENV:-$HOME/emsdk/emsdk_env.sh}"
 if ! command -v em++ >/dev/null 2>&1; then
   # shellcheck disable=SC1090
   source "$EMSDK_ENV" >/dev/null 2>&1
