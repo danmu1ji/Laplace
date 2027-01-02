@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include <memory>
@@ -185,8 +184,7 @@ namespace ap::sim {
             double rate;  // decisions a second
         };
 
-        long g_steps = 0; double g_t0; double nowS() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-        std::array<Pass, 2> kPasses{{{192, 60.0}, {384, 120.0}}};
+        constexpr std::array<Pass, 2> kPasses{{{192, 60.0}, {384, 120.0}}};
 
         // Follows a stretch of the route tick by tick with a layer of states that left it by other clicks. Those that go past
         // a portal of the route or outside of the level stay in it with a share of their own, until they are back or dead.
@@ -276,7 +274,7 @@ namespace ap::sim {
                 PortalRule::Near before;
                 m_d.rule.look(g, before);
                 noteTick(s.meters, g.tick, search_impl::heldButtons(g), s.buttons, m_rules);
-                stepTick(g, s.buttons); ++g_steps;
+                stepTick(g, s.buttons);
                 if (g.died) return false;
                 int gate = -1;
                 if (!g.completed)
@@ -482,7 +480,8 @@ namespace ap::sim {
     }
 
     std::vector<SecretWay> searchSecretWays(Game const& start, std::vector<uint8_t> const& route, SearchOptions const& opt,
-                                            std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
+                                            std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress, bool* whole) {
+        if (whole) *whole = true;
         std::vector<SecretWay> out = findSecretWays(start, route);
         if (!start.world || start.world->platformer) return out;
         auto const began = std::chrono::steady_clock::now();
@@ -556,7 +555,7 @@ namespace ap::sim {
             for (Thread& t : others) t.join();
         };
 
-        std::unordered_set<int> proven; if (std::getenv("SW_A")) std::sscanf(std::getenv("SW_A"), "%zu,%lf,%zu,%lf", &kPasses[0].width, &kPasses[0].rate, &kPasses[1].width, &kPasses[1].rate); g_t0 = nowS(); g_steps = 0;
+        std::unordered_set<int> proven;
         size_t const parts = way.stretches.size();
         std::atomic<size_t> finished{0};
         auto report = [&](size_t stage, size_t of) {
@@ -583,7 +582,7 @@ namespace ap::sim {
                                      [&](size_t) { report(2 * pass, parts); return !stopped(); });
                 ++finished;
             });
-            keep(swept); std::printf("  pass %zu sweep: %.2fM steps, %.1f s, %zu places proven\n", pass, g_steps / 1e6, nowS() - g_t0, proven.size());
+            keep(swept);
 
             // where a detour got out, but not back while it was swept
             std::map<int, std::vector<Exit>> places;
@@ -600,8 +599,10 @@ namespace ap::sim {
                     if (stopped() || prove(e, searched[i])) break;
                 ++finished;
             });
-            keep(searched); std::printf("  pass %zu search: %zu places, %.1f s, %zu places proven\n", pass, tries.size(), nowS() - g_t0, proven.size());
+            keep(searched);
         }
+
+        if (whole) *whole = !stopped();
 
         // one stay outside can be entered at several places
         std::stable_sort(out.begin(), out.end(), lasting);

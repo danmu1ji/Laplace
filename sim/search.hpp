@@ -183,9 +183,10 @@ namespace ap::sim {
     };
     // the parts where this route itself leaves the way
     std::vector<SecretWay> findSecretWays(Game const& start, std::vector<uint8_t> const& inputs);
-    // those and every detour from `route`, which finishes the level, that can be proved with the options of a search
+    // Those and every detour from `route`, which finishes the level, that can be proved with the options of a search.
+    // `whole`: false when the time limit or `cancel` ended it early.
     std::vector<SecretWay> searchSecretWays(Game const& start, std::vector<uint8_t> const& route, SearchOptions const& opt,
-                                            std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {});
+                                            std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {}, bool* whole = nullptr);
     std::string secretWayText(SecretWay const& way);  // "34.6-38.0%: 12 portals skipped"
 
     struct DeathGimmickInfo {

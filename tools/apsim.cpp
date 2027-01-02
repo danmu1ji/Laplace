@@ -1842,10 +1842,12 @@ namespace {
             size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
             if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
             else std::printf("portals : all taken\n");
+            bool whole = true;
             auto const waysFrom = std::chrono::steady_clock::now();
             if (opt.timeLimit > 0) opt.timeLimit = std::max(0.01, opt.timeLimit - std::chrono::duration<double>(waysFrom - tSolve0).count());
-            auto const ways = secretWays && r.success ? searchSecretWays(g, r.inputs, opt) : findSecretWays(g, r.inputs);
-            std::printf("secret ways : %zu (%.1f s)\n", ways.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - waysFrom).count());
+            auto const ways = secretWays && r.success ? searchSecretWays(g, r.inputs, opt, nullptr, {}, &whole) : findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu (%s, %.1f s)\n", ways.size(), !secretWays ? "of this route" : whole ? "whole level searched" : "time ran out",
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - waysFrom).count());
             for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
@@ -5598,6 +5600,44 @@ namespace {
             check(over.size() == 1 && over[0].outside && over[0].portals == 0 && over[0].to > over[0].from, "secret_ways : flying over the level is found");
             check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
             check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
+
+            // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
+            auto corridor = [&](bool hole, int threads) {
+                World w;
+                w.levelName = "secret_corridor";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 130.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = -60.f; x <= 2700.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (!hole || x < 600.f || x > 1000.f) w.objs.push_back(makeBlock(uid++, x, 255.f, Solid, 30.f, 30.f));
+                }
+                Obj portal = makeBlock(uid++, 1500.f, 145.f, UfoPortal, 36.f, 190.f);
+                portal.id = 111;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                SearchOptions o;
+                o.threads = threads;
+                SearchResult const r = searchPath(g, o);
+                if (!r.success) return std::string("no route");
+                std::string text;
+                for (SecretWay const& way : searchSecretWays(g, r.inputs, o)) {
+                    Game rep = g;
+                    for (uint8_t b : way.inputs) stepTick(rep, b);
+                    text += secretWayText(way) + (rep.died || way.inputs.empty() ? " not proved" : "") + "; ";
+                }
+                return text;
+            };
+            std::string const closed = corridor(false, 1);
+            std::string const open = corridor(true, 1);
+            check(closed.empty(), ("secret_ways : nothing found in a closed corridor " + closed).c_str());
+            check(open.find("1 portal skipped") != std::string::npos && open.find("not proved") == std::string::npos,
+                  ("secret_ways : the detour through a hole in the roof is found and proved: " + open).c_str());
+            check(corridor(true, 3) == open, "secret_ways : the same ways with more threads");
 
             // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
             auto keeps = [&](bool wall, float portalY, bool teleport = false) {
