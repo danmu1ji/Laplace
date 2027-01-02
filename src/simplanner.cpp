@@ -278,7 +278,9 @@ namespace ap {
     }
 
     void SimPlanner::exportLevel(char const* why) {
-        geode::queueInMainThread([this, reason = std::string(why)] { exportForDebug(PlayLayer::get(), reason.c_str()); });
+        geode::queueInMainThread([this, reason = std::string(why)] {
+            if (auto* pl = PlayLayer::get(); pl && pl == m_layer) exportForDebug(pl, reason.c_str());
+        });
     }
 
     // new simulated game at the start of the attempt
@@ -1379,9 +1381,9 @@ namespace ap {
                             result.inputs.size(), result.why);
                     beamMul = std::min(beamMul * 2, 4);
                     if (result.inputs.size() < 2) diagnose();
-                    if (auto* pl = PlayLayer::get(); pl && !m_deadEndExported) {
+                    if (!m_deadEndExported) {
                         m_deadEndExported = true;
-                        exportForDebug(pl, "live dead end");
+                        exportLevel("live dead end");
                     }
                     setStatus(fmt::format(
                             "Laplace: live - dead end at {:.1f} s ({}); new search on the next attempt",
