@@ -1202,7 +1202,7 @@ namespace ap::sim {
     extern std::atomic<long> g_areaMemoStat[5];
     extern std::atomic<long> g_areaSplitStat[4];
     void trigSetActivatedBit(Game& g, int idx);
-    bool trigHasSlot(Game const& g, int idx);
+    inline bool trigHasSlot(Game const& g, int idx);
 
     uint32_t trigHash(Game const& g);
     uint32_t trigHashMain(Game const& g);

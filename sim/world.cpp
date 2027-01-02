@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -90,6 +91,36 @@ namespace ap::sim {
                 f |= HF_SimpleStatic;
             }
             return f;
+        }
+    }
+
+    void World::CellIndex::setBands(std::vector<BandHot> const& objects) {
+        auto bandRange = [](BandHot const& e) {
+            int const first = std::clamp(static_cast<int>(std::floor(e.minY / kBandH)), 0, kMaxBand);
+            return std::pair{first, std::clamp(static_cast<int>(std::floor(-e.negMaxY / kBandH)), first, kMaxBand)};
+        };
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        bands.clear();
+        for (auto const& e : objects) {
+            auto const [first, last] = bandRange(e);
+            if (static_cast<size_t>(last) >= bands.size()) bands.resize(static_cast<size_t>(last) + 1, Band{0, 0, kInf, kInf});
+            for (int b = first; b <= last; ++b) {
+                Band& band = bands[static_cast<size_t>(b)];
+                ++band.end;
+                band.x0 = std::min(band.x0, e.x0);
+                band.negX1 = std::min(band.negX1, e.negX1);
+            }
+        }
+        uint32_t total = 0;
+        for (auto& band : bands) {
+            uint32_t const n = band.end;
+            band.begin = band.end = total;
+            total += n;
+        }
+        entries.resize(total);
+        for (auto const& e : objects) {
+            auto const [first, last] = bandRange(e);
+            for (int b = first; b <= last; ++b) entries[bands[static_cast<size_t>(b)].end++] = e;
         }
     }
 
@@ -475,11 +506,10 @@ namespace ap::sim {
                     return static_cast<unsigned>(objs[static_cast<size_t>(a)].uid) <
                            static_cast<unsigned>(objs[static_cast<size_t>(b)].uid);
                 });
+        std::vector<BandHot> bandObjs;
         auto buildIndex = [&](std::vector<int> const& list, CellIndex& index) {
-            index.bands.clear();
-            index.hotBands.clear();
-            index.mov.clear();
-            index.teleporter = false;
+            index.clear();
+            bandObjs.clear();
             for (int idx : list) {
                 Obj const& o = objs[static_cast<size_t>(idx)];
                 HotObj& ho = hotObjs[static_cast<size_t>(idx)];
@@ -530,22 +560,11 @@ namespace ap::sim {
                     continue;
                 }
                 if (isTeleport) index.teleporter = true;
-                int firstBand = static_cast<int>(std::floor(minY / CellIndex::kBandH));
-                int lastBand = static_cast<int>(std::floor(maxY / CellIndex::kBandH));
-                if (firstBand < 0) firstBand = 0;
-                if (lastBand < firstBand) lastBand = firstBand;
-                if (lastBand > 4095) lastBand = 4095;
-                if (static_cast<size_t>(lastBand) >= index.bands.size()) {
-                    index.bands.resize(static_cast<size_t>(lastBand) + 1);
-                    index.hotBands.resize(static_cast<size_t>(lastBand) + 1);
-                }
-                unsigned const uidU = static_cast<unsigned>(o.uid);
-                BandHot const bh{idx, uidU, minY, maxY, ho.x0, ho.x1, ho.flags, ho.type, 0};
-                for (int band = firstBand; band <= lastBand; ++band) {
-                    index.bands[static_cast<size_t>(band)].push_back(BandEntry{idx, uidU, minY, maxY});
-                    index.hotBands[static_cast<size_t>(band)].push_back(bh);
-                }
+                CandKind const kind = candKind(ho);
+                if (kind != CandKind::None)
+                    bandObjs.push_back(makeBandHot(ho, idx, minY, maxY, ho.x0, ho.x1, (ho.flags & HF_SimpleStatic) != 0, kind));
             }
+            index.setBands(bandObjs);
             index.computeSorted();
         };
         cellIndex.assign(cells.size(), {});

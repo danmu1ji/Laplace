@@ -274,11 +274,6 @@ namespace ap::sim {
         return false;
     }
 
-    // true if the trigger has an activated bit slot
-    bool trigHasSlot(Game const& g, int idx) {
-        return g.trig.on && idx >= 0 && static_cast<size_t>(idx) < g.world->trigSlot.size() && g.world->trigSlot[static_cast<size_t>(idx)] >= 0;
-    }
-
     // number of persistent items that changed from their start value
     int trigPersistChanged(Game const& g) {
         World const& w = *g.world;
