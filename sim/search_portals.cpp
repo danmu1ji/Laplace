@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <tuple>
 
 namespace ap::sim {
     namespace search_impl {
@@ -73,16 +74,32 @@ namespace ap::sim {
             float awayFrom(Rect const& r, float y) { return std::max({0.f, r.y - y, y - (r.y + r.h)}); }
             float gapOf(Rect const& a, Rect const& b) { return std::max({0.f, a.y - (b.y + b.h), b.y - (a.y + a.h)}); }
 
+            // calls f(index, rect) for the moving portals that reach into [lo, hi], by index; a few others may be among them
+            template <class F>
+            void eachMoving(PortalRule const& rule, Game const& g, float lo, float hi, F&& f) {
+                constexpr float kSlack = 2.f;  // rounding
+                static thread_local std::vector<int> found;
+                found.assign(rule.singles.begin(), rule.singles.end());
+                for (auto const& b : rule.bundles) {
+                    auto const first = rule.bundled.begin() + static_cast<std::ptrdiff_t>(b.begin);
+                    auto const last = rule.bundled.begin() + static_cast<std::ptrdiff_t>(b.end);
+                    float const moved = trigRectCached(g, first->second).x - first->first;
+                    auto it = std::lower_bound(first, last, std::make_pair(lo - moved - b.width - kSlack, -1));
+                    for (; it != last && it->first <= hi - moved + kSlack; ++it) found.push_back(it->second);
+                }
+                if (!rule.bundles.empty()) std::sort(found.begin(), found.end());
+                for (int const i : found) f(i, trigRectCached(g, i));
+            }
+
             // calls f(index, rect) for every portal whose right end is in [lo, hi)
             template <class F>
             void each(PortalRule const& rule, Game const& g, float lo, float hi, F&& f) {
                 auto it = std::lower_bound(rule.fixed.begin(), rule.fixed.end(), std::make_pair(lo, -1));
                 for (; it != rule.fixed.end() && it->first < hi; ++it)
                     f(it->second, g.world->objs[static_cast<size_t>(it->second)].rect);
-                for (int const i : rule.moving) {
-                    Rect const r = trigRectCached(g, i);
+                eachMoving(rule, g, lo, hi, [&](int i, Rect const& r) {
                     if (r.maxX() >= lo && r.maxX() < hi) f(i, r);
-                }
+                });
             }
 
             // what was taken of the portals next to this one
@@ -104,10 +121,7 @@ namespace ap::sim {
                 return out;
             }
 
-            bool meets(Player const& p, Rect const& r) {
-                Rect const box = playerRect(p);
-                return box.x < r.maxX() && box.maxX() > r.x;
-            }
+            bool meets(Rect const& box, Rect const& r) { return box.x < r.maxX() && box.maxX() > r.x; }
 
             // f(index, rect, height of the player next to it) for the portals a player has just passed without anyone taking them
             template <class F>
@@ -122,7 +136,7 @@ namespace ap::sim {
                 for (int k = 0; k < before.n; ++k) {
                     auto const [i, x] = before.portals[static_cast<size_t>(k)];
                     if (before.who[static_cast<size_t>(k)] != who || std::fabs(p.x - x) > kCol || !open(i)) continue;
-                    if (Rect const r = trigRectCached(g, i); !meets(p, r) && std::fabs(r.midX() - p.x) < 3.f * kCol) f(i, r, p.y);
+                    if (Rect const r = trigRectCached(g, i); !meets(playerRect(p), r) && std::fabs(r.midX() - p.x) < 3.f * kCol) f(i, r, p.y);
                 }
             }
 
@@ -305,6 +319,29 @@ namespace ap::sim {
             firstIn.assign(fixed.empty() ? 1 : static_cast<size_t>(std::max(0.f, fixed.back().first) / kCol) + 2, 0);
             for (size_t c = 0; c < firstIn.size(); ++c)
                 firstIn[c] = static_cast<uint32_t>(std::lower_bound(fixed.begin(), fixed.end(), std::make_pair(static_cast<float>(c) * kCol, -1)) - fixed.begin());
+            bundles.clear();
+            bundled.clear();
+            singles.clear();
+            std::vector<int> together;
+            for (int const i : moving) {
+                size_t const k = static_cast<size_t>(i);
+                Obj const& o = w.objs[k];
+                bool const own = o.kfOpt || o.groupSig < 0 || k >= w.mayHaveDyn.size() || w.mayHaveDyn[k] || (w.hasAreaEffects && w.areaTarget[k]);
+                (own ? singles : together).push_back(i);
+            }
+            auto const keyOf = [&](int i) {
+                Obj const& o = w.objs[static_cast<size_t>(i)];
+                return std::make_tuple(o.groupSig, static_cast<bool>(o.lockX), o.rect.x, i);
+            };
+            std::sort(together.begin(), together.end(), [&](int a, int b) { return keyOf(a) < keyOf(b); });
+            for (size_t k = 0; k < together.size(); ++k) {
+                auto const key = keyOf(together[k]);
+                if (k == 0 || std::get<0>(key) != std::get<0>(keyOf(together[k - 1])) || std::get<1>(key) != std::get<1>(keyOf(together[k - 1])))
+                    bundles.push_back({k, k, 0.f});
+                bundles.back().end = k + 1;
+                bundles.back().width = std::max(bundles.back().width, w.objs[static_cast<size_t>(together[k])].rect.w);
+                bundled.emplace_back(std::get<2>(key), together[k]);
+            }
             repeated.clear();
             auto typeOf = [&](size_t k) { return w.objs[static_cast<size_t>(fixed[k].second)].type; };
             for (size_t k = 0; k < fixed.size(); ++k)
@@ -327,17 +364,18 @@ namespace ap::sim {
 
         void PortalRule::look(Game const& g, Near& out) const {
             out.n = 0;
-            out.back = {playerRect(g.p1).x, playerRect(g.p2).x};
+            std::array<Rect, 2> const box{playerRect(g.p1), playerRect(g.p2)};
+            out.back = {box[0].x, box[1].x};
             out.y = {g.p1.y, g.p2.y};
-            for (int const i : moving) {
-                Rect const r = trigRectCached(g, i);
-                for (int who = 1; who <= (g.isDualMode ? 2 : 1); ++who) {
-                    Player const& p = who == 1 ? g.p1 : g.p2;
-                    if (out.n == static_cast<int>(out.portals.size()) || !meets(p, r)) continue;
+            if (moving.empty()) return;
+            bool const two = g.isDualMode;
+            eachMoving(*this, g, two ? std::min(box[0].x, box[1].x) : box[0].x, two ? std::max(box[0].maxX(), box[1].maxX()) : box[0].maxX(), [&](int i, Rect const& r) {
+                for (int who = 1; who <= (two ? 2 : 1); ++who) {
+                    if (out.n == static_cast<int>(out.portals.size()) || !meets(box[static_cast<size_t>(who - 1)], r)) continue;
                     out.who[static_cast<size_t>(out.n)] = static_cast<uint8_t>(who);
-                    out.portals[static_cast<size_t>(out.n++)] = {i, p.x};
+                    out.portals[static_cast<size_t>(out.n++)] = {i, (who == 1 ? g.p1 : g.p2).x};
                 }
-            }
+            });
         }
 
         int PortalRule::missed(Game const& g, Near const& before, bool solo) const {
@@ -362,16 +400,16 @@ namespace ap::sim {
                     bool const later = two && !passedToo && mine > kLaneGap && std::fabs(p.x - other.x) > kTogether;
                     bool const mayTake = mine > 0.f && !later && !changesNothing(p, o) && !excused(*this, r, y, two);
                     bool const mayTakeToo = passedToo && !o.movable && theirs > 0.f && !changesNothing(other, o) && !excused(*this, r, other.y, two);
-                    Gate const gate = gateOf(*this, g, i, r);
                     // a portal for each player, one on each way, and both went through the same one
-                    bool const together = two && gate.took[0] && gate.took[1] && passedToo && mine > 0.f && theirs > 0.f && std::fabs(p.x - other.x) < kTogether &&
+                    bool const together = two && passedToo && mine > 0.f && theirs > 0.f && std::fabs(p.x - other.x) < kTogether &&
                                           !changesNothing(p, o) && !changesNothing(other, o) && !parted(*this, r.midX(), y, other.y) &&
                                           parted(*this, r.midX(), y, r.midY()) && parted(*this, r.midX(), other.y, r.midY());
-                    if (together) {
+                    if (!mayTake && !mayTakeToo && !together) return;
+                    Gate const gate = gateOf(*this, g, i, r);
+                    if (together && gate.took[0] && gate.took[1]) {
                         found = i;
                         return;
                     }
-                    if (!mayTake && !mayTakeToo) return;
                     bool const tookP = gate.took[static_cast<size_t>(who - 1)];
                     bool const tookO = gate.took[static_cast<size_t>(2 - who)];
                     if (!two) {
