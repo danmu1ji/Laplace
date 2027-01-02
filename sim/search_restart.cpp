@@ -212,6 +212,8 @@ namespace ap::sim {
         rootTick = atTick;
         lastRestartRoots = static_cast<int>(roots.size());
         peakLayerSinceRestart = static_cast<int>(live.size());
+        cutLayers = 0;
+        restartSteps = simulated.load();
         if (!roots.empty()) applyPassed(roots[0].g->p1.x);
         calmTicks = 0;
         lastDeathTick = atTick;
