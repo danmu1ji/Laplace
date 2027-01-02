@@ -624,16 +624,19 @@ namespace ap::sim {
             trigGameEvent(g, GameEvent::OrbTouched, 0, p.uniqueID);
         p.touchingRings.insert(uid);
         p.touchedRings.insert(uid);
-        object.mut().lastTouchedCommandIndex = static_cast<int>(g.commandIndex);
+        // the state hash has no touch times: only a new entry changes it
+        ObjState* const state = g.objState.find(object.index);
+        (state ? *state : object.mut()).lastTouchedCommandIndex = static_cast<int>(g.commandIndex);
         if (!p.isShip && !p.isBird && !p.isDart && !p.isSwing && !object.o->claimTouch) ringJump(g, p, object, false);
     }
 
     // keeps only the orbs touched during the last collision pass
     static void resetTouchedRings(Player& p) {
-        RingList kept;
-        for (int uid : p.touchingRings)
-            if (p.touchedRings.count(uid)) kept.push_back(uid);
-        p.touchingRings = kept;
+        int* const rings = p.touchingRings.buf();
+        int kept = 0;
+        for (int i = 0; i < p.touchingRings.n; ++i)
+            if (p.touchedRings.contains(rings[i])) rings[kept++] = rings[i];
+        p.touchingRings.n = kept;
         p.touchedRings.clear();
     }
 

@@ -552,6 +552,17 @@ namespace ap::sim {
     };
     static_assert(sizeof(HotObb) == 64, "HotObb must fit in one 64B cache line");
 
+    // what the collision pass does with an object
+    enum class CandKind : uint16_t { None, Solid, Hazard, Interact, Noop };
+
+    // None: never collides, Noop: only the trace looks at it
+    inline CandKind candKind(HotObj const& ho) {
+        if (ho.type == Decoration || ho.type == CollisionObject || (ho.flags & HF_Disabled)) return CandKind::None;
+        if (ho.type == Solid || ho.type == Breakable) return CandKind::Solid;
+        if (ho.type == Hazard || ho.type == AnimatedHazard) return CandKind::Hazard;
+        return (ho.flags & HF_CollisionNoop) ? CandKind::Noop : CandKind::Interact;
+    }
+
     // Compact static vertical-band entry (32B = 2 entries per cache line).
     struct alignas(32) BandHot {
         int idx = 0;
@@ -562,7 +573,7 @@ namespace ap::sim {
         float x1 = 0;
         uint32_t flags = 0;
         uint16_t type = 0;
-        uint16_t pad = 0;
+        CandKind kind = CandKind::None;
     };
     static_assert(sizeof(BandHot) == 32, "BandHot must be 32 bytes");
 
@@ -912,13 +923,6 @@ namespace ap::sim {
 
         std::vector<std::vector<std::vector<int>>> cells;
 
-        struct BandEntry {
-            int idx;
-            unsigned uid;
-            float minY;
-            float maxY;
-        };
-
         struct MovEntry {
             int idx;
             unsigned uid;
@@ -932,24 +936,44 @@ namespace ap::sim {
 
         struct CellIndex {
             static constexpr float kBandH = 64.f;
-            std::vector<std::vector<BandEntry>> bands;
-            std::vector<std::vector<BandHot>> hotBands;
+            static constexpr int kMaxBand = 4095;
+            // entries of one band and the x range they cover (endless if one of them has no x bounds)
+            struct Band {
+                uint32_t begin = 0;
+                uint32_t end = 0;
+                float x0 = 0;
+                float x1 = 0;
+            };
+            std::vector<Band> bands;
+            std::vector<BandHot> entries;
             std::vector<MovEntry> mov;
             bool teleporter = false;
             bool byPos = false;
             bool sortedRuns = false;
 
+            void clear() {
+                bands.clear();
+                entries.clear();
+                mov.clear();
+                teleporter = false;
+                byPos = false;
+                sortedRuns = false;
+            }
+
+            // puts every object in the bands it reaches, keeps the order of the list within a band
+            void setBands(std::vector<BandHot> const& objects);
+
             // checks whether every cell list is sorted by uid then index
             void computeSorted() {
-                auto ok = [](auto const& v) {
-                    for (size_t i = 1; i < v.size(); ++i)
+                auto ok = [](auto const* v, size_t n) {
+                    for (size_t i = 1; i < n; ++i)
                         if (v[i].uid < v[i - 1].uid || (v[i].uid == v[i - 1].uid && v[i].idx < v[i - 1].idx))
                             return false;
                     return true;
                 };
-                sortedRuns = ok(mov);
+                sortedRuns = ok(mov.data(), mov.size());
                 for (auto const& b : bands)
-                    if (sortedRuns && !ok(b)) sortedRuns = false;
+                    if (sortedRuns && !ok(entries.data() + b.begin, b.end - b.begin)) sortedRuns = false;
             }
         };
 
