@@ -3,7 +3,7 @@
 Everything new since v1.1.0-Laplace-Beta.
 
 ### Carmine Bullet
-- The **long search** routed **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **27m28s on a Ryzen 5 7500F** (12 threads). The route takes every portal, stays within the Impossible Levels List click rules and completes in the simulator.
+- The **long search** routed **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **27m28s on a Ryzen 5 7500F** (12 threads). The route stays within the Impossible Levels List click rules and completes in the simulator. It still uses secret ways in a few places, such as 36-38% and 84-85%.
 
 ### New
 - **Find secret ways**: for level creators. The opposite of Anti-secret-way, which it turns off: the bot tries to skip portals and to leave the intended way, then lists the parts where it got away with it. The (i) button shows the last result.
@@ -17,7 +17,7 @@ Everything new since v1.1.0-Laplace-Beta.
 - The long search shows its best percentage while it works, and waits in the background on phones.
 
 ### How the route looks
-- **Anti-secret-way** is stricter: in two player parts, flying past a game mode, size, speed or gravity portal counts as dead in every search, unless the player already is in the state it sets. In one player parts this is relaxed where the bot finds no other way.
+- **Anti-secret-way** is stricter: in two player parts, flying past a game mode, size, speed or gravity portal counts as dead in every search, unless a wall is in between or the player already is in the state it sets. In one player parts this is relaxed where the bot finds no other way.
 - It also notices teleports that lead past the level, and a shortcut that finishes first no longer wins over the level itself.
 - **Fewer micro-clicks** in open wave parts, and better centering in narrow ones.
 - Cleaning up the clicks shows its real progress.
@@ -30,7 +30,7 @@ Everything new since v1.1.0-Laplace-Beta.
 
 ### Known issues
 - Some routes still die in the real game.
-- Anti-secret-way does not catch every secret way, and Find secret ways finding nothing is no proof that there is none.
+- Anti-secret-way does not catch every secret way: a player can still leave the structure and fly past portals behind its walls, or share one corridor with the other player. Find secret ways misses the same places, so finding nothing is no proof that there is none.
 - Hard two player levels can take longer than with Anti-secret-way off.
 
 # v1.1.0-Laplace-Beta
