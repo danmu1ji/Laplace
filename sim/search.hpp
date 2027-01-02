@@ -191,6 +191,22 @@ namespace ap::sim {
     // `whole`: false when the time limit or `cancel` ended it early.
     std::vector<SecretWay> searchSecretWays(Game const& start, std::vector<uint8_t> const& route, SearchOptions const& opt,
                                             std::atomic<bool> const* cancel = nullptr, std::function<void(int, int)> const& progress = {}, bool* whole = nullptr);
+    // One secret way to look at next to the route it leaves: where its players are, tick by tick.
+    struct SecretGhost {
+        enum Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
+        struct Pose {
+            float x = 0.f, y = 0.f, rotation = 0.f;
+            Mode mode = Cube;
+            bool mini = false, flipped = false, left = false;
+            bool there = false;  // the second player: only while there are two
+        };
+        int fromTick = 0;      // of the first pose, 3 seconds before the way starts
+        double from = 0.0;     // percent, as in the list
+        bool escapes = false;  // left the level for good: the poses end shortly after that, else back on the route
+        std::vector<std::array<Pose, 2>> poses;
+    };
+    // those of the ways with inputs of their own
+    std::vector<SecretGhost> secretGhosts(Game const& start, std::vector<uint8_t> const& route, std::vector<SecretWay> const& ways);
     std::string secretWayText(SecretWay const& way);  // "34.6-38.0%: 12 portals skipped"
 
     struct DeathGimmickInfo {

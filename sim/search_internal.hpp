@@ -1074,6 +1074,17 @@ namespace ap::sim::search_impl {
     struct PortalRule {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
         MovedByX moving;
+        // Right behind a wave portal a wall splits its corridor at x: the gap the portal leads into, and the portal.
+        // Tunnel: x is the end of one with spikes in it that leads to the portal instead. Split: a platform and the spikes
+        // that go on behind it, with something for a player on both sides; the portal is only the nearest one.
+        struct Lane {
+            float x;
+            float lo;
+            float hi;
+            int portal;
+            enum { Behind, Tunnel, Split } kind = Behind;
+        };
+        std::vector<Lane> lanes;  // by x, two player levels only
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
         std::vector<uint32_t> firstIn;  // by column, the first of `fixed` that ends in it or after it
         float reach = 0.f;  // a player that moves more in a tick was teleported
@@ -1096,6 +1107,8 @@ namespace ap::sim::search_impl {
         void build(World const& w);
         bool empty() const { return fixed.empty() && moving.lots.empty(); }
         size_t firstFrom(float x) const;
+        void findLanes(World const& w);
+        void findSplits(World const& w);
         void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
         // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.

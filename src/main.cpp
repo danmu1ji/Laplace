@@ -5,6 +5,7 @@
 #include "engine.hpp"
 #include "long_search.hpp"
 #include "macro.hpp"
+#include "ghosts.hpp"
 #include "overlay.hpp"
 #include "path_check.hpp"
 #include "platform/platform.hpp"
@@ -153,6 +154,20 @@ namespace {
                 ap::Overlay::setStatus(text);
             }
         }
+
+        static size_t checkedInputs = 0;
+        static ap::secret_report::Ghosts ghosts;
+        static bool wasPlaying = false;
+        // comparing the clicks is for when a macro starts, and now and then for ways that are found while it plays
+        static int untilCheck = 0;
+        if (!playing || !settings.findSecretWays) ghosts = nullptr;
+        else if (!wasPlaying || checkedInputs != engine.playMacroInputs() || (!ghosts && --untilCheck <= 0)) {
+            ghosts = ap::secret_report::ghostsFor(engine.playbackMacro());
+            checkedInputs = engine.playMacroInputs();
+            untilCheck = 60;
+        }
+        wasPlaying = playing && settings.findSecretWays;
+        ap::GhostView::show(pl, engine.inSetup() ? nullptr : ghosts, engine.curStep() - 1);
 
         if (phase == SimPlanner::Phase::Live) {
             static PlayLayer* lastPathLayer = nullptr;
@@ -358,6 +373,7 @@ namespace {
         ap::InputRecorder::get().onLayerGone();
         Engine::get().onLayerGone();
         ap::Overlay::detach();
+        ap::GhostView::detach();
     }
 
     // the engine cuts the completion of a played macro off, so the check ends before that

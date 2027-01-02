@@ -778,7 +778,8 @@ namespace ap::sim {
 
         // true if both games become exactly the same within `ticks` ticks of the plan from `from` on: the drawn angle of a
         // wave, for one, takes some ticks to forget another way in
-        bool meets(Game x, Game y, std::vector<uint8_t> const& plan, int from, int ticks) {
+        bool meets(Game x, Game y, std::vector<uint8_t> const& plan, int from, int ticks, bool* angleOnly = nullptr) {
+            if (angleOnly) *angleOnly = false;
             double const tps = x.world && x.world->tps > 0.0 ? x.world->tps : 240.0;
             int const size = static_cast<int>(plan.size());
             int end = std::min(size, from + ticks);
@@ -794,7 +795,12 @@ namespace ap::sim {
                 }
                 if (t >= end) {
                     // the angle of a wave takes longer
-                    if (end >= longest || (!x.p1.isDart && !(x.isDualMode && x.p2.isDart))) return false;
+                    if (end >= longest || (!x.p1.isDart && !(x.isDualMode && x.p2.isDart))) {
+                        if (angleOnly && end >= longest && x.p1.y == y.p1.y && x.p2.y == y.p2.y &&
+                            (!sameAngle(x.p1, y.p1) || !sameAngle(x.p2, y.p2)))
+                            *angleOnly = true;
+                        return false;
+                    }
                     end = longest;
                 }
                 stepTick(x, plan[static_cast<size_t>(t)]);
@@ -1204,7 +1210,12 @@ namespace ap::sim {
                             if (d < from || d > to) continue;
                             auto const g = slide(d);
                             int const end = b + std::max(d, 0) + 1;
-                            if (!g || !meets(*g, ref[static_cast<size_t>(std::max(d, 0))], plan, end, settle)) continue;
+                            if (!g) continue;
+                            bool angleOnly = false;
+                            if (!meets(*g, ref[static_cast<size_t>(std::max(d, 0))], plan, end, settle, &angleOnly)) {
+                                if (angleOnly) break;
+                                continue;
+                            }
                             for (int t = a + std::min(d, 0); t < b + std::max(d, 0); ++t) {
                                 uint8_t& v = plan[static_cast<size_t>(t)];
                                 v = static_cast<uint8_t>((t >= a + d && t < b + d) == on ? (v | w.mask) : (v & ~w.mask));
