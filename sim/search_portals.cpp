@@ -33,7 +33,7 @@ namespace ap::sim {
             constexpr float kBeyond = 25.f;    // a tip between two spikes is not through them yet
             constexpr float kTunnel = 90.f;    // higher than that it is no tunnel
             constexpr float kMini = 18.f;      // height of a mini player
-            constexpr float kSlack = 10.f;     // above or below a lane before its walls begin
+            constexpr float kStack = 20.f;     // spikes one above the other over at least that height
             constexpr float kRoom = 30.f;      // room for a player behind a wall
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
@@ -290,8 +290,9 @@ namespace ap::sim {
                 if (rule.lanes.empty()) return -1;
                 float const to = playerRect(p).x;
                 if (to <= from || to > from + rule.reach) return -1;
-                auto it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
-                for (; it != rule.lanes.end() && it->x <= to; ++it) {
+                float const half = p.x - to;  // lanes are left where the middle of the player is
+                auto it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from + half, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
+                for (; it != rule.lanes.end() && it->x <= p.x; ++it) {
                     Player const& other = who == 1 ? g.p2 : g.p1;
                     if (it->kind == PortalRule::Lane::Split) {
                         bool const same = (p.y > it->hi && otherY > it->hi) || (p.y < it->lo && otherY < it->lo);
@@ -320,7 +321,7 @@ namespace ap::sim {
                 auto const crosses = [&](Player const& p, float from) {
                     float const to = playerRect(p).x;
                     size_t const k = rule.firstFrom(from);
-                    return to > from && ((k < rule.fixed.size() && rule.fixed[k].first <= to) || crossesLane(rule, from, to));
+                    return to > from && ((k < rule.fixed.size() && rule.fixed[k].first <= to) || crossesLane(rule, from + p.x - to, p.x));
                 };
                 return crosses(g.p1, before.back[0]) || (g.isDualMode && crosses(g.p2, before.back[1]));
             }
@@ -480,6 +481,23 @@ namespace ap::sim {
                     if (h.midX() >= x0 && h.midX() < x1 && h.midY() > lo && h.midY() < hi) first = std::min(first, h.midX());
                 return first;
             };
+            // For a lane of a wave: at each stack of spikes in it, whoever passes beyond the outermost one, on the side `above`,
+            // went around it.
+            auto const addStacks = [&](float x0, float x1, std::pair<float, float> const& lane, bool above, int portal, float mid) {
+                std::vector<Rect> in;
+                for (Rect const& h : hazards)
+                    if (h.midX() > x0 && h.midX() < x1 && h.w < kCol && h.midY() > lane.first && h.midY() < lane.second) in.push_back(h);
+                std::sort(in.begin(), in.end(), [](Rect const& a, Rect const& b) { return a.midX() < b.midX(); });
+                for (size_t k = 0, next = 0; k < in.size(); k = next) {
+                    float lo = 1e30f, hi = -1e30f;
+                    for (next = k; next < in.size() && in[next].midX() < in[k].midX() + 2.f; ++next) {
+                        lo = std::min(lo, in[next].y);
+                        hi = std::max(hi, in[next].maxY());
+                    }
+                    // spikes on the other side of `mid` bound the lane's other side
+                    if (hi - lo > kStack && (above ? hi > mid : lo < mid)) lanes.push_back({in[k].midX(), above ? lane.first : lo, above ? hi : lane.second, portal});
+                }
+            };
             auto const byX = [](Lane const& a, Lane const& b) { return a.x < b.x; };
             for (auto const& [end, i] : fixed) {
                 if (!isGameModePortal(w.objs[static_cast<size_t>(i)].type)) continue;
@@ -538,7 +556,10 @@ namespace ap::sim {
                     std::vector<Lane> run;
                     float lo = 1e30f, hi = -1e30f;
                     auto const finish = [&] {
-                        if (run.size() > static_cast<size_t>(kTogether / kWall) && passable(run.front().x, run.back().x, lo, hi)) lanes.insert(lanes.end(), run.begin(), run.end());
+                        if (run.size() > static_cast<size_t>(kTogether / kWall) && passable(run.front().x, run.back().x, lo, hi)) {
+                            lanes.insert(lanes.end(), run.begin(), run.end());
+                            addStacks(run.front().x - kWall, run.back().x, above ? std::pair{lo, hi + 1.f} : std::pair{lo - 1.f, hi}, above, i, mid);
+                        }
                         run.clear();
                         lo = 1e30f;
                         hi = -1e30f;
@@ -566,11 +587,13 @@ namespace ap::sim {
                     Spans const* const col = columnAt(walls, x, kWall);
                     // the rest of the corridor goes on behind the wall
                     bool split = false;
+                    bool roof = false;  // the wall is above the lane
                     for (size_t k = 0; col && k < col->size(); ++k) {
                         auto const& [lo, hi] = (*col)[k];
                         float const next = k + 1 < col->size() ? (*col)[k + 1].first : 1e30f;
                         float const before = k > 0 ? (*col)[k - 1].second : -1e30f;
-                        split = split || (lo == gap.second && std::min(next, last.second) - hi > kRoom) || (hi == gap.first && lo - std::max(before, last.first) > kRoom);
+                        roof = roof || (lo == gap.second && std::min(next, last.second) - hi > kRoom);
+                        split = split || roof || (hi == gap.first && lo - std::max(before, last.first) > kRoom);
                     }
                     last = gap;
                     auto const lane = laneOn(x);
@@ -580,7 +603,9 @@ namespace ap::sim {
                     if (within(laneOn(to)) && passable(x, to, lane.first, lane.second)) {
                         lanes.push_back({x, lane.first, lane.second, i});
                         // spikes that stand in it before its wall begins are the start of it
-                        for (float at = x; (at = spikeIn(std::max(r.maxX(), at - kCol - 1.f), at, lane.first, lane.second)) < 1e29f;) lanes.push_back({at, lane.first - kSlack, lane.second + kSlack, i});
+                        float begin = x;
+                        for (float at = x; (at = spikeIn(std::max(r.maxX(), at - kCol - 1.f), at, lane.first, lane.second)) < 1e29f;) begin = at;
+                        addStacks(begin - 1.f, x, lane, roof, i, roof ? lane.first : lane.second);
                     }
                 }
             }

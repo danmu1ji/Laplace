@@ -5818,7 +5818,8 @@ namespace {
 
             // Player 1 took a wave portal at y 300 that leads into the lane below a platform, the players are at y1 and y2.
             // `plug`: spikes fill that lane somewhere. `row`: the lane is above a row of spikes instead, under a ceiling.
-            auto laneLeft = [&](bool took, float y1, float y2, bool plug, bool row = false) {
+            // `stack`: a stack of spikes in the lane before its platform begins, only the way to that one is looked at.
+            auto laneLeft = [&](bool took, float y1, float y2, bool plug, bool row = false, bool stack = false) {
                 World w;
                 w.levelName = "anti_secret_lane";
                 w.length = 1500.f;
@@ -5836,6 +5837,7 @@ namespace {
                     w.objs.push_back(makeBlock(3, 660.f, 360.f, Solid, 90.f, 15.f));
                 }
                 w.objs.push_back(makeBlock(4, 660.f, 300.f, Hazard, 6.f, plug ? 130.f : 50.f));
+                for (int k = 0; stack && k < 4; ++k) w.objs.push_back(makeBlock(30 + k, 600.f, 310.f + 8.f * static_cast<float>(k), Hazard, 4.f, 8.f));
                 w.build();
                 Game g;
                 setupGame(g, w);
@@ -5851,7 +5853,7 @@ namespace {
                 float const left = g.p1.x - playerRect(g.p1).x;
                 bool found = false;
                 bool alone = false;
-                for (float x = 560.f; x < 640.f; x += 2.f) {
+                for (float x = 560.f; x < (stack ? 604.f : 640.f); x += 2.f) {
                     search_impl::PortalRule::Near before;
                     g.p1.x = g.p2.x = x + left;
                     rule.look(g, before);
@@ -5867,6 +5869,9 @@ namespace {
 
             check(laneLeft(true, 180.f, 150.f, false, true) && !laneLeft(true, 245.f, 150.f, false, true) && !laneLeft(true, 180.f, 300.f, false, true),
                   "anti_secret_way : a row of spikes bounds a lane as well, a tip between two of them has not left it");
+
+            check(laneLeft(true, 375.f, 450.f, false, false, true) && !laneLeft(true, 300.f, 450.f, false, false, true),
+                  "anti_secret_way : spikes before the platform are the start of the lane");
 
             // A tunnel with a spike in it from x 570 to 660 leads to a ship portal at 690 (y 300), or `split`: a platform from
             // 570 to 660 at y 300, a stack of spikes behind it and an orb above and below. The players pass at y1 and y2.
