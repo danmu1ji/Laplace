@@ -5666,7 +5666,7 @@ namespace {
                   "anti_secret_way : a mode portal of the way has to be taken, one behind a wall or a teleport not");
 
             // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
-            auto leftOut = [&](int type, int id) {
+            auto leftOut = [&](int type, int id, bool tookMini = false) {
                 World w;
                 w.levelName = "anti_secret_state";
                 w.length = 1500.f;
@@ -5676,9 +5676,12 @@ namespace {
                 Obj portal = makeBlock(1, 600.f, 300.f, type, 36.f, 60.f);
                 portal.id = id;
                 w.objs.push_back(portal);
+                if (tookMini) w.objs.push_back(makeBlock(2, 600.f, 200.f, MiniSizePortal, 36.f, 60.f));
                 w.build();
                 Game g;
                 setupGame(g, w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (tookMini && w.objs[i].type == MiniSizePortal) g.osMut(static_cast<int>(i)).activatedByPlayer1 = g.osMut(static_cast<int>(i)).activatedByPlayer2 = true;
                 g.isDualMode = g.twoPlayerMode = true;
                 g.p1.x = 640.f;
                 g.p1.y = 200.f;
@@ -5699,6 +5702,7 @@ namespace {
                   "anti_secret_way : a portal that sets the state the player already has is ignored");
             check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
                   "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
+            check(leftOut(WavePortal, 660, true), "anti_secret_way : a size portal does not stand in for the mode portal next to it");
 
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then

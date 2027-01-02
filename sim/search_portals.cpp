@@ -29,13 +29,14 @@ namespace ap::sim {
             constexpr int kAround = 20;        // of those to both sides, there a way shows something of its own
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
+            bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
             bool isGravity(Obj const& o) { return o.type == NormalGravityPortal || o.type == InverseGravityPortal; }
             bool counts(Obj const& o) {
                 return isGameModePortal(o.type) || o.type == MiniSizePortal || o.type == RegularSizePortal || o.isSpeedPortal() || isGravity(o);
             }
 
             // portals of different kinds next to each other are not a choice
-            int kindOf(Obj const& o) { return o.isSpeedPortal() ? 1 : isGravity(o) ? 2 : 0; }
+            int kindOf(Obj const& o) { return o.isSpeedPortal() ? 1 : isGravity(o) ? 2 : sizeOnly(o) ? 3 : 0; }
 
             float speedOf(Obj const& o) {
                 switch (o.id) {
@@ -238,8 +239,6 @@ namespace ap::sim {
                     if (anyIn(columnAt(rule.built, r.midX() + static_cast<float>(k) * kCol), above ? r.maxY() : r.y - kOutside, above ? r.maxY() + kOutside : r.y)) return true;
                 return false;
             }
-
-            bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
 
             bool applies(PortalRule const& rule, Game const& g, PortalRule::Near const& before) {
                 if (g.isPlatformer || g.completed) return false;
