@@ -1,4 +1,4 @@
-// F7 macro recorder: records the player's own inputs as a macro.
+// Macro recorder ("Record my inputs"): records the player's own inputs as a macro.
 
 #include "input_recorder.hpp"
 
@@ -19,7 +19,7 @@ namespace ap {
         return recorder;
     }
 
-    // turns the F7 recorder on or off, recording starts with the next attempt
+    // turns the recorder on or off, recording starts with the next attempt
     void InputRecorder::setEnabled(bool on) {
         m_enabled = on;
         m_inputs.clear();
