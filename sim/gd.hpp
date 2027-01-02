@@ -988,6 +988,11 @@ namespace ap::sim {
     long cellCacheBuilds();
     void filterStats(long& scanned, long& mov, long& calls, long& kept);
     long filterStatMovDeco();
+    // true if the trigger has an activated bit slot
+    inline bool trigHasSlot(Game const& g, int idx) {
+        return g.trig.on && idx >= 0 && static_cast<size_t>(idx) < g.world->trigSlot.size() && g.world->trigSlot[static_cast<size_t>(idx)] >= 0;
+    }
+
     // platformer objects can always be activated again
     inline bool canMultiActivate(GObj object, bool platformer) {
         if (platformer) return true;
