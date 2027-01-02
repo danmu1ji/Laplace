@@ -5766,10 +5766,10 @@ namespace {
             check(skips({dips, along(60.f)}), "anti_secret_way : a portal passed in a short dip is missed");
             check(skips({along(290.f), along(60.f)}) && skips({along(290.f), along(60.f), false, false, true}),
                   "anti_secret_way : flying over or under the structure is no way, also between the blocks that stick out");
-            check(!skips({along(290.f), along(60.f), true}), "anti_secret_way : above the wall, but with orbs of its own it is a way");
             check(skips({along(60.f), along(50.f), false, true}) && skips({along(60.f), along(50.f), false, true, false, false, true}),
                   "anti_secret_way : two players in the corridor of one are found");
-            check(!skips({along(290.f), along(60.f), true, true}), "anti_secret_way : each player on a way, the third one may be empty");
+            check(skips({along(290.f), along(290.f), true}) && skips({along(290.f), along(60.f), true}) && skips({along(60.f), along(60.f)}),
+                  "anti_secret_way : a portal both players left to the other one is missed");
             check(!skips({along(60.f), along(-60.f), false, false, false, true}) && skips({along(60.f), along(-60.f)}),
                   "anti_secret_way : only one player with two icons is excused by the way of the first one");
         }

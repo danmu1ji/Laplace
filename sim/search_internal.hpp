@@ -1080,6 +1080,7 @@ namespace ap::sim::search_impl {
 
         std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
         std::vector<std::vector<std::pair<float, float>>> dividers;  // the same with the hazards
+        std::vector<std::vector<std::pair<float, float>>> built;  // every solid where the level starts with it, moving ones as well, 30 wide
         std::vector<std::vector<std::pair<float, float>>> marks;  // the same of orbs, pads and portals
 
         // Where the players were before a tick, and the moving portals next to them: those may overtake a player, so they

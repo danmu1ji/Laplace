@@ -3,7 +3,7 @@
 // x one is enough for each player; in a two player part the second one of such a pair belongs to the other player. Portals
 // behind a wall belong to another way, which only excuses a player whose own side of the wall is a way as well: not one
 // outside of everything, and in a two player part not one without an orb, pad or portal around. Two players on the same
-// way leave out the portals of the other one. A size or gravity portal alone is often an obstacle, so those only count in
+// way leave out the portals of the other one. When both went by and nobody took a portal, no wall excuses them. A size or gravity portal alone is often an obstacle, so those only count in
 // two player parts.
 
 #include "search_internal.hpp"
@@ -91,12 +91,14 @@ namespace ap::sim {
             struct Gate {
                 std::array<bool, 2> took{};
                 float pair = 1e30f;  // height between it and the nearest one that was taken
+                int different = 0;   // that many of them were taken
             };
             Gate gateOf(PortalRule const& rule, Game const& g, int portal, Rect const& at) {
                 Gate out;
                 int const kind = kindOf(g.world->objs[static_cast<size_t>(portal)]);
                 each(rule, g, at.maxX() - 3.f * kSameGate, at.maxX() + 3.f * kSameGate, [&](int i, Rect const& r) {
                     if (std::fabs(r.midX() - at.midX()) > kSameGate || kindOf(g.world->objs[static_cast<size_t>(i)]) != kind) return;
+                    out.different += takenBy(g, i, 1) || takenBy(g, i, 2);
                     for (int who : {1, 2})
                         if (takenBy(g, i, who)) {
                             out.took[static_cast<size_t>(who - 1)] = true;
@@ -198,18 +200,20 @@ namespace ap::sim {
                 return false;
             }
 
+            // a wall between two heights, at x or close to it
+            bool walled(PortalRule const& rule, float x, float lo, float hi) {
+                for (int k = -2; k <= 2; ++k)
+                    if (anyIn(columnAt(rule.walls, x + static_cast<float>(k) * kCol, kWall), lo, hi)) return true;
+                return false;
+            }
+
             // another way, and the height y is on one of the level as well
             bool excused(PortalRule const& rule, Rect const& r, float y, bool two) {
                 float const edge = r.y > y ? r.y : r.maxY();
                 if (awayFrom(r, y) <= 0.f || !parted(rule, r.midX(), y, edge)) return false;
                 bool open = false;
                 if (two) return hasWay(rule, r.midX(), y, edge, open);
-                bool walled = false;
-                for (int k = -2; k <= 2 && !walled; ++k) {
-                    Spans const* const col = columnAt(rule.walls, r.midX() + static_cast<float>(k) * kCol, kWall);
-                    walled = edge > y ? anyIn(col, y - kOutside, y) : anyIn(col, y, y + kOutside);
-                }
-                if (!walled) return false;
+                if (!(edge > y ? walled(rule, r.midX(), y - kOutside, y) : walled(rule, r.midX(), y, y + kOutside))) return false;
                 return hasWay(rule, r.midX(), y, edge, open) || !open;
             }
 
@@ -225,6 +229,15 @@ namespace ap::sim {
 
             // more inside a wall than out of it
             bool sunk(PortalRule const& rule, Rect const& r) { return anyIn(columnAt(rule.walls, r.midX(), kWall), r.midY(), r.midY()); }
+
+            // neither in a wall nor beyond the last one, where it waits for those who left the level
+            bool onSomeWay(PortalRule const& rule, Rect const& r, float y) {
+                if (sunk(rule, r)) return false;
+                bool const above = r.midY() > y;
+                for (int k = -2; k <= 2; ++k)
+                    if (anyIn(columnAt(rule.built, r.midX() + static_cast<float>(k) * kCol), above ? r.maxY() : r.y - kOutside, above ? r.maxY() + kOutside : r.y)) return true;
+                return false;
+            }
 
             bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
 
@@ -255,11 +268,12 @@ namespace ap::sim {
             std::vector<int> movable;
             walls.clear();
             dividers.clear();
+            built.clear();
             marks.clear();
             reach = static_cast<float>(kFastest / w.tps) * 2.f;
             for (size_t i = 0; i < w.objs.size(); ++i) {
                 Obj const& o = w.objs[i];
-                if ((o.type == Solid || o.type == Slope || o.type == Hazard) && !o.disabled && !o.movable && o.rect.maxX() > 0.f && o.rect.w < 3000.f && o.rect.h < 3000.f) {
+                if ((o.type == Solid || o.type == Slope || o.type == Hazard) && !o.disabled && o.rect.maxX() > 0.f && o.rect.w < 3000.f && o.rect.h < 3000.f) {
                     // a wall counts where it crosses the middle of a column, a spike wherever it is
                     auto add = [&](std::vector<Spans>& cols, float step, bool middle) {
                         size_t const last = static_cast<size_t>(o.rect.maxX() / step);
@@ -269,8 +283,9 @@ namespace ap::sim {
                             if (!middle || (o.rect.x < mid + 1.f && o.rect.maxX() > mid - 1.f)) cols[c].push_back(solidIn(o, mid));
                         }
                     };
-                    if (o.type != Hazard) add(walls, kWall, true);
-                    add(dividers, kCol, false);
+                    if (o.type != Hazard) add(built, kCol, false);
+                    if (o.type != Hazard && !o.movable) add(walls, kWall, true);
+                    if (!o.movable) add(dividers, kCol, false);
                 }
                 if (!o.disabled && !o.movable && o.rect.x > 0.f && (o.isRing() || o.isPad() || o.isPortal() || o.isSpeedPortal())) {
                     size_t const c = static_cast<size_t>(o.rect.midX() / kWall);
@@ -295,7 +310,7 @@ namespace ap::sim {
                                 for (size_t k = c + 1; k < n; ++k)
                                     if (!anyIn(&walls[k], std::min(a.first, b.first), std::max(a.second, b.second))) gaps.push_back({k, {(a.first + b.first) * 0.5f, (a.second + b.second) * 0.5f}});
             for (auto const& [c, span] : gaps) walls[c].push_back(span);
-            for (auto* cols : {&walls, &dividers})
+            for (auto* cols : {&walls, &dividers, &built})
                 for (auto& col : *cols) {
                     std::sort(col.begin(), col.end());
                     size_t n = 0;
@@ -377,7 +392,8 @@ namespace ap::sim {
                     bool const together = two && passedToo && mine > 0.f && theirs > 0.f && std::fabs(p.x - other.x) < kTogether &&
                                           !changesNothing(p, o) && !changesNothing(other, o) && !parted(*this, r.midX(), y, other.y) &&
                                           parted(*this, r.midX(), y, r.midY()) && parted(*this, r.midX(), other.y, r.midY());
-                    if (!mayTake && !mayTakeToo && !together) return;
+                    bool const unclaimed = two && passedToo && !o.movable && mine > 0.f && theirs > 0.f && onSomeWay(*this, r, y);
+                    if (!mayTake && !mayTakeToo && !together && !unclaimed) return;
                     Gate const gate = gateOf(*this, g, i, r);
                     if (together && (gate.took[0] || gate.took[1])) {
                         found = i;
@@ -388,6 +404,15 @@ namespace ap::sim {
                     if (!two) {
                         if (!tookP && !tookO) found = i;
                         return;
+                    }
+                    // both went by: the other way of one player is the way of the other one, so no wall excuses both
+                    if (unclaimed && ((!tookP && !tookO) || (gate.different == 1 && gate.pair < kPair))) {
+                        bool const his = !changesNothing(p, o);
+                        bool const others = !changesNothing(other, o);
+                        if (tookP == tookO ? his && others : tookP ? others : his) {
+                            found = i;
+                            return;
+                        }
                     }
                     bool miss = mayTake && !tookP && (mine <= theirs || (passedToo && parted(*this, r.midX(), other.y, r.midY())) || (tookO && gate.pair < kPair));
                     // the other one went by earlier, when nothing said yet whose portal it is
