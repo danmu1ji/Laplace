@@ -582,19 +582,19 @@ namespace ap::sim {
             restart(f);
         }
 
-        // One player got as far as it can, or far enough. The other one is tried alone as well before the two are put
+        // One player got as reached as it can, or reached enough. The other one is tried alone as well before the two are put
         // together: most states near a wall are lost for one of them, and that is cheap to find out.
         void leadEnded(Worker& w) {
             Flood& f = w.flood;
             learn(f);
             size_t const me = static_cast<size_t>(f.lead - 1);
-            bool const far = f.done || f.tick > f.goal || f.tick >= f.until;
-            if (!far) {
+            bool const reached = f.done || f.tick > f.goal || f.tick >= f.until;
+            if (!reached) {
                 ++w.stuck[me];
                 std::lock_guard<std::mutex> lock(mx);
                 ++rootEnds[mix(f.rootKey, me)];
             }
-            if (!far && f.strict) {
+            if (!reached && f.strict) {
                 f.active = false;
                 return;
             }
@@ -604,7 +604,7 @@ namespace ap::sim {
                 if (size_t const other = w.random() % f.nCur; atEnd && loadOf(f.cur[other]) < loadOf(f.cur[pick])) pick = other;
                 f.ways[me].push_back(f.pathTo(pick).second);
             }
-            if (!far || f.done) return follow(w);
+            if (!reached || f.done) return follow(w);
             if (f.ways[1 - me].empty()) {
                 f.lead = 3 - f.lead;
                 restart(f);
