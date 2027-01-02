@@ -429,8 +429,37 @@ namespace ap {
         Engine::s_simResetDraws = -1;
         Engine::s_simResetTotalTime = 0.0;
         stop();
+        m_phase = Phase::Idle;
+        setStatus("");
         m_layer = nullptr;
         m_hasWorld = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mx);
+            m_plan.clear();
+            m_executed.clear();
+            m_committed.clear();
+            m_fixedPrefix.clear();
+            m_fixedStart.reset();
+            m_resync.reset();
+            m_real.clear();
+            m_prevReal.clear();
+            m_prevExecuted.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_pathMx);
+            m_path.clear();
+            m_frozenPath.clear();
+            m_optMove.clear();
+        }
+        m_pathFrozen = false;
+        m_pathGame = {};
+        m_pathInputs.clear();
+        m_pathCk.clear();
+        m_pathFixed.reset();
+        m_mirror = {};
+        m_optGroups.clear();
+        m_optLast.clear();
+        m_optSync = false;
         m_world.reset();
     }
 

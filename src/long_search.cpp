@@ -186,6 +186,8 @@ namespace ap {
                 }
                 if (!text.empty()) Loader::get()->queueInMainThread([text] { Notification::create(text, NotificationIcon::Info, 6.f)->show(); });
             }
+        } else {
+            m_route.stop();
         }
         m_running = false;
     }

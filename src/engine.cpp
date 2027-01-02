@@ -150,11 +150,19 @@ namespace ap {
         m_active = false;
         m_editing = false;
         m_playing = false;
+        m_setupPhase = false;
+        m_pendingReset = false;
+        m_redoReset = false;
+        m_redoing = false;
         m_script = nullptr;
         m_layer = nullptr;
         m_restoring = false;
         m_inStep = false;
         m_flagsSaved = false;
+        m_haveFresh = false;
+        m_freshNoOuterOb.clear();
+        m_fresh1 = {};
+        m_fresh2 = {};
     }
 
     // plays exactly one tick, returns false if the player died or finished

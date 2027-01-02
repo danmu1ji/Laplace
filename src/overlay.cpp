@@ -16,6 +16,10 @@ namespace ap {
     int Overlay::s_pathSegments = 0;
     sim::RoutePoints Overlay::s_route;
     CCRect Overlay::s_routeArea;
+    std::string Overlay::s_lastStatus;
+    std::vector<CCPoint> Overlay::s_lastPoints;
+    int Overlay::s_lastFrom = -1;
+    CCDrawNode* Overlay::s_lastNode = nullptr;
 
     namespace {
         ccColor4F const kPathColor{0.25f, 0.95f, 0.35f, 0.9f};
@@ -73,14 +77,17 @@ namespace ap {
         s_label = nullptr;
         s_pathSegments = 0;
         s_route.reset();
+        s_lastStatus.clear();
+        s_lastPoints.clear();
+        s_lastFrom = -1;
+        s_lastNode = nullptr;
     }
 
     // changes the status text, skipped if it's the same
     void Overlay::setStatus(std::string const& text) {
         if (!s_label) return;
-        static std::string last;
-        if (text == last && s_label->getString() && text == s_label->getString()) return;
-        last = text;
+        if (text == s_lastStatus && s_label->getString() && text == s_label->getString()) return;
+        s_lastStatus = text;
         s_label->setString(text.c_str());
         s_label->setVisible(!text.empty() && Settings::get().showStatus);
     }
@@ -136,11 +143,8 @@ namespace ap {
     // draws a line through the points, redraws only if they changed
     void Overlay::drawPoints(std::vector<cocos2d::CCPoint> const& points, int fromStep) {
         if (!s_path) return;
-        static std::vector<cocos2d::CCPoint> s_last;
-        static int s_lastFrom = -1;
-        static cocos2d::CCDrawNode* s_lastNode = nullptr;
-        bool const same = !s_route && s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 && s_last.size() == points.size() &&
-                        std::equal(points.begin(), points.end(), s_last.begin(), [](cocos2d::CCPoint const& a, cocos2d::CCPoint const& b) {
+        bool const same = !s_route && s_lastNode == s_path && s_lastFrom == fromStep && s_pathSegments > 0 && s_lastPoints.size() == points.size() &&
+                        std::equal(points.begin(), points.end(), s_lastPoints.begin(), [](cocos2d::CCPoint const& a, cocos2d::CCPoint const& b) {
             return a.x == b.x && a.y == b.y;
         });
         if (same) {
@@ -148,7 +152,7 @@ namespace ap {
             return;
         }
         s_route.reset();
-        s_last = points;
+        s_lastPoints = points;
         s_lastFrom = fromStep;
         s_lastNode = s_path;
         s_path->clear();

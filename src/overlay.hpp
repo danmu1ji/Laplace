@@ -32,6 +32,10 @@ namespace ap {
         static int s_pathSegments;
         static sim::RoutePoints s_route;
         static cocos2d::CCRect s_routeArea;
+        static std::string s_lastStatus;
+        static std::vector<cocos2d::CCPoint> s_lastPoints;
+        static int s_lastFrom;
+        static cocos2d::CCDrawNode* s_lastNode;
     };
 
 }

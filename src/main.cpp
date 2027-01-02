@@ -24,6 +24,7 @@
 #include <limits>
 #include <chrono>
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
+#include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/FMODAudioEngine.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -300,6 +301,43 @@ namespace {
 }
 
 namespace {
+    struct DashArt {
+        PlayerObject* p = nullptr;
+        int step = 0;
+        float sign = 1.f;
+    };
+    DashArt s_dashArt[2];
+
+    PlayLayer* g_activeLayer = nullptr;
+    double g_cadenceAcc = 0.0;
+    PlayLayer* g_cadenceLayer = nullptr;
+
+    // stops searches and drops every pointer to the closing level; safe to call more than once
+    void leaveLevel(PlayLayer* pl, bool restoreJumps) {
+        if (!g_activeLayer) return;
+        if (pl && g_activeLayer != pl) return;
+        PlayLayer* const leaving = g_activeLayer;
+        g_activeLayer = nullptr;
+        if (restoreJumps) safeRestoreJumps(leaving);
+        g_safe = SafeState{};
+        g_worldStartPos = nullptr;
+        s_dashArt[0] = DashArt{};
+        s_dashArt[1] = DashArt{};
+        g_cadenceLayer = nullptr;
+        g_cadenceAcc = 0.0;
+        ap::forgetAreaRandom();
+        resumePlayerActions();
+        s_tfCand.clear();
+        s_tfLayer = nullptr;
+        SimPlanner::get().onLayerGone();
+        ap::Recorder::get().onLayerGone();
+        ap::PathCheck::get().onLayerGone();
+        ap::Editor::get().onLayerGone();
+        ap::InputRecorder::get().onLayerGone();
+        Engine::get().onLayerGone();
+        ap::Overlay::detach();
+    }
+
     // the engine cuts the completion of a played macro off, so the check ends before that
     void finishPlaybackCheck() {
         if (Engine::get().playing() && !Engine::get().active()) ap::PathCheck::get().finish("level complete");
@@ -307,9 +345,18 @@ namespace {
 }
 
 class $modify(APPlayLayer, PlayLayer){
+struct Fields {
+    PlayLayer* layer = nullptr;
+    ~Fields() {
+        if (layer) leaveLevel(layer, false);
+    }
+};
+
 // called once the level is loaded, before the first frame
 void setupHasCompleted(){
     PlayLayer::setupHasCompleted();
+    g_activeLayer = this;
+    m_fields->layer = this;
     Engine::get().attach(this);
     Engine::get().captureFresh(this);
     collectTransformCandidates(this);
@@ -513,32 +560,13 @@ void updateAttempts() {
 
 // leaving the level: forget everything that points to it before it gets destroyed
 void onQuit() {
-    safeRestoreJumps(this);
-    g_safe = SafeState{};
-    ap::forgetAreaRandom();
-    resumePlayerActions();
-    s_tfCand.clear();
-    s_tfLayer = nullptr;
-    SimPlanner::get().onLayerGone();
-    ap::Recorder::get().onLayerGone();
-    ap::PathCheck::get().onLayerGone();
-    ap::Editor::get().onLayerGone();
-    ap::InputRecorder::get().onLayerGone();
-    Engine::get().onLayerGone();
-    ap::Overlay::detach();
+    leaveLevel(this, true);
     PlayLayer::onQuit();
 }
 }
 ;
 
 namespace {
-    struct DashArt {
-        PlayerObject* p = nullptr;
-        int step = 0;
-        float sign = 1.f;
-    };
-    DashArt s_dashArt[2];
-
     // true when the mod is playing (macro playback or live bot)
     bool modPlays() { return Engine::get().playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live; }
 
@@ -611,19 +639,16 @@ void spawnCircle() {
 class $modify(APPauseLayer, PauseLayer){
     // going to the editor leaves the level without onQuit, so do the same cleanup here
 void goEdit(){
-    if (auto* pl = PlayLayer::get()) safeRestoreJumps(pl);
-    g_safe = SafeState{};
-    resumePlayerActions();
-    s_tfCand.clear();
-    s_tfLayer = nullptr;
-    SimPlanner::get().onLayerGone();
-    ap::Recorder::get().onLayerGone();
-    ap::PathCheck::get().onLayerGone();
-    ap::Editor::get().onLayerGone();
-    ap::InputRecorder::get().onLayerGone();
-    Engine::get().onLayerGone();
-    ap::Overlay::detach();
+    leaveLevel(PlayLayer::get(), true);
     PauseLayer::goEdit();
+    }
+};
+
+class $modify(APEndLevelLayer, EndLevelLayer){
+    // going to the editor from the end screen leaves the level without onQuit or PauseLayer::goEdit
+void goEdit(){
+    leaveLevel(PlayLayer::get(), true);
+    EndLevelLayer::goEdit();
     }
 };
 
@@ -748,20 +773,18 @@ void update(float dt) {
     resumePlayerActions();
     ap::Editor::get().beforeFrame(pl);
     if (planner.phase() == SimPlanner::Phase::Live || engine.playing()) {
-        static double s_acc = 0.0;
-        static PlayLayer* s_accLayer = nullptr;
-        if (s_accLayer != pl) {
-            s_accLayer = pl;
-            s_acc = 0.0;
+        if (g_cadenceLayer != pl) {
+            g_cadenceLayer = pl;
+            g_cadenceAcc = 0.0;
         }
         float timeWarp = pl->m_gameState.m_timeWarp;
         if (!(timeWarp > 0.f) || timeWarp > 1.f) timeWarp = 1.f;
         double const tps = ap::Settings::get().effectiveTps();
         int const cadence = (tps == 240.0) ? ap::sim::kModCadence : std::max(1, static_cast<int>(std::llround(tps / 60.0)));
         if (!planner.fixedCadence() && engine.stepCounter() >= cadence) {
-            if (s_acc > 0.0) {
-                pl->m_extraDelta += s_acc;
-                s_acc = 0.0;
+            if (g_cadenceAcc > 0.0) {
+                pl->m_extraDelta += g_cadenceAcc;
+                g_cadenceAcc = 0.0;
             }
             if (int const budget = planner.liveStepBudget(); budget < std::numeric_limits<int>::max()) {
                 double const neededSteps = (static_cast<double>(dt) + pl->m_extraDelta) * tps / static_cast<double>(timeWarp);
@@ -779,13 +802,13 @@ void update(float dt) {
         double const frameDt = (tps == 240.0)
             ? static_cast<double>(static_cast<float>(cadence) * timeWarp / 240.f)
             : (static_cast<double>(cadence) * static_cast<double>(timeWarp) / tps);
-        s_acc += static_cast<double>(dt) + pl->m_extraDelta;
+        g_cadenceAcc += static_cast<double>(dt) + pl->m_extraDelta;
         pl->m_extraDelta = 0.0;
-        int frames = static_cast<int>(s_acc / frameDt);
-        s_acc -= static_cast<double>(frames) * frameDt;
+        int frames = static_cast<int>(g_cadenceAcc / frameDt);
+        g_cadenceAcc -= static_cast<double>(frames) * frameDt;
         if (int const budget = planner.liveStepBudget(); budget / cadence < frames) {
             frames = std::max(budget / cadence, 0);
-            s_acc = 0.0;
+            g_cadenceAcc = 0.0;
         }
         for (int i = 0; i < frames && PlayLayer::get() == pl; ++i) {
             pl->m_extraDelta = 0.0;
