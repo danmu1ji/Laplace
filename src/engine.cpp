@@ -437,7 +437,10 @@ namespace ap {
             auto* pl = m_layer;
             Loader::get()->queueInMainThread([this, pl] {
                 m_pendingReset = false;
-                if (PlayLayer::get() == pl && m_layer == pl) pl->resetLevel();
+                if (PlayLayer::get() != pl || m_layer != pl) return;
+                m_redoing = true;
+                pl->resetLevel();
+                m_redoing = false;
             });
         }
     }
@@ -536,7 +539,7 @@ namespace ap {
         m_stepCounter = 0;
         m_curStep = 0;
         pl->m_queuedButtons.clear();
-        if (m_playing && m_setupPhase) {
+        if (m_playing && m_setupPhase && !m_redoing) {
             m_setupPhase = false;
             setScript(&m_playMacro.toggles);
             Log::print("macro playback: setup attempt ended; starting main attempt.");

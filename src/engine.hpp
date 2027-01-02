@@ -164,6 +164,7 @@ namespace ap {
         bool m_setupPhase = false;
         bool m_pendingReset = false;
         bool m_redoReset = false;
+        bool m_redoing = false;
         int m_redoCount = 0;
         Macro m_playMacro;
 
