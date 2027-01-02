@@ -36,7 +36,7 @@ namespace ap::sim {
         constexpr float kAwayReach = 300.f;
         constexpr float kBackJump = 6000.f;     // a teleport this far back loops
         constexpr int kMaxShift = 20;
-        constexpr float kPlaceHeight = 15.f;
+        constexpr float kPlaceHeight = 15.f;    // see placeOf
         constexpr uint64_t kBothEvery = 8;      // one in so many floods of two players with a button each has both at once
         constexpr size_t kWays = 12;            // ways kept of a player alone
         constexpr size_t kPairs = 36;           // pairs of them played together, and how many may pass
@@ -211,8 +211,9 @@ namespace ap::sim {
             size_t nNext = 0;
             size_t parent = 0;  // next state to expand
             bool anyInside = false;
-            // Two players with a button each: one is planned alone first, while nothing kills the other, and then the other
-            // one is searched along that plan. Gaps that both must pass at the same time are found one after the other.
+            // Two players with a button each: each is planned alone first, while nothing kills the other, and the plans are
+            // played together. When none of them fit, the other player is searched along a plan of the first. Gaps that both
+            // must pass at the same time are found one after the other.
             enum class Stage : uint8_t { Both, Lead, Follow } stage = Stage::Both;
             int lead = 0;     // player planned first, 1 or 2
             int idle = 0;     // what the other one does meanwhile: 0 nothing, 1 holds, n: changes every n - 1 ticks
@@ -648,7 +649,7 @@ namespace ap::sim {
             return passed > 0;
         }
 
-        // one tick of a state and its bookkeeping, false when a player dies or a teleport leads back
+        // one tick of a state and its bookkeeping like in expand, false when a player dies or a teleport leads back
         bool step(State& s, uint8_t act, bool look) {
             float const x = s.g.p1.x;
             float const y = s.g.p1.y;
