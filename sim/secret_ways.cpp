@@ -606,11 +606,12 @@ namespace ap::sim {
 
         if (whole) *whole = !stopped();
 
-        // one stay outside can be entered at several places
+        // one stay outside can be entered at several places, it ends at the same one
+        int const same = static_cast<int>(tps);
         std::stable_sort(out.begin(), out.end(), lasting);
         std::vector<SecretWay> ways;
         for (SecretWay& w : out)
-            if (w.portals > 0 || !w.outside || std::none_of(ways.begin(), ways.end(), [&](SecretWay const& o) { return o.outside && o.toTick >= w.fromTick && o.to >= w.from; }))
+            if (w.portals > 0 || !w.outside || std::none_of(ways.begin(), ways.end(), [&](SecretWay const& o) { return o.outside && o.toTick >= w.fromTick && std::abs(o.toTick - w.toTick) < same; }))
                 ways.push_back(std::move(w));
         return ways;
     }
