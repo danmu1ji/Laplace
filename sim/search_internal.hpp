@@ -758,8 +758,8 @@ namespace ap::sim::search_impl {
             return (sep ? 18 : 10) + dist;
         }
 
-        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and nothing for
-        // a good while behind, ahead and further out.
+        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and mostly nothing
+        // further out for a good while behind and ahead. Single blocks and slopes that stick out of the structure stay below that.
         bool beyondEverything(Player const& p) const {
             if (intentLo.empty() || numCols == 0 || p.isSideways) return false;
             long const c = static_cast<long>(std::floor((p.x - x0) / 30.f));
@@ -770,17 +770,20 @@ namespace ap::sim::search_impl {
             if (!(lo <= hi) || (p.y >= lo && p.y <= hi)) return false;
             bool const above = p.y > hi;
             int walls = 0;
+            int outer = 0;
             for (long k = c - kWide; k <= c + kWide; ++k) {
                 size_t const cu = static_cast<size_t>(k);
                 bool wall = false;
+                bool out = false;
                 for (uint32_t i = colOff[cu]; i < colOff[cu + 1]; ++i) {
                     auto const [y0, y1] = colData[i];
-                    if (above ? y1 > p.y : y0 < p.y) return false;
+                    out = out || (above ? y1 > p.y : y0 < p.y);
                     wall = wall || (above ? y0 >= hi : y1 <= lo);
                 }
                 walls += wall;
+                outer += out;
             }
-            return walls > kWide;
+            return walls > kWide && outer <= kWide / 2;
         }
 
         // fills the map from the level geometry, flattening columns and pre-sorting 3-column escaped windows
@@ -1072,13 +1075,18 @@ namespace ap::sim::search_impl {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
         MovedByX moving;
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
-        float reach = 0.f;  // most a player moves in the ticks between two checks
+        std::vector<uint32_t> firstIn;  // by column, the first of `fixed` that ends in it or after it
+        float reach = 0.f;  // a player that moves more in a tick was teleported
 
         std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
         std::vector<std::vector<std::pair<float, float>>> dividers;  // the same with the hazards
+        std::vector<std::vector<std::pair<float, float>>> marks;  // the same of orbs, pads and portals
 
-        // the moving portals next to the players before a tick: those may overtake a player, so they are passed when they part
+        // Where the players were before a tick, and the moving portals next to them: those may overtake a player, so they
+        // are passed when they part.
         struct Near {
+            std::array<float, 2> back{1e30f, 1e30f};  // left end and height of each player
+            std::array<float, 2> y{};
             std::array<std::pair<int, float>, 8> portals;  // and the x of the player
             std::array<uint8_t, 8> who;
             int n = 0;
@@ -1086,6 +1094,7 @@ namespace ap::sim::search_impl {
 
         void build(World const& w);
         bool empty() const { return fixed.empty() && moving.lots.empty(); }
+        size_t firstFrom(float x) const;
         void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
         // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
