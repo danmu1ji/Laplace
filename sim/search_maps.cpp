@@ -297,11 +297,9 @@ namespace ap::sim {
                 grid.nx = 0;
                 return;
             }
-            grid.d.assign(static_cast<size_t>(grid.nx) * static_cast<size_t>(grid.ny), static_cast<uint8_t>(kEmptyCells));
+            grid.d.assign(static_cast<size_t>(grid.nx) * static_cast<size_t>(grid.ny), 255);
             std::vector<uint32_t> frontier;
             std::vector<uint32_t> nextFrontier;
-            frontier.reserve(playable.size());
-            nextFrontier.reserve(playable.size());
             bool const packCell = grid.nx <= 65536 && grid.ny <= 65536;
             auto pushCell = [&](int cx, int cy) {
                 if (packCell) frontier.push_back(static_cast<uint32_t>(cx) | (static_cast<uint32_t>(cy) << 16));
@@ -323,7 +321,7 @@ namespace ap::sim {
                         }
                     }
             }
-            for (int dist = 1; dist < kEmptyCells && !frontier.empty(); ++dist) {
+            for (int dist = 1; dist <= kEmptyCells && !frontier.empty(); ++dist) {
                 nextFrontier.clear();
                 for (uint32_t v : frontier) {
                     int const cx = packCell ? static_cast<int>(v & 0xffffu) : static_cast<int>(v % static_cast<uint32_t>(grid.nx));
@@ -346,38 +344,28 @@ namespace ap::sim {
                 }
                 std::swap(frontier, nextFrontier);
             }
+            for (auto& v : grid.d)
+                if (v > kEmptyCells) v = kEmptyCells;
         }
 
         // fills the play bands: 10th and 90th percentile of object heights per kBandW slice
         void buildBands(World const& w, std::vector<Band>& out) {
-            std::vector<uint32_t> counts;
-            size_t total = 0;
+            std::vector<std::vector<float>> heights;
             for (auto const& o : w.objs) {
-                if (o.type == Decoration || o.trigger || o.disabled || o.movable) continue;
+                if (o.type == Decoration || o.trigger) continue;
+                if (o.disabled) continue;
+                if (o.movable) continue;
                 int const b = static_cast<int>(std::floor(static_cast<float>(o.posX) / kBandW));
                 if (b < 0 || b > 100000) continue;
-                if (static_cast<size_t>(b) >= counts.size()) counts.resize(static_cast<size_t>(b) + 1, 0);
-                ++counts[static_cast<size_t>(b)];
-                ++total;
+                if (static_cast<size_t>(b) >= heights.size()) heights.resize(static_cast<size_t>(b) + 1);
+                heights[static_cast<size_t>(b)].push_back(static_cast<float>(o.posY));
             }
-            size_t const nb = counts.size();
-            std::vector<uint32_t> off(nb + 1, 0);
-            for (size_t b = 0; b < nb; ++b) off[b + 1] = off[b] + counts[b];
-            std::vector<float> flat(total);
-            std::vector<uint32_t> cur = off;
-            for (auto const& o : w.objs) {
-                if (o.type == Decoration || o.trigger || o.disabled || o.movable) continue;
-                int const b = static_cast<int>(std::floor(static_cast<float>(o.posX) / kBandW));
-                if (b < 0 || b > 100000) continue;
-                flat[cur[static_cast<size_t>(b)]++] = static_cast<float>(o.posY);
-            }
-            out.assign(nb, Band{});
-            for (size_t b = 0; b < nb; ++b) {
-                uint32_t const n = counts[b];
-                if (n < 10) continue;
-                float* p = flat.data() + off[b];
-                std::sort(p, p + n);
-                out[b] = Band{p[n / 10], p[(static_cast<size_t>(n) * 9) / 10], static_cast<int>(n)};
+            out.assign(heights.size(), Band{});
+            for (size_t b = 0; b < heights.size(); ++b) {
+                auto& v = heights[b];
+                if (v.size() < 10) continue;
+                std::sort(v.begin(), v.end());
+                out[b] = Band{v[v.size() / 10], v[(v.size() * 9) / 10], static_cast<int>(v.size())};
             }
         }
 

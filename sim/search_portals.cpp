@@ -157,42 +157,26 @@ namespace ap::sim {
             std::vector<Rect> teleports;
             for (Obj const& o : w.objs)
                 if (o.type == TeleportPortal && !o.disabled && !o.movable) teleports.push_back(o.rect);
-            std::sort(teleports.begin(), teleports.end(), [](Rect const& a, Rect const& b) { return a.x < b.x; });
             // whoever flies in the lane of the portal is somewhere else before reaching it
             auto behindTeleport = [&](Rect const& r) {
-                auto it = std::lower_bound(teleports.begin(), teleports.end(), r.x - kBehind,
-                                           [](Rect const& t, float x) { return t.x <= x; });
-                for (; it != teleports.end() && it->x < r.x; ++it) {
-                    if (it->y <= r.y && it->maxY() >= r.maxY()) return true;
-                }
-                return false;
+                return std::any_of(teleports.begin(), teleports.end(), [&](Rect const& t) {
+                    return t.x < r.x && t.x > r.x - kBehind && t.y <= r.y && t.maxY() >= r.maxY();
+                });
             };
             fixed.clear();
             moving.clear();
             walls.clear();
             dividers.clear();
             reach = static_cast<float>(kFastest / w.tps) * static_cast<float>(kEvery + 1);
-            std::vector<uint32_t> wallCounts;
-            std::vector<uint32_t> divCounts;
-            size_t maxWallCol = 0;
-            size_t maxDivCol = 0;
-            bool anyWall = false;
-            bool anyDiv = false;
             for (size_t i = 0; i < w.objs.size(); ++i) {
                 Obj const& o = w.objs[i];
-                if ((o.type == Solid || o.type == Slope || o.type == Hazard) && !o.disabled && !o.movable &&
-                    o.rect.maxX() > 0.f && o.rect.w < 3000.f && o.rect.h < 3000.f) {
-                    size_t const first = static_cast<size_t>(std::max(0.f, o.rect.x) / kCol);
+                if ((o.type == Solid || o.type == Slope || o.type == Hazard) && !o.disabled && !o.movable && o.rect.maxX() > 0.f && o.rect.w < 3000.f && o.rect.h < 3000.f) {
                     size_t const last = static_cast<size_t>(o.rect.maxX() / kCol);
-                    if (last >= divCounts.size()) divCounts.resize(last + 1, 0);
-                    for (size_t c = first; c <= last; ++c) ++divCounts[c];
-                    anyDiv = true;
-                    if (last > maxDivCol) maxDivCol = last;
-                    if (o.type != Hazard) {
-                        if (last >= wallCounts.size()) wallCounts.resize(last + 1, 0);
-                        for (size_t c = first; c <= last; ++c) ++wallCounts[c];
-                        anyWall = true;
-                        if (last > maxWallCol) maxWallCol = last;
+                    for (auto* cols : {&walls, &dividers}) {
+                        if (cols == &walls && o.type == Hazard) continue;
+                        if (cols->size() <= last) cols->resize(last + 1);
+                        for (size_t c = static_cast<size_t>(std::max(0.f, o.rect.x) / kCol); c <= last; ++c)
+                            (*cols)[c].emplace_back(o.rect.y, o.rect.y + o.rect.h);
                     }
                 }
                 if (!counts(o) || o.disabled || (!o.movable && behindTeleport(o.rect))) continue;
@@ -200,30 +184,6 @@ namespace ap::sim {
                     moving.push_back(static_cast<int>(i));
                 else
                     fixed.emplace_back(o.rect.maxX(), static_cast<int>(i));
-            }
-            if (anyWall) {
-                walls.resize(maxWallCol + 1);
-                for (size_t c = 0; c <= maxWallCol; ++c)
-                    if (wallCounts[c]) walls[c].reserve(wallCounts[c]);
-            }
-            if (anyDiv) {
-                dividers.resize(maxDivCol + 1);
-                for (size_t c = 0; c <= maxDivCol; ++c)
-                    if (divCounts[c]) dividers[c].reserve(divCounts[c]);
-            }
-            if (anyWall || anyDiv) {
-                for (Obj const& o : w.objs) {
-                    if ((o.type == Solid || o.type == Slope || o.type == Hazard) && !o.disabled && !o.movable &&
-                        o.rect.maxX() > 0.f && o.rect.w < 3000.f && o.rect.h < 3000.f) {
-                        size_t const first = static_cast<size_t>(std::max(0.f, o.rect.x) / kCol);
-                        size_t const last = static_cast<size_t>(o.rect.maxX() / kCol);
-                        std::pair<float, float> const span{o.rect.y, o.rect.y + o.rect.h};
-                        for (size_t c = first; c <= last; ++c) dividers[c].push_back(span);
-                        if (o.type != Hazard) {
-                            for (size_t c = first; c <= last; ++c) walls[c].push_back(span);
-                        }
-                    }
-                }
             }
             std::sort(fixed.begin(), fixed.end());
             repeated.clear();

@@ -357,8 +357,7 @@ namespace ap::sim {
         offsetVaries.assign(objs.size(), 0);
         offsetCells.clear();
         anyOffsetVaries = false;
-        hotObjs.clear();
-        hotObjs.reserve(objs.size());
+        hotObjs.resize(objs.size());
         hotObbs.clear();
         hotObbs.reserve(std::min<size_t>(objs.size(), 16384));
         bool const useTimeline = timeline && !triggersSimulable();
@@ -421,7 +420,7 @@ namespace ap::sim {
             ho.material = o.material;
             ho.pad = 0;
             ho.channel = o.channel;
-            hotObjs.push_back(ho);
+            hotObjs[i] = ho;
             if (o.type == Decoration) continue;
             if (o.id != 0x718 && o.extendedCollision) {
                 extended.push_back(static_cast<int>(i));
@@ -493,7 +492,7 @@ namespace ap::sim {
             index.mov.clear();
             index.teleporter = false;
             spanScratch.clear();
-            if (spanScratch.capacity() < list.size()) spanScratch.reserve(list.size());
+            spanScratch.reserve(list.size());
             int maxBand = -1;
             for (int idx : list) {
                 Obj const& o = objs[static_cast<size_t>(idx)];
@@ -545,9 +544,8 @@ namespace ap::sim {
                     continue;
                 }
                 if (isTeleport) index.teleporter = true;
-                static constexpr float kInvBandH = 1.f / CellIndex::kBandH;
-                int firstBand = static_cast<int>(std::floor(minY * kInvBandH));
-                int lastBand = static_cast<int>(std::floor(maxY * kInvBandH));
+                int firstBand = static_cast<int>(std::floor(minY / CellIndex::kBandH));
+                int lastBand = static_cast<int>(std::floor(maxY / CellIndex::kBandH));
                 if (firstBand < 0) firstBand = 0;
                 if (lastBand < firstBand) lastBand = firstBand;
                 if (lastBand > 4095) lastBand = 4095;

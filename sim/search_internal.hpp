@@ -878,18 +878,15 @@ namespace ap::sim::search_impl {
                     auto const b2 = e1;
                     auto const e2 = colData.begin() + colOff[c + 2];
                     if (b0 == e2) continue;
-                    size_t const len01 = static_cast<size_t>((e0 - b0) + (e1 - b1));
-                    size_t const len012 = len01 + static_cast<size_t>(e2 - b2);
-                    tmp12.resize(len01);
-                    std::merge(b0, e0, b1, e1, tmp12.begin());
-                    tmp123.resize(len012);
-                    std::merge(tmp12.begin(), tmp12.end(), b2, e2, tmp123.begin());
-                    auto const endU = std::unique(tmp123.begin(), tmp123.end());
+                    tmp12.clear();
+                    std::merge(b0, e0, b1, e1, std::back_inserter(tmp12));
+                    tmp123.clear();
+                    std::merge(tmp12.begin(), tmp12.end(), b2, e2, std::back_inserter(tmp123));
+                    tmp123.erase(std::unique(tmp123.begin(), tmp123.end()), tmp123.end());
                     int nl = 0;
                     float top = -1e30f;
                     float mxSec = -1e30f;
-                    for (auto it = tmp123.begin(); it != endU; ++it) {
-                        auto const& iv = *it;
+                    for (auto const& iv : tmp123) {
                         if (iv.second > mxSec) mxSec = iv.second;
                         if (nl == 0 || iv.first > top + 60.f) {
                             ++nl;
