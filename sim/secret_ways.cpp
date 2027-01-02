@@ -654,6 +654,62 @@ namespace ap::sim {
         return ways;
     }
 
+    std::vector<SecretGhost> secretGhosts(Game const& start, std::vector<uint8_t> const& route, std::vector<SecretWay> const& ways) {
+        std::vector<SecretGhost> out;
+        if (!start.world) return out;
+        constexpr double kLeadSeconds = 3.0;     // seen that long before its way starts, no longer: it would be a crowd
+        constexpr double kEscapedSeconds = 1.0;  // outside for that long and never back: clearly gone
+        StructureMap structure;
+        structure.build(*start.world);
+        structure.buildIntent(*start.world);
+        auto const beyond = [&](Game const& g) { return structure.beyondEverything(g.p1) || (g.isDualMode && structure.beyondEverything(g.p2)); };
+        auto const poseOf = [](Player const& p, bool there) {
+            using Ghost = SecretGhost;
+            Ghost::Mode const mode = p.isShip ? Ghost::Ship : p.isBall ? Ghost::Ball : p.isBird ? Ghost::Ufo : p.isDart ? Ghost::Wave : p.isRobot ? Ghost::Robot
+                                     : p.isSpider ? Ghost::Spider : p.isSwing ? Ghost::Swing : Ghost::Cube;
+            return Ghost::Pose{p.x, p.y, p.rotation, mode, p.vehicleSize < 1.f, p.isUpsideDown, p.isGoingLeft, there};
+        };
+
+        // in the order they start: all of them go along with the route up to some tick, so that part is played only once
+        int const lead = static_cast<int>(kLeadSeconds * start.world->tps);
+        std::vector<std::array<size_t, 3>> parts;  // tick of the first pose, ticks shared with the route, way
+        for (size_t i = 0; i < ways.size(); ++i) {
+            if (ways[i].inputs.empty()) continue;
+            size_t const same = static_cast<size_t>(std::mismatch(route.begin(), route.end(), ways[i].inputs.begin(), ways[i].inputs.end()).first - route.begin());
+            parts.push_back({static_cast<size_t>(std::max(0, ways[i].fromTick - lead)), same, i});
+        }
+        auto const sharedTicks = [](std::array<size_t, 3> const& part) { return std::min(part[0], part[1]); };
+        std::sort(parts.begin(), parts.end(), [&](auto const& a, auto const& b) { return std::pair{sharedTicks(a), a} < std::pair{sharedTicks(b), b}; });
+        Game along = start;
+        size_t played = 0;
+        for (auto const& part : parts) {
+            SecretWay const& way = ways[part[2]];
+            for (; played < sharedTicks(part) && !along.died && !along.completed; ++played) stepTick(along, route[played]);
+            Game g = along;
+            SecretGhost ghost;
+            ghost.fromTick = static_cast<int>(part[0]);
+            ghost.from = way.from;
+            int outside = 0;
+            for (size_t t = played; t < way.inputs.size(); ++t) {
+                stepTick(g, way.inputs[t]);
+                if (g.died || g.completed) break;
+                if (t < part[0]) continue;
+                ghost.poses.push_back({poseOf(g.p1, true), poseOf(g.p2, g.isDualMode)});
+                if (static_cast<int>(t) < way.fromTick) continue;
+                if (way.to < 100.0) {
+                    if (static_cast<int>(t) >= way.toTick) break;
+                } else if (way.outside) {
+                    outside = beyond(g) ? outside + 1 : 0;
+                    ghost.escapes = outside >= static_cast<int>(kEscapedSeconds * start.world->tps);
+                    if (ghost.escapes) break;
+                }
+            }
+            if (!ghost.poses.empty()) out.push_back(std::move(ghost));
+        }
+        std::stable_sort(out.begin(), out.end(), [](SecretGhost const& a, SecretGhost const& b) { return a.fromTick < b.fromTick; });
+        return out;
+    }
+
     std::string secretWayText(SecretWay const& way) {
         char text[96];
         std::snprintf(text, sizeof text, way.to - way.from < 0.05 ? "%.1f%%" : "%.1f-%.1f%%", way.from, way.to);

@@ -2,6 +2,7 @@
 
 ### New
 - **Find secret ways** works differently: once the bot has a route, it tries other clicks all along it and lists where a player can skip portals or fly outside of the level and still get back. Each one is replayed before it is listed. It finishes wherever the normal search does.
+- While a route plays, **every secret way found is shown next to it**, each with its own colored player, trail and the percent where it starts. It appears 3 seconds before its way starts and goes when it is back on the route, or a second after it has clearly left the level.
 
 ### How the route looks
 - **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, who leave a corridor right after the portal that leads into it, portals in moving structures that overtake a player, green gravity portals, waves that leave an empty lane behind, tunnels flown around, and two players in one corridor where the level has one for each.

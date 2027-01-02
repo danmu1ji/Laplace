@@ -5601,6 +5601,39 @@ namespace {
             check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
             check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
 
+            {
+                // over the level to its end: the ghost goes a while after it is clearly outside, and the second player is not there
+                World w;
+                w.levelName = "secret_ghost";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 400.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = 300.f; x <= 2400.f; x += 30.f)
+                    for (float y : {30.f, 240.f}) w.objs.push_back(makeBlock(uid++, x, y, Solid, 30.f, 30.f));
+                for (float x = 450.f; x <= 2400.f; x += 300.f) w.objs.push_back(makeBlock(uid++, x, 120.f, YellowJumpRing, 30.f, 30.f));
+                w.build();
+                Game g;
+                setupGame(g, w);
+                auto hover = [&](float height) {
+                    std::vector<uint8_t> fly;
+                    for (Game at = g; fly.size() < 4000 && !at.died && !at.completed; stepTick(at, fly.back())) fly.push_back(at.p1.y < height);
+                    return fly;
+                };
+                SecretWay way;
+                way.inputs = hover(400.f);
+                way.to = 100.0;
+                way.outside = true;
+                way.toTick = static_cast<int>(way.inputs.size());
+                way.fromTick = 960;
+                auto const ghosts = secretGhosts(g, hover(350.f), {way, SecretWay{}});
+                double const seconds = ghosts.size() == 1 ? static_cast<double>(ghosts[0].poses.size()) / w.tps : 0.0;
+                check(ghosts.size() == 1 && ghosts[0].escapes && ghosts[0].fromTick == 240 && seconds >= 4.0 && ghosts[0].fromTick + ghosts[0].poses.size() < way.inputs.size() && !ghosts[0].poses[0][1].there &&
+                              ghosts[0].poses.back()[0].y > 330.f,
+                      "secret_ways : the ghost of a way over the level ends once it is clearly outside");
+            }
+
             // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
             auto corridor = [&](bool hole, int threads) {
                 World w;
@@ -5625,7 +5658,29 @@ namespace {
                 SearchResult const r = searchPath(g, o);
                 if (!r.success) return std::string("no route");
                 std::string text;
-                for (SecretWay const& way : searchSecretWays(g, r.inputs, o)) {
+                auto const ways = searchSecretWays(g, r.inputs, o);
+                auto const ghosts = secretGhosts(g, r.inputs, ways);
+                if (ghosts.size() != ways.size()) text += "not one ghost for each; ";
+                for (SecretGhost const& ghost : ghosts) {
+                    // starts next to the route, goes elsewhere and ends next to it
+                    Game rep = g;
+                    float last = 1e9f;
+                    float most = 0.f;
+                    float first = -1.f;
+                    std::vector<std::pair<float, float>> line;
+                    for (uint8_t b : r.inputs) {
+                        stepTick(rep, b);
+                        line.emplace_back(rep.p1.x, rep.p1.y);
+                    }
+                    for (auto const& pose : ghost.poses) {
+                        last = 1e9f;
+                        for (auto const& [x, y] : line) last = std::min(last, std::fabs(x - pose[0].x) + std::fabs(y - pose[0].y));
+                        most = std::max(most, last);
+                        if (first < 0.f) first = last;
+                    }
+                    if (ghost.escapes || first > 20.f || most < 60.f || last > 50.f) text += "ghost is not a detour; ";
+                }
+                for (SecretWay const& way : ways) {
                     Game rep = g;
                     for (uint8_t b : way.inputs) stepTick(rep, b);
                     text += secretWayText(way) + (rep.died || way.inputs.empty() ? " not proved" : "") + "; ";
