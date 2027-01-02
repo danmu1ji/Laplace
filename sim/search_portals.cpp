@@ -3,8 +3,8 @@
 // x one is enough for each player; in a two player part the second one of such a pair belongs to the other player. Portals
 // behind a wall belong to another way, which only excuses a player whose own side of the wall is a way as well: not one
 // outside of everything, and in a two player part not one without an orb, pad or portal around. Two players on the same
-// way leave out the portals of the other one. When both went by and nobody took a portal, no wall excuses them. A size or gravity portal alone is often an obstacle, so those only count in
-// two player parts.
+// way leave out the portals of the other one. When both went by and nobody took a portal, no wall excuses them. A size or
+// gravity portal alone is often an obstacle, so those only count in two player parts.
 
 #include "search_internal.hpp"
 
