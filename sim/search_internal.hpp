@@ -1102,6 +1102,8 @@ namespace ap::sim::search_impl {
         int missed(Game const& g, Near const& before, bool solo = true) const;
         // the same for player `who` (1 or 2) planned alone, while the other one is at the height `otherY`
         int missedBy(Game const& g, Near const& before, int who, float otherY) const;
+        // player `who` is past a portal, and took neither it nor one like it next to it
+        bool leftOut(Game const& g, int portal, int who) const;
     };
 
     // how many ticks of a route go by before it leaves out a portal, all of them if it never does

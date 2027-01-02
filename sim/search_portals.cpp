@@ -468,6 +468,12 @@ namespace ap::sim {
             return found;
         }
 
+        bool PortalRule::leftOut(Game const& g, int portal, int who) const {
+            Player const& p = who == 1 ? g.p1 : g.p2;
+            Rect const r = trigRectCached(g, portal);
+            return !sideways(p) && playerRect(p).x > r.maxX() && !gateOf(*this, g, portal, r).took[static_cast<size_t>(who - 1)];
+        }
+
         size_t ticksWithPortals(Game const& start, std::vector<uint8_t> const& inputs, bool solo) {
             if (!start.world) return inputs.size();
             PortalRule rule;
