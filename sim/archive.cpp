@@ -210,7 +210,6 @@ namespace ap::sim {
             size_t cap = 0;
             size_t width = 0;  // index into kCaps
             size_t span = 0;   // see kSpans
-            int bestThen = 0;  // furthest tick of the search when it began
             bool swifts = false;
             std::deque<State> slots;
             std::vector<State*> unused;  // the last one freed is taken first, it is still in the cache
@@ -283,20 +282,18 @@ namespace ap::sim {
             uint64_t rng = 0;
             int seenBest = 0;
             std::array<int, 2> stuck{};  // times a player alone did not get past the goal since then
-            // Floods differ in cost by a factor of 1000: by width, by the way to the wall, and with both players at once. So
-            // each kind gets its share of the steps, not of the floods, else two or three of them take all the time.
+            // Floods differ in cost by a factor of 1000, by width and by the way to the wall. So each kind gets its share of the
+            // steps, not of the floods, else two or three of them take all the time.
             std::array<long long, std::size(kCaps)> widthSteps{};
             std::array<long long, kSpans + 2> spanSteps{};  // since seenBest
             long long bothSteps = 0;     // of floods with two players with a button each at once, and of all with such
             long long pairSteps = 0;
-            std::array<Flood, 2> floods;  // the second one is for both players at once, and waits while it is over its share
-            size_t turn = 0;
+            Flood flood;
             CountTable cellCount;
             std::vector<size_t> order;
             TrigLocalCtx local;
 
             uint64_t random() { return KeyHash::splitmix(rng++); }
-            Flood& flood() { return floods[turn]; }
         };
 
         ArchiveOptions opt;
@@ -440,8 +437,8 @@ namespace ap::sim {
         }
 
         size_t floodCap(size_t want, size_t stateBytes) const {
-            // up to 2 children a state, next to the states themselves and those of the flood that waits
-            size_t const room = memoryLimit() / (workers.size() * 4 * std::max<size_t>(1, stateBytes));
+            // up to 2 children a state, next to the states themselves
+            size_t const room = memoryLimit() / (workers.size() * 3 * std::max<size_t>(1, stateBytes));
             return std::min(want, std::max<size_t>(64, room));
         }
 
@@ -465,7 +462,7 @@ namespace ap::sim {
         }
 
         void count(Worker& w, long long n) {
-            Flood const& f = w.flood();
+            Flood const& f = w.flood;
             steps.fetch_add(n, std::memory_order_relaxed);
             w.widthSteps[f.width] += n;
             w.spanSteps[f.span] += n;
@@ -537,7 +534,7 @@ namespace ap::sim {
 
         // at a layer: drops the states at dead ends, unless all are, and notes where the others are
         void noteTrail(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             int const layer = f.tick / layerTicks;
             std::vector<std::array<uint64_t, 2>> at(f.cur.size());
             for (size_t i = 0; i < f.cur.size(); ++i)
@@ -635,7 +632,7 @@ namespace ap::sim {
 
         // one of the ways of the lead becomes the plan
         void follow(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             auto const& ways = f.ways[static_cast<size_t>(f.lead - 1)];
             f.plan = ways[w.random() % ways.size()];
             f.stage = Flood::Stage::Follow;
@@ -652,7 +649,7 @@ namespace ap::sim {
         // One player got as reached as it can, or reached enough. The other one is tried alone as well before the two are put
         // together: most states near a wall are lost for one of them, and that is cheap to find out.
         void leadEnded(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             learn(f);
             size_t const me = static_cast<size_t>(f.lead - 1);
             bool const reached = f.done || f.tick > f.goal || f.tick >= f.until;
@@ -686,7 +683,7 @@ namespace ap::sim {
 
         // Plays ways of the two players together and keeps the states they lead to; false if none gets past the goal.
         bool pairUp(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             auto const& [ways1, ways2] = f.ways;
             int passed = 0;
             for (size_t k = 0; k < kPairs && passed < kPairsKept && !stopping(); ++k) {
@@ -758,7 +755,7 @@ namespace ap::sim {
 
         // restarts from a layer before the wall
         void begin(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             std::lock_guard<std::mutex> lock(mx);
             int const best = bestTick.load(std::memory_order_relaxed);
             if (best != w.seenBest) {
@@ -768,7 +765,6 @@ namespace ap::sim {
             }
             int const wall = static_cast<int>(layers.size()) - 1;
             f.span = pickSpan(w, wall);
-            f.bestThen = best;
             uint64_t phase = 0;
             int layer = wall;
             if (f.span == kAtPhase)
@@ -819,7 +815,7 @@ namespace ap::sim {
             f.trailHist = 0;
             f.avoid = w.random() % 4 != 0;
             f.turns = w.random() % 8 == 0;
-            if (Game const& g = f.cur[0]->g; g.twoPlayerMode && g.isDualMode && w.turn == 0) {
+            if (Game const& g = f.cur[0]->g; g.twoPlayerMode && g.isDualMode && w.bothSteps * kBothShare >= w.pairSteps) {
                 // the stored state from where the players were stuck the least
                 auto ends = [&](size_t i, size_t player) {
                     auto const it = rootEnds.find(mix(keys[i], player));
@@ -881,7 +877,7 @@ namespace ap::sim {
 
         // steps the children of one state, which is used up by them; false when one completes the level
         bool expand(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             State* const parent = std::exchange(f.cur[f.parent], nullptr);
             State& p = *parent;
             if (f.inside == SIZE_MAX && p.away < awayTicks) f.inside = f.parent;
@@ -1032,7 +1028,7 @@ namespace ap::sim {
 
         // above the cap: one random state per cell of the finest grid that fits
         void thin(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             if (f.anyInside) {
                 w.order.clear();
                 for (size_t i = 0; i < f.next.size(); ++i)
@@ -1082,7 +1078,7 @@ namespace ap::sim {
 
         // at a layer: the paths become segments, and some of the states go to the archive
         void passLayer(Worker& w) {
-            Flood& f = w.flood();
+            Flood& f = w.flood;
             std::vector<SegPtr> segs(f.cur.size());
             for (size_t i = 0; i < f.cur.size(); ++i) {
                 auto path = f.pathTo(i);
@@ -1105,19 +1101,10 @@ namespace ap::sim {
             }
         }
 
-        // between two ticks: whose turn it is, both players at once or one planned first
-        void takeTurns(Worker& w) {
-            w.turn = w.bothSteps * kBothShare < w.pairSteps ? 1 : 0;
-            int const best = bestTick.load(std::memory_order_relaxed);
-            // the others got past the one that waited
-            if (Flood& f = w.flood(); w.turn == 1 && best > f.bestThen && best > f.tick + layerTicks) f.active = false;
-        }
-
         // runs the floods of one thread until the search stops
         void work(Worker& w) {
+            Flood& f = w.flood;
             while (!stopping()) {
-                if (!w.flood().active || w.flood().parent == 0) takeTurns(w);
-                Flood& f = w.flood();
                 if (!f.active) begin(w);
                 if (f.stage == Flood::Stage::Lead && f.parent == 0 && f.tick >= f.until) {
                     leadEnded(w);
@@ -1168,7 +1155,7 @@ namespace ap::sim {
                     work(w);
                 } catch (std::bad_alloc const&) {
                     // the memory estimate was too low: start over with less
-                    for (Flood& f : w.floods) f = Flood{};
+                    w.flood = Flood{};
                     std::lock_guard<std::mutex> lock(mx);
                     opt.memoryMb = std::max<size_t>(64, opt.memoryMb / 2);
                     trim();
