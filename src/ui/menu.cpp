@@ -823,7 +823,7 @@ namespace ap::ui {
                     break;
                 case HumanClicks:
                     Mod::get()->setSettingValue<bool>("human-clicks", on);
-                    Settings::get().humanClicks = on;
+                    Settings::get().reload();
                     break;
                 case SaveOnDeath:
                     Mod::get()->setSettingValue<bool>("save-on-death", on);

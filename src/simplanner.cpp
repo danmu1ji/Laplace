@@ -39,13 +39,13 @@ namespace ap {
         };
 
         // chooses how many search threads to use
-        ThreadPlan searchThreads(bool live) {
+        ThreadPlan searchThreads(bool live, bool fastSearch) {
             int const logical = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
             ThreadPlan plan;
             if (int const fast = platform::fastCores(); fast > 0) {
                 // fast and slow cores: the slow ones would only hold the search back
                 plan.threads = std::max(1, fast - platform::reservedCores());
-                if (!live || Settings::get().fastSearch) {
+                if (!live || fastSearch) {
                     plan.choices = {plan.threads, std::max(1, std::min(fast - 1, logical - platform::reservedCores()))};
                     plan.threads = plan.choices.back();
                     if (plan.choices.front() >= plan.choices.back()) plan.choices.clear();
@@ -55,7 +55,7 @@ namespace ap {
             int physical = platform::physicalCores();
             if (physical <= 0) physical = std::max(1, logical / 2);
             physical = std::min(physical, logical);
-            if (live && !Settings::get().fastSearch) {
+            if (live && !fastSearch) {
                 plan.threads = std::max(1, physical - 1);
                 return plan;
             }
@@ -83,7 +83,7 @@ namespace ap {
         }
     }
 
-    int backgroundSearchThreads() { return searchThreads(true).threads; }
+    int backgroundSearchThreads() { return searchThreads(true, Settings::get().fastSearch).threads; }
 
     // true if game option "0010" swaps the players' buttons (2 player mode only)
     static bool flipTwoPlayer() {
@@ -632,7 +632,7 @@ namespace ap {
     // offline search thread
     void SimPlanner::offlineThread() {
         platform::lowerThreadPriority();
-        auto const& settings = Settings::get();
+        Settings const settings = Settings::snapshot();
         double const tps = m_runTps.load();
         sim::SearchOptions options;
         options.threadInit = platform::lowerThreadPriority;
@@ -651,7 +651,7 @@ namespace ap {
         options.scalePressGap = false;
         options.horizonTicks = 0;
         options.timeLimit = settings.timeLimit > 0 ? static_cast<double>(settings.timeLimit) : 0.0;
-        ThreadPlan const plan = searchThreads(false);
+        ThreadPlan const plan = searchThreads(false, settings.fastSearch);
         options.threads = plan.threads;
         options.threadChoices = plan.choices;
         Log::printf("offline search: {} threads at most (CPU: {} logical threads, {} physical cores, {:g} TPS{}{}{}{}){}",
@@ -1159,7 +1159,6 @@ namespace ap {
     // live search thread: searches, publishes the plan, and starts again with a wider beam after a dead end
     void SimPlanner::liveThread() {
         platform::lowerThreadPriority();
-        auto const& settings = Settings::get();
         double const tps = m_runTps.load();
         int const startLead = std::max(1, static_cast<int>(std::llround(sim::kStartLead * (tps / 240.0))));
         int const twoSec = tpsTicks(tps, 2.0);
@@ -1205,6 +1204,7 @@ namespace ap {
                 }
                 m_searchComplete = false;
                 m_frontierTick = 0;
+                Settings const settings = Settings::snapshot();
                 sim::SearchOptions options;
                 options.beamWidth = settings.beamWidth * beamMul;
                 options.maxBeamWidth = widestBeam(options.beamWidth);
@@ -1220,7 +1220,7 @@ namespace ap {
                 options.swift.maxPressesPerTick = settings.maxPressesPerTick;
                 options.scalePressGap = false;
                 options.horizonTicks = 0;
-                ThreadPlan const plan = searchThreads(true);
+                ThreadPlan const plan = searchThreads(true, settings.fastSearch);
                 options.threads = plan.threads;
                 options.threadChoices = plan.choices;
                 options.threadInit = platform::lowerThreadPriority;
