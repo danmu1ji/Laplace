@@ -2927,6 +2927,8 @@ namespace ap::sim::search_impl {
         std::vector<uint64_t> triedRetries;
         size_t triedRetriesSig = 0;
         int peakLayerSinceRestart;
+        int cutLayers = 0;          // layers since the restart that lost states to the beam
+        long long restartSteps = 0;  // ticks simulated at the restart
         int lastPopRestartTick;
         int lastLostSeen;
         CountTable classCount;

@@ -674,31 +674,108 @@ namespace ap::sim {
         return (cell && cell->v) ? &cell->v->v : nullptr;
     }
 
+    // true if the object can be hit, collected or triggered by the player
+    static bool isMovedGameplay(Obj const& o) {
+        return !(o.type == Decoration || o.trigger || o.type == Modifier || o.type == CollisionObject || o.cls == 1);
+    }
+
+    // true if the object counts as gameplay, is on and has a rect of normal size, which is returned
+    static bool movedGameplayRect(Game& g, int idx, Rect& rect) {
+        if (!isMovedGameplay(g.world->objs[static_cast<size_t>(idx)])) return false;
+        GObj const view = g.obj(idx);
+        if (view.disabled()) return false;
+        rect = view.getObjectRect();
+        return !(rect.w >= 3000.f || rect.h >= 3000.f);
+    }
+
+    // true if an object of areaMoved that counts as gameplay touches the box. The bounds of those that don't follow the
+    // player are shared by the states of a tick with the same trigger state
+    static bool areaMovedHit(Game& g, Rect const& box) {
+        TrigState const& T = g.trig;
+        auto hitOne = [&](int idx) {
+            Rect rect;
+            return movedGameplayRect(g, idx, rect) && intersectsRect(box, rect);
+        };
+        if ((g_noShare & 1) || T.areaMoved.size() < 16 || g.rotOvN) return std::any_of(T.areaMoved.begin(), T.areaMoved.end(), hitOne);
+
+        struct Entry {
+            std::array<uint64_t, 3> state;
+            // held so that the address stays unique while the entry lives
+            std::shared_ptr<PSet const> playerSet;
+            std::vector<int> moved;
+            std::vector<int> own;
+            std::vector<float> lox, hix, loy, hiy;
+
+            // same test as intersectsRect
+            bool hit(Rect const& b) const {
+                float const x0 = getMinX(b), x1 = getMaxX(b), y0 = getMinY(b), y1 = getMaxY(b);
+                constexpr size_t kBlock = 64;
+                for (size_t from = 0; from < lox.size(); from += kBlock) {
+                    size_t const to = std::min(from + kBlock, lox.size());
+                    unsigned any = 0;
+                    for (size_t i = from; i < to; ++i)
+                        any |= static_cast<unsigned>(!(x1 < lox[i])) & static_cast<unsigned>(!(hix[i] < x0)) &
+                               static_cast<unsigned>(!(y1 < loy[i])) & static_cast<unsigned>(!(hiy[i] < y0));
+                    if (any) return true;
+                }
+                return false;
+            }
+        };
+        struct Memo {
+            int stamp = -1;
+            WKey w;
+            std::vector<Entry> e;
+            KeySlotTable<10> idx;
+        };
+        static thread_local Memo memo;
+        int const now = tickStamp(g);
+        if (memo.stamp != now || memo.w != g.world) {
+            memo.stamp = now;
+            memo.w = g.world;
+            memo.e.clear();
+            memo.idx.clear();
+        }
+        PSet const* const playerSet = psetOf(g);
+        std::array<uint64_t, 3> const state{T.areaVer, trigHeavyHash(T.r()), T.d ? trigDynHash(*T.d) : 0u};
+        uint64_t key = T.areaMoved.size();
+        for (uint64_t v : state) key = mix64(key, v);
+        int found = memo.idx.find(key, [&](int i) {
+            Entry const& e = memo.e[static_cast<size_t>(i)];
+            return e.state == state && e.playerSet.get() == playerSet && e.moved == T.areaMoved;
+        });
+        if (found < 0) {
+            if (memo.e.size() >= 512) return std::any_of(T.areaMoved.begin(), T.areaMoved.end(), hitOne);
+            Entry e{state, playerSet ? T.h->mo->pset : nullptr, T.areaMoved, {}, {}, {}, {}, {}};
+            for (int idx : T.areaMoved) {
+                Rect rect;
+                if (playerSet && bitOf(playerSet->objBits, idx)) {
+                    if (isMovedGameplay(g.world->objs[static_cast<size_t>(idx)])) e.own.push_back(idx);
+                } else if (movedGameplayRect(g, idx, rect)) {
+                    e.lox.push_back(getMinX(rect));
+                    e.hix.push_back(getMaxX(rect));
+                    e.loy.push_back(getMinY(rect));
+                    e.hiy.push_back(getMaxY(rect));
+                }
+            }
+            found = static_cast<int>(memo.e.size());
+            memo.idx.add(key, found);
+            memo.e.push_back(std::move(e));
+        }
+        Entry const& entry = memo.e[static_cast<size_t>(found)];
+        bool const result = entry.hit(box) || std::any_of(entry.own.begin(), entry.own.end(), hitOne);
+        if (debugOptions().memoCheck && result != std::any_of(T.areaMoved.begin(), T.areaMoved.end(), hitOne)) {
+            static thread_local int reportCount = 0;
+            if (reportCount++ < 20) std::fprintf(stderr, "[moved memo] MISMATCH tick %d x %.2f y %.2f\n", g.tick, g.p1.x, g.p1.y);
+        }
+        return result;
+    }
+
     // true if a moved gameplay object touches the box
     bool trigMovedGameplayIn(Game& g, float x0, float x1, float y0, float y1) {
         if (!g.trig.on || !g.trig.h) return false;
         World const& w = *g.world;
         Rect const box{x0, y0, x1 - x0, y1 - y0};
-        auto hit = [&](int idx) {
-            Obj const& o = w.objs[static_cast<size_t>(idx)];
-            if (o.type == Decoration || o.trigger || o.type == Modifier || o.type == CollisionObject || o.cls == 1) {
-                return false;
-            }
-            GObj const view = g.obj(idx);
-            if (view.disabled()) return false;
-            Rect const rect = view.getObjectRect();
-            if (rect.w >= 3000.f || rect.h >= 3000.f) return false;
-            return intersectsRect(box, rect);
-        };
-        // the result is "any of them", so trying the one that hit last first can't change it
-        static thread_local int lastHit = -1;
-        std::vector<int> const& moved = g.trig.areaMoved;
-        if (std::binary_search(moved.begin(), moved.end(), lastHit) && hit(lastHit)) return true;
-        for (int idx : moved)
-            if (hit(idx)) {
-                lastHit = idx;
-                return true;
-            }
+        if (areaMovedHit(g, box)) return true;
         auto const& overrides = g.trig.r().M().cellOv.items;
         int const cx0 = std::max(0, World::cellOfF(x0) - 1);
         int const cx1 = World::cellOfF(x1) + 1;
@@ -708,8 +785,10 @@ namespace ap::sim {
         for (; it != overrides.end() && it->first <= World::cellKey(cx1, 4095); ++it) {
             int const cy = it->first % 4096;
             if (cy < cy0 || cy > cy1 || !it->second.v) continue;
-            for (int idx : it->second.v->v)
-                if (hit(idx)) return true;
+            for (int idx : it->second.v->v) {
+                Rect rect;
+                if (movedGameplayRect(g, idx, rect) && intersectsRect(box, rect)) return true;
+            }
         }
         return false;
     }
