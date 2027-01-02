@@ -5711,6 +5711,44 @@ namespace {
             check(leftOut(WavePortal, 660, false, false, 300.f), "anti_secret_way : a portal slipped past at its own height is missed");
             check(leftOut(WavePortal, 660, true), "anti_secret_way : a size portal does not stand in for the mode portal next to it");
 
+            // both took a portal, the one behind it changes nothing, and they fly below the block under that one
+            auto wentAround = [&](bool took, bool block, bool otherInside = false) {
+                World w;
+                w.levelName = "anti_secret_around";
+                w.length = 1500.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 540.f, 300.f, ShipPortal, 36.f, 60.f);
+                portal.id = 13;
+                w.objs.push_back(portal);
+                portal = makeBlock(2, 600.f, 300.f, NormalGravityPortal, 36.f, 20.f);
+                portal.id = 10;
+                w.objs.push_back(portal);
+                if (block) w.objs.push_back(makeBlock(3, 600.f, 255.f, Solid, 60.f, 30.f));
+                w.build();
+                Game g;
+                setupGame(g, w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (took && w.objs[i].type == ShipPortal) g.osMut(static_cast<int>(i)).activatedByPlayer1 = g.osMut(static_cast<int>(i)).activatedByPlayer2 = true;
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p1.y = 200.f;
+                g.p2 = g.p1;
+                if (otherInside) g.p2.y = 325.f;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                search_impl::PortalRule::Near before;
+                float const left = g.p1.x - playerRect(g.p1).x;
+                g.p1.x = g.p2.x = 616.f + left;  // the portal ends at 618
+                rule.look(g, before);
+                g.p1.x = g.p2.x = 620.f + left;
+                return rule.missed(g, before) >= 0 && rule.missedBy(g, before, 1, 200.f) >= 0;
+            };
+            check(wentAround(true, true), "anti_secret_way : a portal is missed by leaving its corridor, even one that changes nothing");
+            check(!wentAround(true, false) && !wentAround(false, true), "anti_secret_way : without a wall, or on another way from the start, one that changes nothing is ignored");
+            check(!wentAround(true, true, true), "anti_secret_way : a corridor the other player is in belongs to that one");
+
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then
             struct Flight {
