@@ -5877,6 +5877,52 @@ namespace {
             check(laneLeft(true, 375.f, 450.f, false, false, true) && !laneLeft(true, 300.f, 450.f, false, false, true),
                   "anti_secret_way : spikes before the platform are the start of the lane");
 
+            // A saw or a platform in the middle of a corridor with an orb above and below it, the players pass at y1 and y2.
+            auto sharesLane = [&](bool saw, float y1, float y2, bool sameMode, bool below = true) {
+                World w;
+                w.levelName = "anti_secret_modes";
+                w.length = 1500.f;
+                w.startY = 300.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 900.f, 300.f, ShipPortal, 36.f, 60.f);
+                portal.id = 13;
+                w.objs.push_back(portal);
+                w.objs.push_back(makeBlock(2, 600.f, 300.f, saw ? Hazard : Solid, saw ? 30.f : 90.f, saw ? 30.f : 15.f));
+                if (saw) w.objs.back().radius = 15.f;
+                for (float y : {360.f, 240.f}) {
+                    if (y < 300.f && !below) continue;
+                    w.objs.push_back(makeBlock(static_cast<int>(y), 610.f, y, YellowJumpRing, 30.f, 30.f));
+                    w.objs.back().id = 36;
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p2 = g.p1;
+                if (!sameMode) {
+                    g.p2.isShip = false;
+                    g.p2.isSwing = true;
+                }
+                g.p1.y = y1;
+                g.p2.y = y2;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                float const left = g.p1.x - playerRect(g.p1).x;
+                for (float x = 540.f; x < 660.f; x += 2.f) {
+                    search_impl::PortalRule::Near before;
+                    g.p1.x = g.p2.x = x + left;
+                    rule.look(g, before);
+                    g.p1.x = g.p2.x = x + 2.f + left;
+                    if (rule.missed(g, before) >= 0) return true;
+                }
+                return false;
+            };
+            check(sharesLane(true, 360.f, 350.f, false) && sharesLane(false, 240.f, 250.f, false), "anti_secret_way : two players of different modes don't share one of two lanes");
+            check(!sharesLane(true, 360.f, 240.f, false) && !sharesLane(false, 360.f, 240.f, false) && !sharesLane(true, 360.f, 350.f, true) && !sharesLane(true, 360.f, 350.f, false, false),
+                  "anti_secret_way : a lane each, the same mode, or one lane only is fine");
+
             // A tunnel with a spike in it from x 570 to 660 leads to a ship portal at 690 (y 300), or `split`: a platform from
             // 570 to 660 at y 300, a stack of spikes behind it and an orb above and below. The players pass at y1 and y2.
             auto passes = [&](bool split, float y1, float y2, bool second = true) {

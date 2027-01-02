@@ -276,6 +276,10 @@ namespace ap::sim {
                 return found;
             }
 
+            bool sameMode(Player const& a, Player const& b) {
+                return a.isShip == b.isShip && a.isBird == b.isBird && a.isDart == b.isDart && a.isBall == b.isBall && a.isRobot == b.isRobot && a.isSpider == b.isSpider && a.isSwing == b.isSwing;
+            }
+
             // Nobody went through the tunnel that leads to a portal, and this player is the one next to it.
             bool aroundTunnel(PortalRule::Lane const& l, float mid, float y, float otherY) {
                 auto const outside = [&](float at) { return at < l.lo || at > l.hi; };
@@ -294,7 +298,8 @@ namespace ap::sim {
                 auto it = std::lower_bound(rule.lanes.begin(), rule.lanes.end(), from + half, [](PortalRule::Lane const& l, float x) { return l.x <= x; });
                 for (; it != rule.lanes.end() && it->x <= p.x; ++it) {
                     Player const& other = who == 1 ? g.p2 : g.p1;
-                    if (it->kind == PortalRule::Lane::Split) {
+                    if (it->kind == PortalRule::Lane::Split || it->kind == PortalRule::Lane::Modes) {
+                        if (it->kind == PortalRule::Lane::Modes && sameMode(p, other)) continue;
                         bool const same = (p.y > it->hi && otherY > it->hi) || (p.y < it->lo && otherY < it->lo);
                         if (same && std::fabs(p.x - other.x) < kTogether && !anyIn(columnAt(rule.walls, it->x, kWall), std::min(p.y, otherY), std::max(p.y, otherY)) &&
                             std::min(awayFrom({0.f, it->lo, 0.f, it->hi - it->lo}, p.y), awayFrom({0.f, it->lo, 0.f, it->hi - it->lo}, otherY)) < kTunnel) return it->portal;
@@ -448,6 +453,30 @@ namespace ap::sim {
                         lanes.push_back({x, bottom, top, fixed[next].second, Lane::Split});
                         break;
                     }
+                }
+            // A saw in the middle of a corridor, or the middle of a platform, with something to take right above and right below,
+            // `aside` or more away from it.
+            auto const between = [&](float x, float reach, float lo, float hi, float aside) {
+                float floor = lo - kTunnel;
+                float roof = hi + kTunnel;
+                if (Spans const* const col = columnAt(built, x))
+                    for (auto const& b : *col) {
+                        if (b.second <= lo) floor = std::max(floor, b.second);
+                        if (b.first >= hi) roof = std::min(roof, b.first);
+                    }
+                if (lo - floor < kRoom || roof - hi < kRoom) return;
+                if (!marked(x - reach, x + reach, hi + aside, roof) || !marked(x - reach, x + reach, floor, lo - aside)) return;
+                lanes.push_back({x, lo, hi, fixed[std::min(firstFrom(x), fixed.size() - 1)].second, Lane::Modes});
+            };
+            for (Obj const& o : w.objs)
+                if (o.type == Hazard && !o.disabled && !o.movable && o.radius > 0.f && o.radius < kCol) between(o.rect.midX(), 1.5f * kCol + kWall, o.rect.midY() - o.radius, o.rect.midY() + o.radius, kCol - o.radius);
+            for (size_t c = 1; c < walls.size(); ++c)
+                for (auto const& [lo, hi] : walls[c]) {
+                    if (hi - lo > kTunnel || anyIn(&walls[c - 1], lo, hi)) continue;  // where a platform begins
+                    size_t to = c;
+                    while (to + 1 < walls.size() && to - c < 80 && std::find(walls[to + 1].begin(), walls[to + 1].end(), std::pair{lo, hi}) != walls[to + 1].end()) ++to;
+                    float const wide = static_cast<float>(to - c + 1) * kWall;
+                    if (wide >= 1.5f * kCol) between(static_cast<float>(c) * kWall + wide * 0.5f, wide * 0.5f, lo, hi, 0.f);
                 }
         }
 

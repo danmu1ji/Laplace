@@ -1077,12 +1077,13 @@ namespace ap::sim::search_impl {
         // Right behind a wave portal a wall splits its corridor at x: the gap the portal leads into, and the portal.
         // Tunnel: x is the end of one with spikes in it that leads to the portal instead. Split: a platform and the spikes
         // that go on behind it, with something for a player on both sides; the portal is only the nearest one.
+        // Modes: a saw or platform between two such sides, for players of different game modes only.
         struct Lane {
             float x;
             float lo;
             float hi;
             int portal;
-            enum { Behind, Tunnel, Split } kind = Behind;
+            enum { Behind, Tunnel, Split, Modes } kind = Behind;
         };
         std::vector<Lane> lanes;  // by x, two player levels only
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
