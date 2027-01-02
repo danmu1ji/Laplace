@@ -606,6 +606,22 @@ namespace ap {
         return world;
     }
 
+    std::shared_ptr<sim::World> SimPlanner::copyStart(sim::Game& start, std::vector<std::pair<int, int>> persistentItems,
+                                                      std::vector<std::pair<int, double>> persistentTimers, int attempts) const {
+        if (!m_hasWorld || !m_world) return nullptr;
+        std::shared_ptr<sim::World> world;
+        {
+            std::lock_guard<std::mutex> lock(m_startMx);
+            world = std::make_shared<sim::World>(*m_world);
+        }
+        world->setTps(Settings::get().effectiveTps());
+        world->persistentItems = std::move(persistentItems);
+        world->persistentTimers = std::move(persistentTimers);
+        world->attempts = attempts;
+        start = freshGame(*world);
+        return world;
+    }
+
     // stops the search and live mode, puts back the game flags
     void SimPlanner::stop() {
         Phase const previousPhase = m_phase;

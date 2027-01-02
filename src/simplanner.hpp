@@ -55,6 +55,9 @@ namespace ap {
         void forgetRoute() { if (m_phase != Phase::OfflineSearch) m_route.clear(); }
         // copy of the simulated level and its start state at the current TPS, nullptr without a level
         std::shared_ptr<sim::World> copyStart(sim::Game& start) const;
+        // same, overriding persistent state and attempt count on the copy without touching the planner's world
+        std::shared_ptr<sim::World> copyStart(sim::Game& start, std::vector<std::pair<int, int>> persistentItems,
+                                              std::vector<std::pair<int, double>> persistentTimers, int attempts) const;
         // start of the open level, on the planner's own world: only while hasWorld() and no level change
         sim::Game startGame() const { return freshGame(); }
         void stop();

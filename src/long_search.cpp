@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 using namespace geode::prelude;
 
@@ -29,9 +30,25 @@ namespace ap {
     }
 
     namespace {
+        // default attempt count for a fresh level: a long search runs across sessions and attempts
+        constexpr int kDefaultAttempts = 2;
+
         bool isLevel(PlayLayer* pl, int id, std::string const& name) {
             return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
                    std::string_view(pl->m_level->m_levelName) == name;
+        }
+
+        // reads persistent items and timers from the open level on the game thread
+        void readPersistentContext(PlayLayer* pl, std::vector<std::pair<int, int>>& items,
+                                   std::vector<std::pair<int, double>>& timers) {
+            items.clear();
+            timers.clear();
+            if (!pl || !pl->m_effectManager) return;
+            auto* effectManager = pl->m_effectManager;
+            for (auto const& [k, v] : effectManager->m_persistentItemCountMap) items.emplace_back(k, v);
+            std::sort(items.begin(), items.end());
+            for (int k : effectManager->m_persistentTimerItemSet) timers.emplace_back(k, 0.0);
+            std::sort(timers.begin(), timers.end());
         }
     }
 
@@ -41,10 +58,17 @@ namespace ap {
     }
 
     bool LongSearch::hasSaved() {
+        auto* pl = PlayLayer::get();
         auto const& planner = SimPlanner::get();
-        if (!planner.hasWorld()) return false;
-        std::error_code ec;
-        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
+        if (!pl || !planner.hasWorld()) return false;
+        std::vector<std::pair<int, int>> items;
+        std::vector<std::pair<int, double>> timers;
+        readPersistentContext(pl, items, timers);
+        sim::Game start;
+        auto const world = planner.copyStart(start, std::move(items), std::move(timers), kDefaultAttempts);
+        if (!world) return false;
+        sim::CampaignCheckpoint saved;
+        return sim::loadCheckpoint(sim::campaignFile(searchDir(), start), start, saved) == sim::CheckpointLoad::Ok;
     }
 
     bool LongSearch::start(PlayLayer* pl, std::string& why) {
@@ -60,16 +84,17 @@ namespace ap {
             why = "Platformer levels are not supported.";
             return false;
         }
+        std::vector<std::pair<int, int>> items;
+        std::vector<std::pair<int, double>> timers;
+        readPersistentContext(pl, items, timers);
         auto& planner = SimPlanner::get();
         if (planner.running()) planner.stop();
         stop();
-        planner.readAttemptContext(pl);
-        m_world = planner.copyStart(m_start);
+        m_world = planner.copyStart(m_start, std::move(items), std::move(timers), kDefaultAttempts);
         if (!m_world) {
             why = "This level could not be loaded into the simulator.";
             return false;
         }
-        m_world->attempts = pl->m_attempts + 1;
         m_levelName = pl->m_level ? std::string(pl->m_level->m_levelName) : "level";
         m_levelId = pl->m_level ? static_cast<int>(pl->m_level->m_levelID.value()) : 0;
 
@@ -117,7 +142,7 @@ namespace ap {
                 // damaged file or changed level: it can't be continued, so keep it under another name and start over
                 Log::printf("long search: the saved search can't be used ({}), starting over", result.error);
                 std::string const note = result.load == sim::CheckpointLoad::OtherLevel
-                                                 ? "The level changed, so the search started over."
+                                                 ? "The level or its starting state changed, so the search started over."
                                                  : "The saved search was damaged, so it started over.";
                 {
                     std::lock_guard<std::mutex> const lock(m_mx);
