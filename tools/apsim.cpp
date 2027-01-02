@@ -1202,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S | --steps N] [--salt N] [--no-swift] [--no-anti-secret-way] [--find-secret-ways] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1359,6 +1359,10 @@ namespace {
                 opt.quantV = static_cast<float>(std::atof(argv[++i]));
             else if (!std::strcmp(argv[i], "--out") && i + 1 < argc)
                 outPath = argv[++i];
+            else if (!std::strcmp(argv[i], "--steps") && i + 1 < argc)
+                opt.maxSteps = std::atol(argv[++i]);
+            else if (!std::strcmp(argv[i], "--salt") && i + 1 < argc)
+                opt.tieSalt = std::strtoull(argv[++i], nullptr, 0);
             else if (!std::strcmp(argv[i], "--time") && i + 1 < argc)
                 opt.timeLimit = std::atof(argv[++i]);
             else if (!std::strcmp(argv[i], "--maxticks") && i + 1 < argc)
