@@ -122,8 +122,6 @@ namespace ap::sim {
         bool const prevObbFragile = parentGame->obbGap < opt.fragileObbGap;
         float const prevHaz = parentGame->hazGap;
         float const prevSpeed = parentGame->p1.playerSpeed;
-        uint8_t const prevModeBit = modeBitOf(parentGame->p1);
-        uint8_t const prevModeBit2 = parentGame->isDualMode ? modeBitOf(parentGame->p2) : uint8_t{0};
         SmallVec<std::pair<int, bool>, 8> openPortals;
         openClusters(*parentGame, prevX, cues, openPortals);
         bool const prevRotAmb = parentGame->rotAmb;
@@ -267,7 +265,7 @@ namespace ap::sim {
                     nSpan,         parentOwner,    prevX,         prevY,         prevY2,          prevTp1,         prevTp2,
                     prevItemChanges, persistWatch, prevPersist,   prevTraps,       itemV0,
                     paceV0,        monoV0,         countV0,        needMask,      prevObbFragile,  prevHaz,
-                    prevSpeed,     prevModeBit,    prevModeBit2,  openPortals,    prevRotAmb,    prevRings1,      prevRings2,
+                    prevSpeed,     openPortals,    prevRotAmb,    prevRings1,      prevRings2,
                     nRing,         nRing2,         acts,          nActs,           segMode,
                     minSeg,        relItemDelta,   deadTakenP,    deadChoiceP,     touchAvoidP};
         if (!choiceObjs.empty()) {
@@ -280,6 +278,7 @@ namespace ap::sim {
                 if (auto const* state = parentGame->osFind(choiceObjs[k].second); state && state->activated)
                     pn.choiceAct[(k - pn.choiceLo) >> 6] |= 1ull << ((k - pn.choiceLo) & 63);
         }
+        cues.portals.look(*parentGame, pn.portals);
         for (int ai = 0; ai < nActs; ++ai) {
             expandAction(wk, pn, ai);
         }
@@ -335,7 +334,6 @@ namespace ap::sim {
             c.game = wk.arena.alloc();
             *c.game = *pn.parentGame;
         }
-        cues.portals.look(*c.game, c.portals);
         stepTick(*c.game, c.act);
         ++wk.nSteps;
         if (c.act == 0) pn.relItemDelta = c.game->itemChanges - pn.prevItemChanges;
@@ -575,7 +573,7 @@ namespace ap::sim {
             c.game->died = true;
             c.game->killerUid = kEscapeKiller;
         }
-        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, c.portals, currentRung <= 2) >= 0) {
+        if (!cues.portals.empty() && !c.game->died && !c.inEndZone && cues.portals.missed(*c.game, pn.portals, currentRung <= 2) >= 0) {
             c.game->died = true;
             c.game->killerUid = kEscapeKiller;
         }
@@ -990,15 +988,6 @@ namespace ap::sim {
                     c.child->laneJust = true;
                 }
             }
-            if (opt.findSecretWays && currentRung <= 2 && !c.inEndZone && !c.game->isPlatformer) {
-                // only portals change these
-                uint8_t const mode = modeBitOf(c.game->p1);
-                uint8_t const mode2 = modeBitOf(c.game->p2);
-                int const taken = (mode != pn.prevModeBit) + (c.game->p1.playerSpeed != pn.prevSpeed) +
-                                  (c.game->isDualMode && pn.prevModeBit2 != 0 && mode2 != pn.prevModeBit2);
-                c.child->cost += taken * opt.secretPortalCost;
-                if (tick % (4 * std::max(1, highTpsStride)) == 0 && cues.structure.intentPenalty(c.game->p1) == 0) ++c.child->cost;
-            }
             if (!fineNow && c.game->hazGap < opt.tightGap && !(pn.prevHaz < opt.tightGap))
                 c.child->cost += opt.tightCost;
             if (!fineNow && c.game->hazGap < opt.tightGap2 && !(pn.prevHaz < opt.tightGap2))
@@ -1014,7 +1003,7 @@ namespace ap::sim {
                 c.child->cost += opt.trapTouchCost;
 
             int speedMisses = 0;
-            int const portalsCost = opt.findSecretWays ? 0 : missedPortalsCost(
+            int const portalsCost = missedPortalsCost(
                     *c.game, pn.prevX, cues, opt, speedMisses,
                     opt.outsideMiss && (c.cSpan.escR > 2 * escapeGrace || c.cSpan.esc > 2 * escapeGrace));
             c.child->cost += portalsCost;

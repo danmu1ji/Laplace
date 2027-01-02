@@ -1,3 +1,56 @@
+# Unreleased
+
+### New
+- **Find secret ways** works differently: once the bot has a route, it tries other clicks all along it and lists where a player can skip portals or fly outside of the level and still get back. Each one is replayed before it is listed. It finishes wherever the normal search does.
+
+### How the route looks
+- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, and two players in one corridor where the level has one for each.
+
+### Searching
+- Searches need up to 1.4 times fewer instructions for each simulated tick, large levels load in about half the time, and the long search needs less memory.
+- A search that goes on from a fixed part counts the clicks before it: the click limits hold where the two meet.
+
+### Live mode, macros and menus
+- Corrections from the real game are applied by the game thread, and a stop or restart is never lost. This could leave a button held or spoil the next attempt.
+- Changing the TPS while the bot runs stops it.
+- A macro without inputs no longer crashes the menu, and an edited macro keeps its setup attempt and seed.
+- Menu rows no longer overlap.
+
+# v1.1.0-Laplace-Carmine
+
+Everything new since v1.1.0-Laplace-Beta.
+
+### Carmine Bullet
+- The **long search** routed **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **27m28s on a Ryzen 5 7500F** (12 threads). The route stays within the Impossible Levels List click rules and completes in the simulator. It still uses secret ways in a few places, such as 35-38% and 84-85%.
+
+### New
+- **Find secret ways**: for level creators. The opposite of Anti-secret-way, which it turns off: the bot tries to skip portals and to leave the intended way, then lists the parts where it got away with it. The (i) button shows the last result.
+- **Click limits**: the most clicks per second, per tick, and the highest rate of 5 or more in a row, for each player. They are hard limits: the bot never clicks faster, even when it is stuck. The defaults (16, 3 and 48) are the rules of the Impossible Levels List.
+- **Android (experimental)**: the file also holds a 64-bit Android version with its own touch menu and a floating button. It was not tested on a phone yet.
+- **The route in the level**: F4 and the long search draw the route they are working on, not only F2.
+
+### Searching
+- **Long search**: a second search takes over where the first one is stuck. It plans the two players of a dual one after the other, learns dead ends, gets through gates that need a set of orbs and tries several timings for speed changes.
+- The normal search uses it too when it is stuck.
+- The long search shows its best percentage while it works, and waits in the background on phones.
+
+### How the route looks
+- **Anti-secret-way** is stricter: in two player parts, flying past a game mode, size, speed or gravity portal counts as dead in every search, unless a wall is in between or the player already is in the state it sets. In one player parts this is relaxed where the bot finds no other way.
+- It also notices teleports that lead past the level, and a shortcut that finishes first no longer wins over the level itself.
+- **Fewer micro-clicks** in open wave parts, and better centering in narrow ones.
+- Cleaning up the clicks shows its real progress.
+
+### Simulator closer to the game
+- Hitboxes of portals and spikes that are scaled, flipped or turned, also by triggers and by enter effects.
+- The 0.1 and 0.2 second windows after a gravity flip or game mode change last one tick longer, as in the game.
+- Area triggers with ease out and bounce easing, more than 256 groups moving at once, and moves combined with rotations.
+- Stacked slopes, teleports fired by a spawn with a remap, and the random values of live play.
+
+### Known issues
+- Some routes still die in the real game.
+- Anti-secret-way does not catch every secret way: a player can still leave the structure and fly past portals behind its walls, or share one corridor with the other player. Find secret ways misses the same places, so finding nothing is no proof that there is none.
+- Hard two player levels can take longer than with Anti-secret-way off.
+
 # v1.1.0-Laplace-Beta
 
 First public beta of Laplace, a fork of [APT](https://github.com/aliakigreque/APT) v1.1.0 by aliaky. Everything below is
@@ -7,12 +60,10 @@ new or changed compared with APT v1.1.0. The older entries are APT's own.
 - **Any TPS**: built-in TPS bypass below, above and between the usual values (143.98, 360.5...). It steps aside if another mod already changed the game's TPS. APT's own setup is 240 TPS.
 - **Long search**: for levels the normal search can't finish. It works for hours in the background while you play, and saves its progress so it can go on later.
 - **Swift clicks**: several presses inside one tick, only where nothing else gets through. Up to 3 presses per tick by default, 5 at most.
-- **Click limits**: the most clicks per second, per tick, and the highest rate of 5 or more in a row, for each player. They are hard limits: the bot never clicks faster, even when it is stuck. The defaults (16, 3 and 48) are the rules of the Impossible Levels List.
 - **Death gimmicks**: levels that need a death first are solved in two phases, setup and run.
 
 ### How the route looks
-- **Find secret ways**: for level creators. The opposite of Anti-secret-way, which it turns off: the bot tries to skip portals and to leave the intended way, then lists the parts where it got away with it.
-- **Anti-secret-way** (on by default): takes every speed and game mode portal, flies between two obstacles instead of around them, does not squeeze through rows of spikes, and in two player parts sends each player down their own path. In two player parts, flying past a game mode, size, speed or gravity portal counts as dead in every search, unless the player already is in the state it sets. The rest is relaxed where the bot finds no other way.
+- **Anti-secret-way** (on by default): takes every speed and game mode portal, flies between two obstacles instead of around them, does not squeeze through rows of spikes, and in two player parts sends each player down their own path. These are preferences: the bot relaxes them where it finds no other way.
 - **Fewer micro-clicks**: wave parts are flown again with the fewest and longest clicks, in live play too.
 - **Center clicks**: moves every click toward the middle of its safe window, in live play too.
 - **Human clicks**: smoother flying and a calmer click rhythm.

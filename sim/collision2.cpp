@@ -37,21 +37,19 @@ namespace ap::sim {
         float x1;
         float y1;
         uint32_t flags;
-        uint32_t pad;
+        uint32_t exact;  // the box is current and the whole hitbox, see ColTls::boxVer
     };
     static_assert(sizeof(CandObj) == 32, "CandObj must be 32 bytes");
 
     static inline CandObj makeCand(World const& world, int idx, bool stripSimple = false) {
         HotObj const& ho = world.hotObjs[static_cast<size_t>(idx)];
         return CandObj{idx, static_cast<unsigned>(ho.uid), ho.x0, ho.y0, ho.x1, ho.y1,
-                       stripSimple ? (ho.flags & ~HF_SimpleStatic) : ho.flags, 0u};
+                       stripSimple ? (ho.flags & ~HF_SimpleStatic) : ho.flags, !stripSimple && (ho.flags & HF_SimpleStatic) != 0};
     }
 
     struct ColTls {
         std::vector<CandObj> solids;
         std::vector<CandObj> hazards;
-        std::vector<CandObj> cellSolids;
-        std::vector<CandObj> cellHazards;
         std::vector<std::pair<unsigned, int>> cellInteract;
         std::vector<int> dyn;
         std::vector<int> merged;
@@ -63,6 +61,8 @@ namespace ap::sim {
         std::vector<CandObj> fullS;
         std::vector<CandObj> fullH;
         uint32_t amStamp = 0;
+        // motion version the exact boxes of movable objects were read at, 0 if there are none to trust
+        uint64_t boxVer = 0;
         float winLo = -1e30f;
         float winHi = 1e30f;
         float winXLo = -1e30f;
@@ -120,14 +120,14 @@ namespace ap::sim {
         // builds the vertical band index of a list at the current object positions
         void buildDynamicIndex(Game& g, std::vector<int> const& list, World::CellIndex& index) {
             World const& world = *g.world;
-            for (auto& band : index.bands) band.clear();
-            for (auto& band : index.hotBands) band.clear();
-            index.mov.clear();
-            index.teleporter = false;
-            index.byPos = false;
+            static thread_local std::vector<BandHot> bandObjs;
+            bandObjs.clear();
+            index.clear();
             for (size_t pos = 0; pos < list.size(); ++pos) {
                 int const idx = list[pos];
                 HotObj const& ho = world.hotObjs[static_cast<size_t>(idx)];
+                CandKind const kind = candKind(ho);
+                if (kind == CandKind::None) continue;
                 bool const isTeleporter = ho.type == TeleportPortal || ho.id == ObjId::TeleportTrigger;
                 if ((ho.flags & (HF_MayHaveDyn | HF_AreaTarget)) != 0) {
                     World::MovEntry entry;
@@ -163,22 +163,9 @@ namespace ap::sim {
                     }
                 }
                 if (isTeleporter) index.teleporter = true;
-                int firstBand = static_cast<int>(std::floor(minY / World::CellIndex::kBandH));
-                int lastBand = static_cast<int>(std::floor(maxY / World::CellIndex::kBandH));
-                if (firstBand < 0) firstBand = 0;
-                if (lastBand < firstBand) lastBand = firstBand;
-                if (lastBand > 4095) lastBand = 4095;
-                if (static_cast<size_t>(lastBand) >= index.bands.size()) {
-                    index.bands.resize(static_cast<size_t>(lastBand) + 1);
-                    index.hotBands.resize(static_cast<size_t>(lastBand) + 1);
-                }
-                BandHot const bh{idx, static_cast<unsigned>(ho.uid), minY, maxY, box.x, box.x + box.w, ho.flags, ho.type, 0};
-                for (int band = firstBand; band <= lastBand; ++band) {
-                    index.bands[static_cast<size_t>(band)].push_back(
-                            World::BandEntry{idx, static_cast<unsigned>(ho.uid), minY, maxY});
-                    index.hotBands[static_cast<size_t>(band)].push_back(bh);
-                }
+                bandObjs.push_back(makeBandHot(ho, idx, minY, maxY, box.x, box.x + box.w, plainBox(ho), kind));
             }
+            index.setBands(bandObjs);
             index.computeSorted();
         }
 
@@ -266,7 +253,7 @@ namespace ap::sim {
             return hash;
         }
 
-        inline void cellCacheReset() {
+        [[gnu::noinline]] void cellCacheReset() {
             tl_cellEvict = 0;
             tl_cellGen += 2;
             if (++tl_cellL2Stamp == 0) {
@@ -777,7 +764,7 @@ namespace ap::sim {
     }
 
     // collisionCheckObjects on the objects close to the player on y (and x via BandHot) only
-    [[gnu::flatten]] static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt) {
+    static void collisionCheckObjectsFiltered(Game& g, Player& player, std::vector<int> const& objects, World::CellIndex const& index, float dt, uint64_t boxVer = 0, bool staticCell = false) {
         ColTls& col = tl_col;
         World const& world = *g.world;
         Rect const playerBox = playerRect(player);
@@ -796,14 +783,12 @@ namespace ap::sim {
         int firstBand = static_cast<int>(std::floor(lo / World::CellIndex::kBandH));
         int lastBand = static_cast<int>(std::floor(hi / World::CellIndex::kBandH));
         if (firstBand < 0) firstBand = 0;
-        bool const hasHotBands = !index.hotBands.empty() && index.hotBands.size() == index.bands.size();
-        int const bandCount = static_cast<int>(hasHotBands ? index.hotBands.size() : index.bands.size());
-        if (lastBand >= bandCount) lastBand = bandCount - 1;
-        auto& cellSolids = col.cellSolids;
-        auto& cellHazards = col.cellHazards;
+        lastBand = std::min(lastBand, static_cast<int>(index.bands.size()) - 1);
+        auto& solids = col.solids;
+        auto& hazards = col.hazards;
+        size_t const solidCount = solids.size();
+        size_t const hazardCount = hazards.size();
         auto& cellInteract = col.cellInteract;
-        cellSolids.clear();
-        cellHazards.clear();
         cellInteract.clear();
         uint32_t prevS = 0;
         uint32_t prevH = 0;
@@ -812,80 +797,54 @@ namespace ap::sim {
         bool sortH = false;
         bool sortI = false;
         long keptCount = 0;
-        auto routeHot = [&](int idx, unsigned uid, float y0, float y1, float x0, float x1, uint32_t flags, uint16_t type, bool xFilterOk) {
-            if (type == Decoration) return;
-            if ((flags & HF_Disabled) || (!trigOn && (flags & HF_GroupDisabled))) return;
-            if (type == CollisionObject) return;
-            if (xFilterOk && (flags & HF_WideBand) == 0 && (x1 < xLo || x0 > xHi)) return;
+        bool const trace = g_trace;
+        auto keep = [&](int idx, unsigned uid, float y0, float y1, float x0, float x1, uint32_t flags, uint32_t exact, CandKind kind) __attribute__((always_inline)) {
+            if (kind == CandKind::None || (kind == CandKind::Noop && !trace)) return;
+            if (!trigOn && (flags & HF_GroupDisabled)) return;
             ++keptCount;
-            if (type == Solid || type == Breakable) {
+            if (kind == CandKind::Solid) {
                 if (uid < prevS) sortS = true;
                 prevS = uid;
-                cellSolids.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, 0u});
-            } else if (type == Hazard || type == AnimatedHazard) {
+                solids.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
+            } else if (kind == CandKind::Hazard) {
                 if (uid < prevH) sortH = true;
                 prevH = uid;
-                cellHazards.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, 0u});
+                hazards.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
             } else {
                 if (uid < prevI) sortI = true;
                 prevI = uid;
                 cellInteract.emplace_back(uid, idx);
             }
         };
-        if (hasHotBands) {
-            static_assert(offsetof(BandHot, minY) == 8 && offsetof(BandHot, maxY) == 12 &&
-                          offsetof(BandHot, x0) == 16 && offsetof(BandHot, x1) == 20);
-            // y window and (unless the band is wide) x window in one branch, the common rejection
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        float const hiX = useXFilter ? xHi : kInf;
+        float const negLoX = useXFilter ? -xLo : kInf;
+        // y and x window in one branch, the common rejection
 #ifdef APSIM_SSE2
-            // lanes minY, maxY, x0, x1 ; a lane with an infinite bound never rejects
-            constexpr float kInf = std::numeric_limits<float>::infinity();
-            __m128 const above = _mm_setr_ps(hi, kInf, useXFilter ? xHi : kInf, kInf);
-            __m128 const below = _mm_setr_ps(-kInf, lo, -kInf, useXFilter ? xLo : -kInf);
-            auto outsideWindow = [&](BandHot const& entry) {
-                __m128 const v = _mm_loadu_ps(&entry.minY);
-                int const out = _mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(v, above), _mm_cmplt_ps(v, below)));
-                // HF_WideBand (top bit) turns the two x lanes off
-                return (out & (3 | (12 & (static_cast<int>(entry.flags >> 31) - 1)))) != 0;
-            };
+        static_assert(offsetof(BandHot, minY) == 8 && offsetof(BandHot, negMaxY) == 12 &&
+                      offsetof(BandHot, x0) == 16 && offsetof(BandHot, negX1) == 20);
+        __m128 const bounds = _mm_setr_ps(hi, -lo, hiX, negLoX);
+        auto outsideWindow = [&](BandHot const& entry) {
+            return _mm_movemask_ps(_mm_cmpgt_ps(_mm_loadu_ps(&entry.minY), bounds)) != 0;
+        };
 #else
-            auto outsideWindow = [&](BandHot const& entry) { return entry.maxY < lo || entry.minY > hi; };
+        auto outsideWindow = [&](BandHot const& entry) {
+            return entry.minY > hi || entry.negMaxY > -lo || entry.x0 > hiX || entry.negX1 > negLoX;
+        };
 #endif
-            for (int band = firstBand; band <= lastBand; ++band) {
-                auto const& hb = index.hotBands[static_cast<size_t>(band)];
-                col.filtStatScanned += hb.size();
-                if (band == firstBand) {
-                    for (auto const& entry : hb) {
-                        if (outsideWindow(entry)) continue;
-                        routeHot(entry.idx, entry.uid, entry.minY, entry.maxY, entry.x0, entry.x1, entry.flags, entry.type, useXFilter);
-                    }
-                } else {
-                    float const bandF = static_cast<float>(band);
-                    for (auto const& entry : hb) {
-                        if (outsideWindow(entry)) continue;
-                        if (!(entry.minY / World::CellIndex::kBandH >= bandF)) continue;
-                        routeHot(entry.idx, entry.uid, entry.minY, entry.maxY, entry.x0, entry.x1, entry.flags, entry.type, useXFilter);
-                    }
-                }
-            }
-        } else {
-            for (int band = firstBand; band <= lastBand; ++band) {
-                auto const& bb = index.bands[static_cast<size_t>(band)];
-                col.filtStatScanned += bb.size();
-                if (band == firstBand) {
-                    for (auto const& entry : bb) {
-                        if (entry.maxY < lo || entry.minY > hi) continue;
-                        HotObj const& ho = world.hotObjs[static_cast<size_t>(entry.idx)];
-                        routeHot(entry.idx, entry.uid, ho.y0, ho.y1, ho.x0, ho.x1, ho.flags, ho.type, useXFilter);
-                    }
-                } else {
-                    float const bandF = static_cast<float>(band);
-                    for (auto const& entry : bb) {
-                        if (entry.maxY < lo || entry.minY > hi) continue;
-                        if (!(entry.minY / World::CellIndex::kBandH >= bandF)) continue;
-                        HotObj const& ho = world.hotObjs[static_cast<size_t>(entry.idx)];
-                        routeHot(entry.idx, entry.uid, ho.y0, ho.y1, ho.x0, ho.x1, ho.flags, ho.type, useXFilter);
-                    }
-                }
+        // the boxes of movable objects only count while nothing has moved since checkCollisions started
+        bool const boxesValid = boxVer != 0 && !g.trig.pv && g.trig.r().M().ver == boxVer;
+        for (int band = firstBand; band <= lastBand; ++band) {
+            World::CellIndex::Band const& span = index.bands[static_cast<size_t>(band)];
+            if (span.x0 > hiX || span.negX1 > negLoX) continue;
+            col.filtStatScanned += span.end - span.begin;
+            // an object of a lower band was already seen there
+            float const bandY = band == firstBand ? -kInf : static_cast<float>(band) * World::CellIndex::kBandH;
+            BandHot const* const end = index.entries.data() + span.end;
+            for (BandHot const* e = index.entries.data() + span.begin; e != end; ++e) {
+                if (outsideWindow(*e) || e->minY < bandY) continue;
+                bool const exact = e->exact != 0 && ((e->flags & HF_SimpleStatic) != 0 || boxesValid);
+                keep(e->idx, e->uid, e->minY, -e->negMaxY, e->x0, -e->negX1, e->flags, exact, e->kind);
             }
         }
         col.filtStatMov += index.mov.size();
@@ -903,51 +862,42 @@ namespace ap::sim {
                 movedBits = movedGroups.data();
                 movedWords = movedGroups.size();
             }
+            // a cell with a moved object comes with an index of its own (mov then holds objects with unknown boxes)
+            bool const unmoved = boxesValid && staticCell && !world.anyOffsetVaries;
             for (auto const& entry : index.mov) {
-                bool keep = entry.dyn || (entry.maxY >= lo && entry.minY <= hi);
-                if (!keep) {
+                bool take = entry.dyn || (entry.maxY >= lo && entry.minY <= hi);
+                if (!take) {
                     if (!trigOn)
-                        keep = true;
+                        take = true;
                     else {
                         for (uint8_t k = 0; k < entry.ngroups; ++k) {
                             int const group = entry.groups[k];
                             if (group < 0) continue;
                             size_t const word = static_cast<size_t>(group) >> 6;
                             if (word < movedWords && ((movedBits[word] >> (group & 63)) & 1u)) {
-                                keep = true;
+                                take = true;
                                 break;
                             }
                         }
                     }
-                    if (!keep && trigOn) {
+                    if (!take && trigOn) {
                         size_t const i = static_cast<size_t>(entry.idx);
                         if ((!world.areaTarget.empty() && world.areaTarget[i] && trigAreaOff(g, entry.idx)) ||
                             (world.mayHaveDyn[i] && trigHasDyn(g, entry.idx)))
-                            keep = true;
+                            take = true;
                     }
                 }
-                if (keep) {
+                if (take) {
                     HotObj const& ho = world.hotObjs[static_cast<size_t>(entry.idx)];
-                    routeHot(entry.idx, entry.uid, ho.y0, ho.y1, ho.x0, ho.x1, ho.flags & ~HF_SimpleStatic, ho.type, false);
+                    keep(entry.idx, entry.uid, ho.y0, ho.y1, ho.x0, ho.x1, ho.flags & ~HF_SimpleStatic, unmoved && plainBox(ho), candKind(ho));
                 }
             }
         }
         if (keptCount == 0) return;
         col.filtStatKept += keptCount;
-        if (sortS || !index.sortedRuns) {
-            std::sort(cellSolids.begin(), cellSolids.end(),
-                      [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; });
-        }
-        if (sortH || !index.sortedRuns) {
-            std::sort(cellHazards.begin(), cellHazards.end(),
-                      [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; });
-        }
-        auto& solids = col.solids;
-        auto& hazards = col.hazards;
-        size_t const solidCount = solids.size();
-        size_t const hazardCount = hazards.size();
-        if (!cellSolids.empty()) solids.insert(solids.end(), cellSolids.begin(), cellSolids.end());
-        if (!cellHazards.empty()) hazards.insert(hazards.end(), cellHazards.begin(), cellHazards.end());
+        auto byUid = [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; };
+        if (sortS || !index.sortedRuns) std::sort(solids.begin() + static_cast<ptrdiff_t>(solidCount), solids.end(), byUid);
+        if (sortH || !index.sortedRuns) std::sort(hazards.begin() + static_cast<ptrdiff_t>(hazardCount), hazards.end(), byUid);
         if (cellInteract.empty()) return;
         if (sortI || !index.sortedRuns) {
             std::sort(cellInteract.begin(), cellInteract.end());
@@ -992,6 +942,16 @@ namespace ap::sim {
         collisionCheckObjectsWin(g, player, objects, dt, -1e30f, 1e30f);
     }
 
+    // the touch test of a slope that can't move: getObjectRectWH(2, 2) without the lookups
+    static inline bool slopeTouches(HotObj const& ho, Obj const& o, float minX, float maxX, float minY, float maxY) {
+        float w = o.scaleX * o.width * 2.f;
+        float h = o.scaleY * o.height * 2.f;
+        if (o.rotationAligned) std::swap(w, h);
+        float const x = ho.x + o.boxOffX - w * 0.5f;
+        float const y = ho.y + o.boxOffY - h * 0.5f;
+        return x <= maxX && minX <= x + (w < 0.f ? 0.f : w) && y <= maxY && minY <= y + (h < 0.f ? 0.f : h);
+    }
+
     // applies portals, orbs, pads and items, keeps solids and hazards for later
     static int collisionCheckObjectsWin(Game& g, Player& player, std::vector<int> const& objects, float dt, float winLo,
                                         float winHi, size_t from, float winXLo, float winXHi) {
@@ -1006,12 +966,23 @@ namespace ap::sim {
         World const& world = *g.world;
         bool const trigOn = g.trig.on;
         uint32_t const skipFlags = HF_Disabled | (trigOn ? 0u : HF_GroupDisabled) | (g_trace ? 0u : HF_CollisionNoop);
+        // the hot record holds the box of an object that can't move: wrong only for recorded motion and turned objects
+        constexpr uint32_t kNotHotBox = HF_Movable | HF_MayHaveDyn | HF_AreaTarget;
+        bool const hotBoxes = !g_trace && g.rotOvN == 0 && (trigOn || !world.timeline);
         for (size_t listPos = from; listPos < objects.size(); ++listPos) {
             int const idx = objects[listPos];
             HotObj const& ho = world.hotObjs[static_cast<size_t>(idx)];
             int const type = ho.type;
             if (type == Decoration) continue;
             if (ho.flags & skipFlags) continue;
+            if (hotBoxes && (ho.flags & kNotHotBox) == 0 && ho.radius <= 0.f && candKind(ho) == CandKind::Interact) {
+                if (type == Slope) {
+                    if (!world.anyOffsetVaries && !slopeTouches(ho, world.objs[static_cast<size_t>(idx)], playerMinX, playerMaxX, playerMinY, playerMaxY))
+                        continue;
+                } else if ((ho.flags & HF_WideBand) == 0 &&
+                           !(ho.x0 <= playerMaxX && playerMinX <= ho.x1 && ho.y0 <= playerMaxY && playerMinY <= ho.y1))
+                    continue;
+            }
             GObj object = g.obj(idx);
             if ((ho.flags & HF_Toggleable) && trigOn && trigGroupDisabled(g, *object.o)) continue;
             if ((type == Breakable || type == SecretCoin || type == Collectible || type == UserCoin) &&
@@ -1026,7 +997,6 @@ namespace ap::sim {
                 continue;
             }
             if (type == CollisionObject) continue;
-            if (hasBeenActivatedByPlayer(player, object)) continue;
             Rect objRect = (type == Slope) ? object.getObjectRectWH(2.f, 2.f) : object.getObjectRect();
             bool touching;
             if (object.o->radius <= 0.f) {
@@ -1044,6 +1014,7 @@ namespace ap::sim {
                             playerBox.y, playerBox.w, playerBox.h);
                 continue;
             }
+            if (hasBeenActivatedByPlayer(player, object)) continue;
             bool obbHit = true;
             if (object.hasOrientedBox() && (!g.circleOption || object.o->radius <= 0.f)) {
                 OBB const objectOBB = objectObb(object);
@@ -1449,7 +1420,7 @@ namespace ap::sim {
     }
 
     // same as GJBaseGameLayer::checkCollisions
-    [[gnu::flatten]] static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
+    static int checkCollisionsImpl(Game& g, Player& player, float dt, bool ignoreDamage) {
         bool const wasTeleported = player.wasTeleported;
         player.wasTeleported = false;
         player.ringJumpRelated = false;
@@ -1672,6 +1643,7 @@ namespace ap::sim {
             }
             return tl_amMark[static_cast<size_t>(idx)] == tl_amStamp;
         };
+        col.boxVer = g.trig.on && g.trig.h && g.trig.anyMotion() ? g.trig.r().M().ver : 0;
         if (!cells.empty() || timeline) {
             int const x0 = std::max(cellX - 1, 0);
             int const x1 = cellX + 1;
@@ -1739,6 +1711,7 @@ namespace ap::sim {
                                 for (int idx : g.world->offsetCells[static_cast<size_t>(cx)][static_cast<size_t>(cy)]) keepBoxOffset(g, player, idx);
                             }
                             World::CellIndex const* index = nullptr;
+                            bool rebuiltCell = false;
                             if (!overridden) {
                                 if (static_cast<size_t>(cx) < g.world->cellIndex.size() &&
                                     static_cast<size_t>(cy) < g.world->cellIndex[static_cast<size_t>(cx)].size())
@@ -1751,13 +1724,14 @@ namespace ap::sim {
                                             break;
                                         }
                                     }
+                                    rebuiltCell = stale;
                                     if (stale) index = dynamicIndex(g, World::cellKey(cx, cy), *staticList);
                                 }
                             } else if (g.trig.on)
                                 index = dynamicIndex(g, World::cellKey(cx, cy), *staticList);
                             std::vector<int> const* list = staticList;
                             if (index)
-                                collisionCheckObjectsFiltered(g, player, *list, *index, dt);
+                                collisionCheckObjectsFiltered(g, player, *list, *index, dt, col.boxVer, !overridden && !rebuiltCell);
                             else
                                 collisionCheckObjects(g, player, *list, dt);
                         }
@@ -1890,9 +1864,18 @@ namespace ap::sim {
                         "      [trace] player outside the filter window before the solids (%.2f..%.2f): full lists\n",
                         tl_winLo, tl_winHi);
         }
+        // a box read from the index is as good as a new one until something moves
+        auto exactBox = [&](CandObj const& cand) {
+            if (cand.exact == 0 || g.rotOvN != 0 || g_trace) return false;
+            return (cand.flags & HF_SimpleStatic) != 0 || (!g.trig.pv && g.trig.r().M().ver == col.boxVer);
+        };
         for (int i = static_cast<int>(tl_solids.size()) - 1; i >= 0; --i) {
             CandObj const cand = tl_solids[static_cast<size_t>(i)];
-            if (g.rotOvN == 0 && (cand.flags & HF_SimpleStatic) != 0 && !g_trace) {
+            bool const simple = (cand.flags & HF_SimpleStatic) != 0;
+            bool const counted = exactBox(cand) && (simple || !stick);
+            if (counted) {
+                if ((cand.flags & HF_Toggleable) != 0 && g.trig.on && trigGroupDisabled(g, g.world->objs[static_cast<size_t>(cand.idx)]))
+                    continue;
                 float const gapIn = std::max(std::max(cand.x0 - innerMaxX, innerMinX - cand.x1),
                                              std::max(cand.y0 - innerMaxY, innerMinY - cand.y1));
                 if (gapIn < g.tickGap) g.tickGap = gapIn;
@@ -1909,7 +1892,7 @@ namespace ap::sim {
             Rect const box = (g.rotOvN == 0 && (cand.flags & HF_SimpleStatic) != 0)
                                      ? Rect{cand.x0, cand.y0, cand.x1 - cand.x0, cand.y1 - cand.y0}
                                      : o.getObjectRect();
-            if (!(g.rotOvN == 0 && (cand.flags & HF_SimpleStatic) != 0 && !g_trace)) {
+            if (!counted) {
                 g.tickGap = std::min(g.tickGap, rectGap(innerBox, box));
                 if (player.isDart) g.hazGap = std::min(g.hazGap, rectGap(playerBox, box));
             }
@@ -1985,7 +1968,9 @@ namespace ap::sim {
         };
         for (size_t i = 0; i < tl_hazards.size(); ++i) {
             CandObj const& cand = tl_hazards[i];
-            if (!spikeTodo && g.rotOvN == 0 && (cand.flags & HF_SimpleStatic) != 0 && !g_trace) {
+            if (!spikeTodo && exactBox(cand)) {
+                if ((cand.flags & HF_Toggleable) != 0 && g.trig.on && trigGroupDisabled(g, g.world->objs[static_cast<size_t>(cand.idx)]))
+                    continue;
                 float const gap = std::max(std::max(cand.x0 - playerMaxX, playerMinX - cand.x1),
                                            std::max(cand.y0 - playerMaxY, playerMinY - cand.y1));
                 if (gap < g.tickGap) g.tickGap = gap;

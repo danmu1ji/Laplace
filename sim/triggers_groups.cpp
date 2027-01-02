@@ -367,7 +367,7 @@ namespace ap::sim {
             TrigMotion& motion = heavy.Mw();
             if (auto* cell = motion.cellOv.find(key)) {
                 if (cell->v.use_count() > 1) cell->v = RefPtr<TrigMotion::CellVec>::clone(*cell->v);
-                cell->valid = false;
+                cell->hash = {};
                 return cell->v->v;
             }
             auto& slot = motion.cellOv[key];
@@ -387,7 +387,7 @@ namespace ap::sim {
                     });
             } else
                 slot.v = RefPtr<TrigMotion::CellVec>::create();
-            slot.valid = false;
+            slot.hash = {};
             return slot.v->v;
         }
 

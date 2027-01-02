@@ -61,13 +61,12 @@ namespace ap::ui {
 
             void refreshTpsNote() {
                 if (!m_tpsNote) return;
-                if (tps_bypass::conflictDetected()) {
-                    m_tpsNote->setString("TPS bypass deferred: external mod patched GD");
-                    m_tpsNote->setColor({255, 160, 90});
-                    m_tpsNote->setVisible(true);
-                } else {
-                    m_tpsNote->setVisible(false);
-                }
+                std::string note;
+                if (std::string const& problem = platform::stepCountProblem(); !problem.empty()) note = "TPS Bypass: " + problem;
+                else if (tps_bypass::conflictDetected()) note = "TPS Bypass is off: " + tps_bypass::conflictReason();
+                m_tpsNote->setString(note.c_str());
+                m_tpsNote->setScale(std::min(.5f, 400.f / std::max(1.f, m_tpsNote->getContentSize().width)));
+                m_tpsNote->setVisible(!note.empty());
             }
 
         public:
@@ -85,7 +84,7 @@ namespace ap::ui {
         protected:
             // compact layout within GD's 320pt logical height: 6 number rows, corner row, 2x4 toggle grid, note, reset
             bool initSettings() {
-                if (!initWindow(420.f, 300.f, "Settings")) return false;
+                if (!initWindow(420.f, 316.f, "Settings")) return false;
                 m_rows = {
                         {"click-limit-second", 2.0, 60.0, 1.0, false},
                         {"click-limit-stint", 2.0, 240.0, 1.0, false},
@@ -96,7 +95,7 @@ namespace ap::ui {
                 };
                 char const* names[] = {"Max clicks per second", "Max click rate, 5+ in a row", "Max clicks per tick", "Beam (states per tick)", "Offline time budget (s, 0 = none)", "TPS (when TPS Bypass is on)"};
                 for (size_t i = 0; i < m_rows.size(); ++i) {
-                    float const y = 102.f - 18.5f * static_cast<float>(i);
+                    float const y = 112.f - 20.5f * static_cast<float>(i);  // an input box is 20.4 high
                     auto* name = label(names[i], .34f);
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, y));
@@ -120,7 +119,7 @@ namespace ap::ui {
                     m_buttonMenu->addChildAtPosition(plus, Anchor::Center, ccp(168.f, y));
                 }
 
-                float const cornerY = -9.f;
+                float const cornerY = -11.f;
                 auto* name = label("Bot info position", .34f);
                 name->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-192.f, cornerY));
@@ -136,7 +135,7 @@ namespace ap::ui {
                 char const* toggleNames[] = {
                     "Auto reset (live)",
                     "Fastest search",
-                    "TPS Bypass (Hz)",
+                    "TPS Bypass",
                     "Center clicks",
                     "Human clicks",
                     "Anti-secret-way",
@@ -168,7 +167,7 @@ namespace ap::ui {
                 }
 
                 m_tpsNote = CCLabelBMFont::create("", "chatFont.fnt");
-                m_tpsNote->setScale(.50f);
+                m_tpsNote->setColor({255, 160, 90});
                 m_mainLayer->addChildAtPosition(m_tpsNote, Anchor::Center, ccp(0.f, -109.f));
                 refreshTpsNote();
 
@@ -495,13 +494,14 @@ namespace ap::ui {
                             "macro.");
                     return;
                 }
-                m_info->setText("Play opens the macro in the level you are in.");
+                m_info->setText("Play starts the macro in the level you are in.");
+                m_info->setColor(kGray);
                 for (int k = 0; k < kPerPage; ++k) {
                     int const index = m_page * kPerPage + k;
                     if (index >= static_cast<int>(m_files.size())) break;
-                    float const y = 62.f - 30.f * static_cast<float>(k);
+                    float const y = 68.f - 30.f * static_cast<float>(k);
                     auto* name = CCLabelBMFont::create(macroDisplayName(m_files[static_cast<size_t>(index)]).c_str(), "chatFont.fnt");
-                    name->setScale(.7f);
+                    name->setScale(std::min(.7f, 270.f / std::max(1.f, name->getContentSize().width)));
                     name->setAnchorPoint({0.f, .5f});
                     m_mainLayer->addChildAtPosition(name, Anchor::Center, ccp(-160.f, y));
                     auto* play = CCMenuItemSpriteExtra::create(buttonSprite("Play", "GJ_button_01.png", .55f), this, menu_selector(MacrosPopup::onPlay));
@@ -609,10 +609,15 @@ namespace ap::ui {
             return sprite;
         }
 
-        // the key's name, plain and bright
+        // the key's name, plain and bright, in the room left of the text after it
+        void setKeycap(CCLabelBMFont* text, std::string const& key) {
+            text->setString(key.c_str());
+            text->setScale(std::min(.42f, 27.f / std::max(1.f, text->getContentSize().width)));
+        }
+
         CCLabelBMFont* keycap(std::string const& key) {
-            auto* text = CCLabelBMFont::create(key.c_str(), "goldFont.fnt");
-            text->setScale(.42f);
+            auto* text = CCLabelBMFont::create("", "goldFont.fnt");
+            setKeycap(text, key);
             return text;
         }
 
@@ -626,9 +631,7 @@ namespace ap::ui {
         class MenuPopup : public Window {
             SimpleTextArea* m_info = nullptr;
             std::vector<std::pair<CCLabelBMFont*, Action>> m_keycaps;
-            CCMenuItemToggler* m_antiSecretToggle = nullptr;
-            CCMenuItemToggler* m_findSecretToggle = nullptr;
-            CCMenuItemToggler* m_humanClicksToggle = nullptr;
+            std::vector<std::pair<CCMenuItemToggler*, bool Settings::*>> m_settingChecks;
 
         public:
             // usual cocos create
@@ -645,13 +648,18 @@ namespace ap::ui {
         protected:
             enum Check { ShowPath, ShowInfo, SafeMode, AntiSecretWay, FindSecretWays, HumanClicks, Record, Play, SaveOnDeath };
 
-            // checkbox with its text, in a section
-            float addCheck(Check check, char const* text, bool on, CCPoint pos, CCMenuItemToggler** outToggle = nullptr) {
-                auto* toggler = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(MenuPopup::onCheck), .50f);
+            // checkbox of a setting, kept in sync with it
+            float addCheck(Check check, char const* text, bool Settings::* setting, CCPoint pos) {
+                return addCheck(check, text, Settings::get().*setting, pos, setting);
+            }
+
+            // checkbox with its text, in a section; 16.5 high, the distance of two rows
+            float addCheck(Check check, char const* text, bool on, CCPoint pos, bool Settings::* setting = nullptr) {
+                auto* toggler = CCMenuItemToggler::createWithStandardSprites(this, menu_selector(MenuPopup::onCheck), .47f);
                 toggler->toggle(on);
                 toggler->setTag(check);
                 m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, pos);
-                if (outToggle) *outToggle = toggler;
+                if (setting) m_settingChecks.emplace_back(toggler, setting);
                 auto* name = label(text, .32f);
                 name->setAnchorPoint({0.f, .5f});
                 name->setScale(std::min(.32f, 152.f / std::max(1.f, name->getContentSize().width)));
@@ -681,8 +689,6 @@ namespace ap::ui {
             // builds the main menu window
             bool initMenu() {
                 if (!initWindow(440.f, 318.f, "Laplace")) return false;
-                auto const& options = Settings::get();
-
                 if (auto* discordLogo = logo("discord.png"_spr, 32.f)) {
                     auto* discord = CCMenuItemSpriteExtra::create(discordLogo, this, menu_selector(MenuPopup::onDiscord));
                     discord->setID("discord"_spr);
@@ -709,17 +715,16 @@ namespace ap::ui {
                     line->setColor({255, 233, 194});
                     m_mainLayer->addChildAtPosition(line, Anchor::Center, left + ccp(-58.f, y));
                 }
-                addCheck(ShowPath, "Show path", options.overlay, left + ccp(-80.f, 22.f));
-                addCheck(ShowInfo, "Show info", options.showStatus, left + ccp(15.f, 22.f));
-                addCheck(SafeMode, "Safe mode", options.safeMode, left + ccp(-80.f, 5.5f));
-                float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", options.antiSecretWay,
-                                                     left + ccp(-80.f, -11.f), &m_antiSecretToggle);
+                addCheck(ShowPath, "Show path", &Settings::overlay, left + ccp(-80.f, 22.f));
+                addCheck(ShowInfo, "Show info", &Settings::showStatus, left + ccp(15.f, 22.f));
+                addCheck(SafeMode, "Safe mode", &Settings::safeMode, left + ccp(-80.f, 5.5f));
+                float const antiSecretEnd = addCheck(AntiSecretWay, "Anti-secret-way", &Settings::antiSecretWay,
+                                                     left + ccp(-80.f, -11.f));
                 addInfo(left + ccp(-80.f + antiSecretEnd + 9.f, -11.f), menu_selector(MenuPopup::onAntiSecretInfo));
-                float const findSecretEnd = addCheck(FindSecretWays, "Find secret ways", options.findSecretWays,
-                                                     left + ccp(-80.f, -27.5f), &m_findSecretToggle);
+                float const findSecretEnd = addCheck(FindSecretWays, "Find secret ways", &Settings::findSecretWays,
+                                                     left + ccp(-80.f, -27.5f));
                 addInfo(left + ccp(-80.f + findSecretEnd + 9.f, -27.5f), menu_selector(MenuPopup::onFindSecretInfo));
-                addCheck(HumanClicks, "Human clicks", options.humanClicks, left + ccp(-80.f, -44.f),
-                         &m_humanClicksToggle);
+                addCheck(HumanClicks, "Human clicks", &Settings::humanClicks, left + ccp(-80.f, -44.f));
                 auto* longSearch = CCMenuItemSpriteExtra::create(buttonSprite("Long search", "GJ_button_01.png", .5f), this, menu_selector(MenuPopup::onLongSearch));
                 m_buttonMenu->addChildAtPosition(longSearch, Anchor::Center, left + ccp(0.f, -63.f));
                 addInfo(left + ccp(longSearch->getContentSize().width / 2.f + 11.f, -63.f), menu_selector(MenuPopup::onLongSearchInfo));
@@ -745,7 +750,7 @@ namespace ap::ui {
                 m_keycaps.emplace_back(playKey, Action::Play);
                 playKey->setAnchorPoint({0.f, .5f});
                 m_mainLayer->addChildAtPosition(playKey, Anchor::Center, right + ccp(-80.f + playEnd + 6.f, 0.f));
-                addCheck(SaveOnDeath, "Save on death", options.saveOnDeath, right + ccp(-80.f, -20.f));
+                addCheck(SaveOnDeath, "Save on death", &Settings::saveOnDeath, right + ccp(-80.f, -20.f));
                 auto* load = CCMenuItemSpriteExtra::create(wideButton("Load", "GJ_button_01.png"), this, menu_selector(MenuPopup::onLoad));
                 m_buttonMenu->addChildAtPosition(load, Anchor::Center, right + ccp(-47.f, -89.f));
                 auto* save = CCMenuItemSpriteExtra::create(wideButton("Save", "GJ_button_01.png"), this, menu_selector(MenuPopup::onSave));
@@ -780,15 +785,18 @@ namespace ap::ui {
 
             // shows the keys chosen in the keys window
             void refreshKeys() override {
-                for (auto const& [cap, action] : m_keycaps) cap->setString(keyName(action).c_str());
+                for (auto const& [cap, action] : m_keycaps) setKeycap(cap, keyName(action));
             }
 
-            // keeps Anti-secret-way and Human clicks in sync when toggled inside SettingsPopup or reset
+            // keeps the checkboxes in sync when SettingsPopup changes or resets settings
             void refreshSettings() override {
-                auto const& s = Settings::get();
-                if (m_antiSecretToggle) m_antiSecretToggle->toggle(s.antiSecretWay);
-                if (m_findSecretToggle) m_findSecretToggle->toggle(s.findSecretWays);
-                if (m_humanClicksToggle) m_humanClicksToggle->toggle(s.humanClicks);
+                for (auto const& [toggler, setting] : m_settingChecks) toggler->toggle(Settings::get().*setting);
+            }
+
+            // one of the two secret way options turned the other one off
+            void refreshOthers(CCObject* clicked) {
+                for (auto const& [toggler, setting] : m_settingChecks)
+                    if (toggler != clicked) toggler->toggle(Settings::get().*setting);
             }
 
             // level name
@@ -814,16 +822,16 @@ namespace ap::ui {
                 case AntiSecretWay:
                     Mod::get()->setSettingValue<bool>("anti-secret-way", on);
                     Settings::get().reload();
-                    if (on && m_findSecretToggle) m_findSecretToggle->toggle(false);
+                    refreshOthers(sender);
                     break;
                 case FindSecretWays:
                     Mod::get()->setSettingValue<bool>("find-secret-ways", on);
                     Settings::get().reload();
-                    if (on && m_antiSecretToggle) m_antiSecretToggle->toggle(false);
+                    refreshOthers(sender);
                     break;
                 case HumanClicks:
                     Mod::get()->setSettingValue<bool>("human-clicks", on);
-                    Settings::get().humanClicks = on;
+                    Settings::get().reload();
                     break;
                 case SaveOnDeath:
                     Mod::get()->setSettingValue<bool>("save-on-death", on);
