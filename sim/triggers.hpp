@@ -1059,6 +1059,43 @@ namespace ap::sim {
     void trigPosCacheScopeBegin(bool& prev);
     void trigPosCacheScopeEnd(bool prev);
     Rect trigRectCached(Game const& g, int idx);
+
+    // Objects that triggers move, by the x they have before any trigger: those with the same groups always shift together, so
+    // a question about a range of x takes one offset and one binary search for all of them.
+    struct MovedByX {
+        struct Lot {
+            int first;          // any member, for the offset
+            float width = 0.f;  // of the widest member
+            bool own = false;   // members can get an entry of their own or an area offset
+            std::vector<std::pair<float, int>> byX;  // left end and index
+        };
+        struct Own {
+            int idx;
+            uint32_t lot;
+            float left;
+        };
+        std::vector<Lot> lots;
+        std::vector<Own> owns;  // members of the lots with `own`, by index like the entries
+        uint64_t serial = 0;    // another one for every build
+        // where everything is in one state of the triggers
+        struct Placed {
+            uint64_t serial = 0;
+            uint64_t motionVer = 0;
+            uint64_t dynVer = 0;
+            uint64_t playerVer = 0;
+            std::shared_ptr<FlatMap<int, AreaOff> const> areas;  // held, so that its address stays its name
+            std::vector<double> shifts;                          // of the lots
+            bool entries = false;
+            std::vector<float> lo;  // of the owns, rounded outwards
+            std::vector<float> hi;
+        };
+        void build(World const& w, std::vector<int> const& objs);
+        // indexes of the objects whose rect may reach into [lo, hi], sorted: none is missing, the caller tests the rects
+        void find(Game const& g, float lo, float hi, std::vector<int>& out) const;
+        void place(Game const& g, Placed& at) const;
+        // the states of a search mostly share their triggers, and all inputs tried in one state do
+        Placed const& placed(Game const& g) const;
+    };
     void trigLastPos(Game const& g, int idx, float& x, float& y);
     void trigNodePos(Game const& g, int idx, float& x, float& y);
     float trigRotation(Game const& g, int idx);
