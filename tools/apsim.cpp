@@ -5575,6 +5575,36 @@ namespace {
             };
             check(!keeps(false, 360.f) && keeps(true, 360.f) && keeps(false, 120.f),
                   "anti_secret_way : a mode portal of the way has to be taken, one behind a wall not");
+
+            // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
+            auto leftOut = [&](int type, int id) {
+                World w;
+                w.levelName = "anti_secret_state";
+                w.length = 1500.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 600.f, 300.f, type, 36.f, 60.f);
+                portal.id = id;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p1.x = 640.f;
+                g.p1.y = 200.f;
+                g.p1.vehicleSize = 0.6f;
+                g.p1.playerSpeed = 1.3f;
+                g.p2 = g.p1;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                return rule.missed(g, {}) >= 0;
+            };
+            check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
+                  "anti_secret_way : a portal that sets the state the player already has is ignored");
+            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
+                  "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
         }
 
         return check.failures;

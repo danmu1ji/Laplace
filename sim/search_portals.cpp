@@ -1,7 +1,8 @@
-// Hard rule of the anti-secret-way: a game mode or size portal on the way of a player has to be taken. Of portals at the same
+// Hard rule of the anti-secret-way: a game mode, size, speed or gravity portal on the way of a player has to be taken, unless
+// the player already is in the state it sets. Of portals of the same kind at the same
 // x one is enough for each player; in a two player part the second one of such a pair belongs to the other player. Portals
-// behind a wall are another way, unless the player flies outside of everything. A size portal alone is often an obstacle, so
-// those only count in two player parts.
+// behind a wall are another way, unless the player flies outside of everything. A size or gravity portal alone is often
+// an obstacle, so those only count in two player parts.
 
 #include "search_internal.hpp"
 
@@ -23,10 +24,29 @@ namespace ap::sim {
             constexpr float kLaneGap = 40.f;   // spikes closer than that to both belong to the same lane
             constexpr float kFastest = 800.f;  // units a second, with some slack
 
-            bool counts(Obj const& o) { return isGameModePortal(o.type) || o.type == MiniSizePortal || o.type == RegularSizePortal; }
+            bool isGravity(Obj const& o) { return o.type == NormalGravityPortal || o.type == InverseGravityPortal; }
+            bool counts(Obj const& o) {
+                return isGameModePortal(o.type) || o.type == MiniSizePortal || o.type == RegularSizePortal || o.isSpeedPortal() || isGravity(o);
+            }
 
-            bool changesNothing(Player const& p, int type) {
-                switch (type) {
+            // portals of different kinds next to each other are not a choice
+            int kindOf(Obj const& o) { return o.isSpeedPortal() ? 1 : isGravity(o) ? 2 : 0; }
+
+            float speedOf(Obj const& o) {
+                switch (o.id) {
+                case ObjId::SpeedSlow: return 0.7f;
+                case ObjId::SpeedFast: return 1.1f;
+                case ObjId::SpeedFaster: return 1.3f;
+                case ObjId::SpeedFastest: return 1.6f;
+                default: return 0.9f;
+                }
+            }
+
+            bool changesNothing(Player const& p, Obj const& o) {
+                if (o.isSpeedPortal()) return std::fabs(p.playerSpeed - speedOf(o)) < 0.01f;
+                switch (o.type) {
+                case NormalGravityPortal: return !p.isUpsideDown;
+                case InverseGravityPortal: return p.isUpsideDown;
                 case RegularSizePortal: return !(p.vehicleSize < 1.f);
                 case MiniSizePortal: return p.vehicleSize < 1.f;
                 case ShipPortal: return p.isShip;
@@ -65,10 +85,11 @@ namespace ap::sim {
                 std::array<bool, 2> took{};
                 float pair = 1e30f;  // height between it and the nearest one that was taken
             };
-            Gate gateOf(PortalRule const& rule, Game const& g, Rect const& at) {
+            Gate gateOf(PortalRule const& rule, Game const& g, int portal, Rect const& at) {
                 Gate out;
+                int const kind = kindOf(g.world->objs[static_cast<size_t>(portal)]);
                 each(rule, g, at.maxX() - 3.f * kSameGate, at.maxX() + 3.f * kSameGate, [&](int i, Rect const& r) {
-                    if (std::fabs(r.midX() - at.midX()) > kSameGate) return;
+                    if (std::fabs(r.midX() - at.midX()) > kSameGate || kindOf(g.world->objs[static_cast<size_t>(i)]) != kind) return;
                     for (int who : {1, 2})
                         if (takenBy(g, i, who)) {
                             out.took[static_cast<size_t>(who - 1)] = true;
@@ -190,17 +211,17 @@ namespace ap::sim {
                 if (sideways(p)) return;
                 eachPassed(*this, g, before, who, [&](int i, Rect const& r) {
                     if (found >= 0) return;
-                    int const type = g.world->objs[static_cast<size_t>(i)].type;
+                    Obj const& o = g.world->objs[static_cast<size_t>(i)];
                     float const mine = awayFrom(r, p.y);
                     float const theirs = g.isDualMode ? awayFrom(r, other.y) : 1e30f;
                     if (std::min(mine, theirs) > kFar) return;
-                    if (!two && (sizeOnly(g.world->objs[static_cast<size_t>(i)]) || std::binary_search(repeated.begin(), repeated.end(), i))) return;
+                    if (!two && (sizeOnly(o) || isGravity(o) || std::binary_search(repeated.begin(), repeated.end(), i))) return;
                     bool const passedToo = g.isDualMode && playerRect(other).x >= r.maxX();
                     // flown through without any effect: it does nothing
-                    bool const mayTake = mine > 0.f && !changesNothing(p, type) && !walledOff(*this, p, r);
-                    bool const mayTakeToo = passedToo && !g.world->objs[static_cast<size_t>(i)].movable && theirs > 0.f && !changesNothing(other, type) && !walledOff(*this, other, r);
+                    bool const mayTake = mine > 0.f && !changesNothing(p, o) && !walledOff(*this, p, r);
+                    bool const mayTakeToo = passedToo && !o.movable && theirs > 0.f && !changesNothing(other, o) && !walledOff(*this, other, r);
                     if (!mayTake && !mayTakeToo) return;
-                    Gate const gate = gateOf(*this, g, r);
+                    Gate const gate = gateOf(*this, g, i, r);
                     bool const tookP = gate.took[static_cast<size_t>(who - 1)];
                     bool const tookO = gate.took[static_cast<size_t>(2 - who)];
                     if (!two) {
@@ -224,10 +245,10 @@ namespace ap::sim {
             if (sideways(p)) return -1;
             int found = -1;
             eachPassed(*this, g, before, who, [&](int i, Rect const& r) {
-                if (found >= 0 || changesNothing(p, g.world->objs[static_cast<size_t>(i)].type) || walledOff(*this, p, r)) return;
+                if (found >= 0 || changesNothing(p, g.world->objs[static_cast<size_t>(i)]) || walledOff(*this, p, r)) return;
                 float const mine = awayFrom(r, p.y);
                 if (mine <= 0.f || mine > kFar || mine > awayFrom(r, otherY)) return;
-                if (!gateOf(*this, g, r).took[static_cast<size_t>(who - 1)]) found = i;
+                if (!gateOf(*this, g, i, r).took[static_cast<size_t>(who - 1)]) found = i;
             });
             return found;
         }

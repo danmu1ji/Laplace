@@ -203,7 +203,7 @@
 		},
 		"anti-secret-way": {
 			"name": "Anti-secret-way",
-			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. In two player parts, flying past a game mode or size portal counts as dead; the rest is relaxed where the bot finds no other way through. Used by live, whole level and long search.",
+			"description": "Keeps the bot on the intended way: takes every speed and game mode portal, flies between obstacles instead of around them, does not squeeze through rows of spikes, and sends each player of a two player part down their own path. In two player parts, flying past a game mode, size, speed or gravity portal counts as dead, unless it would change nothing; the rest is relaxed where the bot finds no other way through. Used by live, whole level and long search.",
 			"type": "bool",
 			"default": true
 		},

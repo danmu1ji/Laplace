@@ -11,7 +11,7 @@ new or changed compared with APT v1.1.0. The older entries are APT's own.
 - **Death gimmicks**: levels that need a death first are solved in two phases, setup and run.
 
 ### How the route looks
-- **Anti-secret-way** (on by default): takes every speed and game mode portal, flies between two obstacles instead of around them, does not squeeze through rows of spikes, and in two player parts sends each player down their own path. In two player parts, flying past a game mode or size portal counts as dead in every search. The rest is relaxed where the bot finds no other way.
+- **Anti-secret-way** (on by default): takes every speed and game mode portal, flies between two obstacles instead of around them, does not squeeze through rows of spikes, and in two player parts sends each player down their own path. In two player parts, flying past a game mode, size, speed or gravity portal counts as dead in every search, unless the player already is in the state it sets. The rest is relaxed where the bot finds no other way.
 - **Fewer micro-clicks**: wave parts are flown again with the fewest and longest clicks, in live play too.
 - **Center clicks**: moves every click toward the middle of its safe window, in live play too.
 - **Human clicks**: smoother flying and a calmer click rhythm.
