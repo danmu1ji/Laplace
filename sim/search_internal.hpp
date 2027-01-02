@@ -1430,13 +1430,10 @@ namespace ap::sim::search_impl {
 
         // returns true if the player was teleported a few ticks before t
         bool tpRecent(bool second, int t) const { return t - (second ? tpAt2 : tpAt1) <= kTpEsc; }
-        // a player with control may stand still this many stuck limits in all before it reaches somewhere new: a place the
-        // level sends lost players to and never lets go kills nobody
-        static constexpr int kWaitKills = 4;
+        static constexpr int kHeldMax = 28800;
         float px = 0;
         float py = 0;
-        int held = 0;    // ticks without a move
-        int waited = 0;  // the same, all since the last new place
+        int held = 0;
         static constexpr int kTouchMax = 16;
         uint8_t touchResets = 0;
         bool touchGrace = false;
@@ -1492,13 +1489,12 @@ namespace ap::sim::search_impl {
             bool const still = x == px && y == py;
             px = x;
             py = y;
-            if (still) ++held;
-            else held = 0;
-            if (still && waited < kWaitKills * kill) {
-                ++waited;
+            if (still && held < kHeldMax) {
+                ++held;
                 tick = t;
                 return false;
             }
+            if (!still) held = 0;
             bool grew = false;
             if (x > x1 + margin) {
                 x1 = x;
@@ -1525,7 +1521,6 @@ namespace ap::sim::search_impl {
             if ((x >= x1 - kCellBack || goingLeft) && newCell(x, y)) grew = true;
             if (grew) {
                 tick = t;
-                waited = 0;
                 touchGrace = false;
                 touchResets = 0;
                 return false;
