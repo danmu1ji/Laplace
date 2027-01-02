@@ -3031,6 +3031,7 @@ namespace ap::sim::search_impl {
             size_t choiceLo = 0;
             size_t choiceHi = 0;
             uint64_t choiceAct[4] = {0, 0, 0, 0};
+            PortalRule::Near portals;
         };
         // expands one live state (all its inputs)
         void expandNode(ExpandWorker& wk, size_t i);
@@ -3042,7 +3043,6 @@ namespace ap::sim::search_impl {
             bool hold;
             bool isPress;
             Game* game;
-            PortalRule::Near portals;
             bool inEndZone;
             int cAway;
             Span cSpan;

@@ -199,13 +199,17 @@ namespace ap::sim {
 
         void PortalRule::look(Game const& g, Near& out) const {
             out.n = 0;
+            if (moving.empty()) return;
+            int const players = g.isDualMode ? 2 : 1;
+            std::array<Rect, 2> const box{playerRect(g.p1), players == 2 ? playerRect(g.p2) : Rect{}};
             for (int const i : moving) {
                 Rect const r = trigRectCached(g, i);
-                for (int who = 1; who <= (g.isDualMode ? 2 : 1); ++who) {
-                    Player const& p = who == 1 ? g.p1 : g.p2;
-                    if (out.n == static_cast<int>(out.portals.size()) || !meets(p, r)) continue;
+                for (int who = 1; who <= players; ++who) {
+                    Rect const& b = box[static_cast<size_t>(who - 1)];
+                    if (!(b.x < r.maxX() && b.maxX() > r.x)) continue;
                     out.who[static_cast<size_t>(out.n)] = static_cast<uint8_t>(who);
-                    out.portals[static_cast<size_t>(out.n++)] = {i, p.x};
+                    out.portals[static_cast<size_t>(out.n++)] = {i, who == 1 ? g.p1.x : g.p2.x};
+                    if (out.n == static_cast<int>(out.portals.size())) return;
                 }
             }
         }
