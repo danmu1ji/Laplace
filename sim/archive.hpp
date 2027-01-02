@@ -31,6 +31,7 @@ namespace ap::sim {
         bool soloPortals = true;    // also in parts for one player
         int maxCps = 16;  // as in SearchOptions
         double maxRate = 48.0;
+        std::vector<uint8_t> priorInputs;  // played before the start state, their clicks count for the limits
         std::function<void()> threadInit;
     };
 
@@ -53,9 +54,11 @@ namespace ap::sim {
         void addRoute(std::vector<uint8_t> const& inputs);
         // drops every state that takes one of these {x, y, y after it}; safe between runs
         void avoidTeleports(std::vector<std::array<float, 3>> teleports);
-        // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none)
+        // works for `seconds` (0: until cancelled), returns early when a route completes or reaches `stopTick` (0: none).
+        // `maxSteps` (0: none) ends the run after that many simulated ticks: with one thread, the same result on every PC
         ArchiveResult run(double seconds, std::atomic<bool> const* cancel = nullptr,
-                          std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0);
+                          std::function<void(ArchiveResult const&)> const& progress = {}, int stopTick = 0,
+                          long long maxSteps = 0);
         // layers reached by each way to meet the last speed changes that is still being followed, see Impl::Front
         std::vector<int> openPhases() const;
         // up to `max` distinct routes to stored states, furthest first: enough to rebuild the archive with addRoute

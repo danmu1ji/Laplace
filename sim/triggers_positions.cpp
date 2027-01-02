@@ -2,6 +2,10 @@
 
 #include "triggers_internal.hpp"
 
+#include <array>
+#include <map>
+#include <tuple>
+
 namespace ap::sim {
     // true if the object has its own entry
     bool trigHasDyn(Game const& g, int idx) { return g.trig.on && g.trig.d && dynOf(g, idx) != nullptr; }
@@ -318,6 +322,20 @@ namespace ap::sim {
     // current collision rect of an object, triggers included (getObjectRect of the game)
     Rect trigRect(Game const& g, int idx) { return trigRectWith(g, idx, trigAreaOff(g, idx)); }
 
+    // rect of an object that triggers moved to (x, y) without turning or scaling it
+    static Rect shiftedRect(Obj const& o, double x, double y) {
+        if (o.rectGen) return genericObjRectStatic(o, static_cast<float>(x), static_cast<float>(y));
+        if (o.useOuterOb && o.obbGen) {
+            Point corners[4];
+            OBB::cornersFromHalfAxes(corners, Point{static_cast<float>(x) + o.boxOffX, static_cast<float>(y) + o.boxOffY}, o.obbHx, o.obbHy, o.obbVx, o.obbVy);
+            return OBB::boundingRectOf(corners);
+        }
+        Rect rect = o.rect;
+        rect.x += static_cast<float>(x) - static_cast<float>(o.posX);
+        rect.y += static_cast<float>(y) - static_cast<float>(o.posY);
+        return rect;
+    }
+
     static Rect trigRectWith(Game const& g, int idx, AreaOff const* off) {
         Obj const& o = objAt(g, idx);
         double x, y;
@@ -373,16 +391,125 @@ namespace ap::sim {
             y = entry->y;
         } else
             groupPos(g, o, x, y);
-        if (o.rectGen) return genericObjRectStatic(o, static_cast<float>(x), static_cast<float>(y));
-        if (o.useOuterOb && o.obbGen) {
-            Point corners[4];
-            OBB::cornersFromHalfAxes(corners, Point{static_cast<float>(x) + o.boxOffX, static_cast<float>(y) + o.boxOffY}, o.obbHx, o.obbHy, o.obbVx, o.obbVy);
-            return OBB::boundingRectOf(corners);
+        return shiftedRect(o, x, y);
+    }
+
+    void MovedByX::build(World const& w, std::vector<int> const& objs) {
+        lots.clear();
+        owns.clear();
+        static std::atomic<uint64_t> builds{0};
+        serial = ++builds;
+        std::map<std::tuple<int, bool, bool>, size_t> lotOf;
+        for (int const idx : objs) {
+            size_t const i = static_cast<size_t>(idx);
+            Obj const& o = w.objs[i];
+            bool const own = w.mayHaveDyn[i] || (w.hasAreaEffects && w.areaTarget[i]);
+            // without a signature nobody is known to share its groups
+            int const key = o.groupSig >= 0 ? o.groupSig : -1 - idx;
+            auto const [it, fresh] = lotOf.try_emplace({key, o.lockX != 0, own}, lots.size());
+            if (fresh) lots.push_back(Lot{idx, 0.f, own, {}});
+            Lot& lot = lots[it->second];
+            Rect const r = shiftedRect(o, o.posX, o.posY);
+            lot.byX.emplace_back(r.x, idx);
+            lot.width = std::max(lot.width, r.w);
+            if (own) owns.push_back({idx, static_cast<uint32_t>(it->second), r.x});
         }
-        Rect rect = o.rect;
-        rect.x += static_cast<float>(x) - static_cast<float>(o.posX);
-        rect.y += static_cast<float>(y) - static_cast<float>(o.posY);
-        return rect;
+        std::sort(owns.begin(), owns.end(), [](Own const& a, Own const& b) { return a.idx < b.idx; });
+        for (Lot& lot : lots) std::sort(lot.byX.begin(), lot.byX.end());
+    }
+
+    // the rects are rounded to float a few times on their way
+    static double roundingAt(double x) { return 1.0 + std::fabs(x) * 1e-6; }
+
+    void MovedByX::place(Game const& g, Placed& at) const {
+        World const& w = *g.world;
+        at.shifts.resize(lots.size());
+        for (size_t l = 0; l < lots.size(); ++l) {
+            Obj const& first = w.objs[static_cast<size_t>(lots[l].first)];
+            double x, y;
+            groupPos(g, first, x, y);
+            at.shifts[l] = x - first.posX;
+        }
+        bool const areas = w.hasAreaEffects && !g.trig.areaOffEmpty();
+        at.entries = !owns.empty() && (areas || g.trig.pv || (g.trig.d && !g.trig.rd().objDyn.empty()));
+        if (!at.entries) return;
+        at.lo.resize(owns.size());
+        at.hi.resize(owns.size());
+        PSet const* const pset = psetOf(g);
+        auto const& dyn = g.trig.rd().objDyn;
+        size_t hint = 0;
+        for (size_t n = 0; n < owns.size(); ++n) {
+            Own const& own = owns[n];
+            auto reaches = [&](double left, double right) {
+                at.lo[n] = static_cast<float>(left - roundingAt(left));
+                at.hi[n] = static_cast<float>(right + roundingAt(right));
+            };
+            size_t const i = static_cast<size_t>(own.idx);
+            ObjDyn const* entry = nullptr;
+            if (pset && bitOf(pset->objBits, own.idx)) {
+                if (g.trig.pv) entry = g.trig.pv->dyn.find(own.idx);
+            } else if (dyn.mayContain(own.idx)) {
+                size_t const k = dyn.indexHint(own.idx, hint);
+                if (k < dyn.size()) entry = &dyn.at(k).second;
+            }
+            Obj const& o = w.objs[i];
+            bool const turned = entry && (entry->rotated || entry->scaled);
+            if ((areas && w.areaTarget[i] && g.trig.areaOff().find(own.idx)) || (entry && entry->outerOb && !turned)) {
+                at.lo[n] = -std::numeric_limits<float>::infinity();
+                at.hi[n] = std::numeric_limits<float>::infinity();
+            } else if (turned) {
+                // whatever the angle, the box stays within half of its two sides around its middle, and that stays in its
+                // first place until one of its groups moves
+                double const half = 0.5 * (std::fabs((entry->scaled ? entry->sclX : o.scaleX) * o.width * o.sws) +
+                                           std::fabs((entry->scaled ? entry->sclY : o.scaleY) * o.height * o.shs));
+                bool const moved = g.trig.anyMotion() && trigObjMoved(g, o);
+                double const middle = (moved ? entry->x : o.posX) + o.boxOffX;
+                reaches(middle - half, middle + half);
+            } else {
+                double const left = own.left + (entry ? entry->x - o.posX : at.shifts[own.lot]);
+                reaches(left, left + lots[own.lot].width);
+            }
+        }
+    }
+
+    auto MovedByX::placed(Game const& g) const -> Placed const& {
+        static thread_local std::array<Placed, 64> recent;
+        uint64_t const motionVer = g.trig.r().M().ver * 2 + (g.trig.anyMotion() ? 1 : 0);
+        uint64_t const dynVer = g.trig.d ? g.trig.rd().ver : 0;
+        uint64_t const playerVer = g.trig.pv ? g.trig.pv->ver : 0;
+        uint64_t const name = mix64(mix64(mix64(mix64(serial, motionVer), dynVer), playerVer), reinterpret_cast<uintptr_t>(g.trig.areaOffP.get()));
+        Placed& at = recent[static_cast<size_t>(name >> 58)];
+        if (at.serial == serial && at.motionVer == motionVer && at.dynVer == dynVer && at.playerVer == playerVer && at.areas == g.trig.areaOffP) return at;
+        at.serial = serial;
+        at.motionVer = motionVer;
+        at.dynVer = dynVer;
+        at.playerVer = playerVer;
+        at.areas = g.trig.areaOffP;
+        place(g, at);
+        return at;
+    }
+
+    void MovedByX::find(Game const& g, float lo, float hi, std::vector<int>& out) const {
+        out.clear();
+        if (lots.empty()) return;  // then the level may have no trigger state at all
+        Placed const& at = placed(g);
+        double const reach = roundingAt(std::max(std::fabs(lo), std::fabs(hi)));
+        for (size_t l = 0; l < lots.size(); ++l) {
+            Lot const& lot = lots[l];
+            if (lot.own && at.entries) continue;
+            double const margin = roundingAt(at.shifts[l]) + reach;
+            double const to = hi - at.shifts[l] + margin;
+            float const from = static_cast<float>(lo - at.shifts[l] - lot.width - margin);
+            for (auto it = std::lower_bound(lot.byX.begin(), lot.byX.end(), std::make_pair(from, -1)); it != lot.byX.end() && it->first <= to; ++it)
+                out.push_back(it->second);
+        }
+        if (at.entries) {
+            float const left = static_cast<float>(lo - reach);
+            float const right = static_cast<float>(hi + reach);
+            for (size_t n = 0; n < owns.size(); ++n)
+                if (at.hi[n] >= left && at.lo[n] <= right) out.push_back(owns[n].idx);
+        }
+        std::sort(out.begin(), out.end());
     }
 
     // m_lastPosition of the object, used by the physics for moving platform speed
@@ -776,13 +903,12 @@ namespace ap::sim {
         World const& w = *g.world;
         Rect const box{x0, y0, x1 - x0, y1 - y0};
         if (areaMovedHit(g, box)) return true;
-        auto const& overrides = g.trig.r().M().cellOv.items;
+        auto const& overrides = g.trig.r().M().cellOv;
         int const cx0 = std::max(0, World::cellOfF(x0) - 1);
         int const cx1 = World::cellOfF(x1) + 1;
         int const cy0 = std::max(0, w.cellYOfF(y0) - 1);
         int const cy1 = w.cellYOfF(y1) + 1;
-        auto it = std::lower_bound(overrides.begin(), overrides.end(), World::cellKey(cx0, 0), [](auto const& e, int key) { return e.first < key; });
-        for (; it != overrides.end() && it->first <= World::cellKey(cx1, 4095); ++it) {
+        for (auto it = overrides.from(World::cellKey(cx0, 0)); it != overrides.end() && it->first <= World::cellKey(cx1, 4095); ++it) {
             int const cy = it->first % 4096;
             if (cy < cy0 || cy > cy1 || !it->second.v) continue;
             for (int idx : it->second.v->v) {

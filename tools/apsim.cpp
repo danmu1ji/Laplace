@@ -1229,6 +1229,7 @@ namespace {
         }
 
         SearchOptions opt;
+        bool secretWays = false;
         opt.maxBeamWidth = 0;
         ap::render::RenderOptions renderOpt;
         auto parseRenderOpt = [&](int& i) -> bool {
@@ -1395,7 +1396,7 @@ namespace {
             else if (!std::strcmp(argv[i], "--no-anti-secret-way"))
                 opt.antiSecretWay = false;
             else if (!std::strcmp(argv[i], "--find-secret-ways"))
-                opt.findSecretWays = true, opt.antiSecretWay = false;
+                secretWays = opt.antiSecretWay = true;
             else if (!std::strcmp(argv[i], "--nofragile")) {
                 opt.fragileCost = 0;
                 opt.fragileObbCost = 0;
@@ -1841,8 +1842,12 @@ namespace {
             size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
             if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
             else std::printf("portals : all taken\n");
-            auto const ways = findSecretWays(g, r.inputs);
-            std::printf("secret ways : %zu\n", ways.size());
+            bool whole = true;
+            auto const waysFrom = std::chrono::steady_clock::now();
+            if (opt.timeLimit > 0) opt.timeLimit = std::max(0.01, opt.timeLimit - std::chrono::duration<double>(waysFrom - tSolve0).count());
+            auto const ways = secretWays && r.success ? searchSecretWays(g, r.inputs, opt, nullptr, {}, &whole) : findSecretWays(g, r.inputs);
+            std::printf("secret ways : %zu (%s, %.1f s)\n", ways.size(), !secretWays ? "of this route" : whole ? "whole level searched" : "time ran out",
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - waysFrom).count());
             for (auto const& way : ways) std::printf("  %s\n", secretWayText(way).c_str());
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
@@ -4245,7 +4250,7 @@ namespace {
             opt.threads = 1;
             opt.beamWidth = 150;
             opt.minPressGap = 20;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 5'000'000;
             SearchResult r = searchPath(start, opt);
             Game replay = start;
             for (uint8_t b : r.inputs) {
@@ -4341,7 +4346,7 @@ namespace {
             opt.threads = 1;
             opt.beamWidth = 64;
             opt.minPressGap = 20;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 5'000'000;
             opt.maxCps = 0;
             opt.maxRate = 0.0;
             SearchResult r = searchPath(start, opt);
@@ -4527,7 +4532,7 @@ namespace {
                 setupGame(g, worlds[k]);
                 SearchOptions so;
                 so.beamWidth = 40;
-                so.timeLimit = 60.0;
+                so.maxSteps = 30'000'000;
                 so.maxTicks = 40000;
                 so.threads = 1;
                 return searchPath(g, so);
@@ -4628,7 +4633,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 100;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && r.hasSetup && r.attempts == 2,
@@ -4678,7 +4683,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && r.hasSetup && r.attempts == 2,
@@ -4898,7 +4903,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 100;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && !r.hasSetup && r.attempts == 1,
@@ -4930,7 +4935,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             bool pickedUnlock = false;
@@ -4984,7 +4989,7 @@ namespace {
             SearchOptions opt;
             opt.tps = 60.0;
             opt.beamWidth = 100;
-            opt.timeLimit = 5.0;
+            opt.maxSteps = 2'500'000;
             opt.threads = 1;
             opt.scalePressGap = true;
             SearchResult const r = searchPath(g, opt);
@@ -5024,7 +5029,7 @@ namespace {
             opt.beamWidth = 100;
             opt.quantY = 2.f;
             opt.quantV = 0.5f;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = searchPath(g, opt);
             check(solvable && r.success, "tps_quant : 4000 TPS tight corridor solves with scaled retry quantization");
@@ -5058,7 +5063,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             bool replayOk = false;
@@ -5125,7 +5130,7 @@ namespace {
             opt.beamWidth = 200;
             opt.maxBeamWidth = 3200;
             opt.softInterval = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = searchPath(g, opt);
             check(r.success, "wideprobe_backtrack : backtracks past local wideProbe window to clear wall");
@@ -5167,7 +5172,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 64;
-            opt.timeLimit = 5.0;
+            opt.maxSteps = 2'500'000;
             opt.threads = 1;
             std::vector<DeathSetupCandidate> const cands = findDeathSetupStates(g, info, opt, 4);
             check(cands.empty(), "death_gimmick_menu_filter : skips setup carry-over states that violate menu rules");
@@ -5288,7 +5293,7 @@ namespace {
                 // Fallback: search a valid plan and measure it.
                 SearchOptions so;
                 so.beamWidth = 100;
-                so.timeLimit = 10.0;
+                so.maxSteps = 5'000'000;
                 so.threads = 1;
                 SearchResult sr = searchPath(start, so);
                 edgePlan = sr.inputs;
@@ -5338,7 +5343,7 @@ namespace {
             setupGame(longStart, wl);
             SearchOptions so;
             so.beamWidth = 100;
-            so.timeLimit = 10.0;
+            so.maxSteps = 5'000'000;
             so.maxTicks = 400000;
             so.threads = 1;
             SearchResult const sr = searchPath(longStart, so);
@@ -5432,7 +5437,7 @@ namespace {
             SearchOptions baseOpt;
             baseOpt.beamWidth = 150;
             baseOpt.maxBeamWidth = 1600;
-            baseOpt.timeLimit = 10.0;
+            baseOpt.maxSteps = 5'000'000;
             baseOpt.threads = 1;
             baseOpt.humanClicks = false;
             SearchResult baseR = searchPath(start, baseOpt);
@@ -5523,7 +5528,7 @@ namespace {
             SearchOptions optOff;
             optOff.beamWidth = 120;
             optOff.maxBeamWidth = 1600;
-            optOff.timeLimit = 10.0;
+            optOff.maxSteps = 5'000'000;
             optOff.threads = 1;
             optOff.antiSecretWay = false;
             SearchResult rOff = searchPath(gOpen, optOff);
@@ -5557,12 +5562,12 @@ namespace {
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
 
             // find secret ways: leaves the corridor by itself, also with the other option left on, and says so
-            SearchOptions optFind = optOn;
-            optFind.findSecretWays = true;
-            SearchResult const rFind = searchPath(gOpen, optFind);
-            Game const repFind = replayCheck(gOpen, rFind.inputs);
-            check(rFind.success && repFind.completed && !hitGravityPortal(gOpen, rFind.inputs),
-                  "secret_ways : the search goes past the portal on purpose");
+            // find secret ways: a route through the corridor, and the detour over the roof past both portals proved
+            std::vector<SecretWay> const found = searchSecretWays(gOpen, rOn.inputs, optOn);
+            check(rOn.success && !found.empty() && std::all_of(found.begin(), found.end(), [&](SecretWay const& way) {
+                      Game const rep = replayCheck(gOpen, way.inputs);
+                      return !way.inputs.empty() && !rep.died && way.to > way.from && ticksWithinRules(way.inputs, swiftRulesOf(optOn, wOpen.tps), 0, true) == way.inputs.size();
+                  }), "secret_ways : detours from a normal route are found and replay alive");
 
             // a ship flying over a level that is closed at the top, and one that leaves out a mode portal
             auto waysOf = [&](bool roof, float portalY) {
@@ -5596,6 +5601,44 @@ namespace {
             check(past.size() == 1 && !past[0].outside && past[0].portals == 1, "secret_ways : a portal flown past is found");
             check(waysOf(false, 0.f).empty(), "secret_ways : a level without a roof has none");
 
+            // a ship in a closed corridor with a portal that fills it: no way around, unless the roof has a hole before it
+            auto corridor = [&](bool hole, int threads) {
+                World w;
+                w.levelName = "secret_corridor";
+                w.length = 3000.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 130.f;
+                w.startMode = 1;
+                int uid = 1;
+                for (float x = -60.f; x <= 2700.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (!hole || x < 600.f || x > 1000.f) w.objs.push_back(makeBlock(uid++, x, 255.f, Solid, 30.f, 30.f));
+                }
+                Obj portal = makeBlock(uid++, 1500.f, 145.f, UfoPortal, 36.f, 190.f);
+                portal.id = 111;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                SearchOptions o;
+                o.threads = threads;
+                SearchResult const r = searchPath(g, o);
+                if (!r.success) return std::string("no route");
+                std::string text;
+                for (SecretWay const& way : searchSecretWays(g, r.inputs, o)) {
+                    Game rep = g;
+                    for (uint8_t b : way.inputs) stepTick(rep, b);
+                    text += secretWayText(way) + (rep.died || way.inputs.empty() ? " not proved" : "") + "; ";
+                }
+                return text;
+            };
+            std::string const closed = corridor(false, 1);
+            std::string const open = corridor(true, 1);
+            check(closed.empty(), ("secret_ways : nothing found in a closed corridor " + closed).c_str());
+            check(open.find("1 portal skipped") != std::string::npos && open.find("not proved") == std::string::npos,
+                  ("secret_ways : the detour through a hole in the roof is found and proved: " + open).c_str());
+            check(corridor(true, 3) == open, "secret_ways : the same ways with more threads");
+
             // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
             auto keeps = [&](bool wall, float portalY, bool teleport = false) {
                 World w;
@@ -5623,7 +5666,7 @@ namespace {
                   "anti_secret_way : a mode portal of the way has to be taken, one behind a wall or a teleport not");
 
             // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
-            auto leftOut = [&](int type, int id) {
+            auto leftOut = [&](int type, int id, bool tookMini = false, bool secondWave = false, float y = 200.f) {
                 World w;
                 w.levelName = "anti_secret_state";
                 w.length = 1500.f;
@@ -5633,24 +5676,113 @@ namespace {
                 Obj portal = makeBlock(1, 600.f, 300.f, type, 36.f, 60.f);
                 portal.id = id;
                 w.objs.push_back(portal);
+                if (tookMini) w.objs.push_back(makeBlock(2, 600.f, 200.f, MiniSizePortal, 36.f, 60.f));
                 w.build();
                 Game g;
                 setupGame(g, w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (tookMini && w.objs[i].type == MiniSizePortal) g.osMut(static_cast<int>(i)).activatedByPlayer1 = g.osMut(static_cast<int>(i)).activatedByPlayer2 = true;
                 g.isDualMode = g.twoPlayerMode = true;
                 g.p1.x = 640.f;
                 g.p1.y = 200.f;
                 g.p1.vehicleSize = 0.6f;
                 g.p1.playerSpeed = 1.3f;
+                g.p1.y = y;
                 g.p2 = g.p1;
+                if (secondWave) {
+                    g.p2.isShip = false;
+                    g.p2.isDart = true;
+                }
                 g.tick = 8;
                 search_impl::PortalRule rule;
                 rule.build(w);
-                return rule.missed(g, {}) >= 0;
+                search_impl::PortalRule::Near before;
+                float const left = g.p1.x - playerRect(g.p1).x;
+                g.p1.x = g.p2.x = 616.f + left;  // the portal ends at 618
+                rule.look(g, before);
+                g.p1.x = g.p2.x = 620.f + left;
+                return rule.missed(g, before) >= 0;
             };
             check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
                   "anti_secret_way : a portal that sets the state the player already has is ignored");
             check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
                   "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
+            check(leftOut(ShipPortal, 13, false, true), "anti_secret_way : a portal counts when it changes only one of two players next to each other");
+            check(leftOut(WavePortal, 660, false, false, 300.f), "anti_secret_way : a portal slipped past at its own height is missed");
+            check(leftOut(WavePortal, 660, true), "anti_secret_way : a size portal does not stand in for the mode portal next to it");
+
+            // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
+            // (y 120 to 200), on top of that blocks that stick out now and then
+            struct Flight {
+                std::function<float(float)> y1, y2;
+                bool upperOrbs = false;
+                bool lowerPortal = false;
+                bool flip = false;  // the whole thing upside down
+                bool solo = false;  // one player with two icons
+                bool firstOnly = false;  // player 2 goes past the lower portal without taking it
+            };
+            auto skips = [&](Flight const& f) {
+                World w;
+                w.levelName = "anti_secret_lanes";
+                w.length = 1500.f;
+                w.twoPlayer = true;
+                int uid = 1;
+                auto const at = [&](float y) { return f.flip ? 600.f - y : y; };
+                for (float x = 315.f; x <= 900.f; x += 30.f) {
+                    for (float y : {15.f, 105.f, 215.f}) w.objs.push_back(makeBlock(uid++, x, at(y), Solid, 30.f, 30.f));
+                }
+                for (float x = 465.f; x <= 900.f; x += 120.f) w.objs.push_back(makeBlock(uid++, x, at(275.f), Solid, 30.f, 90.f));
+                w.objs.push_back(makeBlock(uid++, 540.f, at(60.f), YellowJumpRing, 30.f, 30.f));
+                if (f.upperOrbs) w.objs.push_back(makeBlock(uid++, 540.f, at(300.f), YellowJumpRing, 30.f, 30.f));
+                Obj portal = makeBlock(uid++, 615.f, at(160.f), BallPortal, 20.f, 30.f);
+                portal.id = 47;
+                w.objs.push_back(portal);
+                if (f.lowerPortal) {
+                    portal = makeBlock(uid++, 610.f, at(60.f), ShipPortal, 20.f, 60.f);
+                    portal.id = 13;
+                    w.objs.push_back(portal);
+                }
+                w.build();
+                int const lower = f.lowerPortal ? static_cast<int>(std::find_if(w.objs.begin(), w.objs.end(), [](Obj const& o) { return o.type == ShipPortal; }) - w.objs.begin()) : -1;
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = true;
+                g.twoPlayerMode = !f.solo;
+                g.p1.isDart = g.p2.isDart = true;
+                g.p1.vehicleSize = g.p2.vehicleSize = 0.6f;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                search_impl::PortalRule::Near before;
+                bool found = false;
+                auto const place = [&](float x) {
+                    g.p1.x = g.p2.x = x;
+                    g.p1.y = at(f.y1(x));
+                    g.p2.y = at(f.y2(x));
+                };
+                place(480.f);
+                for (float x = 481.5f; x < 750.f; x += 1.5f, ++g.tick) {
+                    rule.look(g, before);
+                    place(x);
+                    if (lower >= 0 && x > 600.f)
+                        for (bool first : {true, false})
+                            if ((first || !f.firstOnly) && (first ? f.y1 : f.y2)(x) < 90.f) (first ? g.osMut(lower).activatedByPlayer1 : g.osMut(lower).activatedByPlayer2) = true;
+                    found = found || rule.missed(g, before) >= 0;
+                }
+                return found;
+            };
+            auto const along = [](float y) { return [y](float) { return y; }; };
+            // under the portal, and level with it 7 units behind its end at 625
+            float const halfWave = [] { Player p; p.isDart = true; p.vehicleSize = 0.6f; return p.x - playerRect(p).x; }();
+            auto const dips = [&](float x) { return 130.f + std::min(40.f, std::fabs(x - 625.f - halfWave) * 6.f); };
+            check(skips({dips, along(60.f)}), "anti_secret_way : a portal passed in a short dip is missed");
+            check(skips({along(290.f), along(60.f)}) && skips({along(290.f), along(60.f), false, false, true}),
+                  "anti_secret_way : flying over or under the structure is no way, also between the blocks that stick out");
+            check(skips({along(60.f), along(50.f), false, true}) && skips({along(60.f), along(50.f), false, true, false, false, true}),
+                  "anti_secret_way : two players in the corridor of one are found");
+            check(skips({along(290.f), along(290.f), true}) && skips({along(290.f), along(60.f), true}) && skips({along(60.f), along(60.f)}),
+                  "anti_secret_way : a portal both players left to the other one is missed");
+            check(!skips({along(60.f), along(-60.f), false, false, false, true}) && skips({along(60.f), along(-60.f)}),
+                  "anti_secret_way : only one player with two icons is excused by the way of the first one");
         }
 
         return check.failures;
@@ -5691,36 +5823,38 @@ namespace {
         };
         auto seconds = [](auto t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 
-        World const w = makeGates(2400.f, 330.f, 75.f);
+        World const w = makeGates(1800.f, 330.f, 75.f);
         Game start;
         setupGame(start, w);
+        World const brief = makeGates(1200.f, 330.f, 75.f);
+        Game briefStart;
+        setupGame(briefStart, brief);
         for (int threads : {1, 3}) {
             ArchiveOptions o;
             o.threads = threads;
-            ArchiveSearch search(start, o);
-            ArchiveResult const r = search.run(20.0);
-            Game const end = play(start, r.inputs);
+            ArchiveSearch search(briefStart, o);
+            ArchiveResult const r = search.run(0.0, nullptr, {}, 0, 20'000'000);
+            Game const end = play(briefStart, r.inputs);
             check(r.completed && end.completed && !end.died && r.tick == end.tick && r.steps > 0,
                   threads == 1 ? "archive : completes, checked by replay" : "archive : completes on 3 threads");
         }
 
         // a closed wall: no route completes, the archive keeps what it reached
         World closed = makeGates(3000.f, 330.f, 75.f);
-        for (float y = 165.f; y < 360.f; y += 30.f) closed.objs.push_back(makeBlock(9000 + static_cast<int>(y), 1500.f, y, Hazard, 30.f, 30.f));
+        for (float y = 165.f; y < 360.f; y += 30.f) closed.objs.push_back(makeBlock(9000 + static_cast<int>(y), 1100.f, y, Hazard, 30.f, 30.f));
         closed.build();
         Game closedStart;
         setupGame(closedStart, closed);
         {
             ArchiveOptions o;
-            o.threads = 2;
             o.memoryMb = 32;
             ArchiveSearch search(closedStart, o);
-            ArchiveResult const a = search.run(1.0);
-            ArchiveResult const b = search.run(1.0);
+            ArchiveResult const a = search.run(0.0, nullptr, {}, 0, 500'000);
+            ArchiveResult const b = search.run(0.0, nullptr, {}, 0, 1'000'000);
             Game const end = play(closedStart, b.inputs);
             std::printf("  archive slices : %d ticks x %.1f, then %d ticks x %.1f done=%d steps %lld -> %lld ; replay x %.1f dead=%d\n", a.tick, a.x,
                         b.tick, b.x, b.completed, a.steps, b.steps, end.p1.x, end.died);
-            check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 1300.f && b.x < 1500.f && end.p1.x == b.x,
+            check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 900.f && b.x < 1100.f && end.p1.x == b.x,
                   "archive : goes on in slices and stops at a closed wall");
 
             std::vector<std::vector<uint8_t>> const routes = search.routes(40);
@@ -5764,7 +5898,7 @@ namespace {
                 o.maxCps = maxCps;
                 o.maxRate = 0.0;
                 ArchiveSearch search(from, o);
-                (void)search.run(1.0);
+                (void)search.run(0.0, nullptr, {}, 0, 800'000);
                 return search.routes(200);
             };
             using Routes = std::vector<std::vector<uint8_t>>;
@@ -5813,8 +5947,8 @@ namespace {
             SearchOptions so;
             so.beamWidth = 1;
             so.maxBeamWidth = 1;
-            so.timeLimit = 20.0;
-            so.threads = 2;
+            so.maxSteps = 10'000'000;
+            so.threads = 1;
             so.archive = false;
             SearchResult const alone = searchPath(start, so);
             so.archive = true;
@@ -5913,7 +6047,7 @@ namespace {
         };
         SearchOptions so;
         so.beamWidth = 60;
-        so.timeLimit = 10.0;
+        so.maxSteps = 5'000'000;
         so.threads = 1;
         SearchResult const sr = searchPath(start, so);
         check(sr.success && std::all_of(sr.inputs.begin(), sr.inputs.end(), [](uint8_t b) { return b <= 3; }),
@@ -6017,6 +6151,7 @@ namespace {
         wall.build();
         Game blocked;
         setupGame(blocked, wall);
+        so.maxSteps = 500'000;
         for (bool on : {true, false}) {
             so.swift.on = on;
             SearchResult const none = searchPath(blocked, so);
@@ -6044,6 +6179,7 @@ namespace {
             return 2;
         }
         CampaignOptions opt;
+        bool secretWays = false;
         std::string dir;
         double tps = 240.0;
         for (int i = 3; i < argc; ++i) {
@@ -6052,7 +6188,7 @@ namespace {
             else if (is("--no-swift")) opt.swift.on = false;
             else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
             else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
-            else if (is("--find-secret-ways")) opt.beam.findSecretWays = true, opt.beam.antiSecretWay = false;
+            else if (is("--find-secret-ways")) secretWays = opt.beam.antiSecretWay = true;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;
@@ -6084,7 +6220,7 @@ namespace {
         w.setTps(tps);
         Game start;
         setupGame(start, w);
-        opt.file = campaignFile(dir, start, 0, opt.beam.findSecretWays);
+        opt.file = campaignFile(dir, start);
         opt.log = [](std::string const& text) { std::printf("campaign : %s\n", text.c_str()); std::fflush(stdout); };
         auto print = [](CampaignStatus const& s) {
             std::printf("%s  best %.2f%%  wall tick %d x %.0f  no progress %s  walls passed %d  routes %d  %s  %.0fk steps/s%s%s\n",
@@ -6109,7 +6245,8 @@ namespace {
         route.replace_extension(".route.txt");
         std::ofstream(route) << routeText(r.inputs) << "\n";
         if (r.completed)
-            for (auto const& way : findSecretWays(start, r.inputs)) std::printf("secret way : %s\n", secretWayText(way).c_str());
+            for (auto const& way : secretWays ? searchSecretWays(start, r.inputs, opt.beam, &g_campaignStop) : findSecretWays(start, r.inputs))
+                std::printf("secret way : %s\n", secretWayText(way).c_str());
         std::printf("campaign : %s, route in %s\n", r.completed ? "COMPLETE" : "stopped", route.string().c_str());
         return r.completed ? 0 : 3;
     }
@@ -6200,8 +6337,8 @@ namespace {
         opt.file = file;
         opt.resume = true;
         opt.memoryMb = 256;
-        opt.threads = 2;
-        opt.maxSeconds = 1.0;
+        opt.threads = 1;
+        opt.maxSteps = 500'000;
         std::string const broken = good.substr(0, good.size() / 2);
         write(file, broken);
         CampaignResult r = runCampaign(startWalled, opt);
@@ -6218,7 +6355,7 @@ namespace {
         std::atomic<bool> stop{true};
         r = runCampaign(startWalled, opt, &stop);
         check("resume : stopped while loading keeps the file", loadCheckpoint(file, startWalled, d) == CheckpointLoad::Ok && !d.routes.empty() && d.routes[0].size() == best);
-        opt.maxSeconds = 0.5;
+        opt.maxSteps = 250'000;
         r = runCampaign(startWalled, opt);
         check("resume : keeps the best route", r.resumed && r.inputs.size() >= best);
         check("resume : time adds up", r.status.elapsed > elapsed);
@@ -6226,19 +6363,14 @@ namespace {
 
         // stopped in the middle of its first run: what that run found is kept
         opt.file = dir / "stopped.campaign";
-        opt.maxSeconds = 30.0;
+        opt.maxSteps = 10'000'000;
         stop = false;
-        {
-            std::thread stopper([&] {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                stop = true;
-            });
-            r = runCampaign(startWalled, opt, &stop);
-            stopper.join();
-        }
-        check("stop : the interrupted run's route is kept", r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
+        opt.onRoute = [&](std::vector<uint8_t> const& route) { stop = stop || route.size() > 300; };
+        r = runCampaign(startWalled, opt, &stop);
+        opt.onRoute = nullptr;
+        check("stop : the interrupted run's route is kept", stop && r.status.steps < opt.maxSteps && r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
         opt.file = file;
-        opt.maxSeconds = 0.5;
+        opt.maxSteps = 250'000;
         loadCheckpoint(file, startWalled, d);
 
         // a saved route that dies earlier than it says: go on, but keep the old file
@@ -6263,7 +6395,7 @@ namespace {
         }
 
         opt.file = campaignFile(dir, startOpen) += ".open";
-        opt.maxSeconds = 20.0;
+        opt.maxSteps = 10'000'000;
         r = runCampaign(startOpen, opt);
         Game g = startOpen;
         for (uint8_t b : r.inputs) stepTick(g, b);
@@ -6277,8 +6409,146 @@ namespace {
         return checks.failures;
     }
 
+    // gzip of `text` followed by `spaces` line ends: a stored block, then repeats of the last byte in the fixed code
+    std::string gzipPadded(std::string const& text, size_t spaces) {
+        std::string out("\x1f\x8b\x08\0\0\0\0\0\0\xff", 10);
+        uint32_t acc = 0;
+        int have = 0;
+        auto put = [&](uint32_t value, int n) {
+            acc |= value << have;
+            for (have += n; have >= 8; have -= 8, acc >>= 8) out.push_back(static_cast<char>(acc & 0xffu));
+        };
+        auto code = [&](uint32_t huffman, int n) {  // Huffman codes go in from their highest bit
+            while (n-- > 0) put((huffman >> n) & 1u, 1);
+        };
+        std::string const head = text + "\n";
+        put(0, 8);  // not the last block, stored
+        put(static_cast<uint32_t>(head.size()), 16);
+        put(static_cast<uint32_t>(head.size()) ^ 0xffffu, 16);
+        for (char ch : head) put(static_cast<uint8_t>(ch), 8);
+        put(3, 3);  // the last block, fixed codes
+        for (size_t n = 0; n < spaces / 258; ++n) {
+            code(0xc5, 8);  // 258 bytes
+            code(0, 5);     // from 1 back
+        }
+        code(0, 7);
+        put(0, 7);
+        out.append(8, '\0');  // checksum and size, not read
+        return out;
+    }
+
+    // rules that only a search, a resume or a big file can break
+    int cmdSynthRules() {
+        Checks check;
+        namespace fs = std::filesystem;
+        fs::path const dir = fs::temp_directory_path() / ("apsim-rules-" + std::to_string(std::random_device{}()));
+        fs::create_directories(dir);
+
+        // the clicks before the start of a search count for its limits
+        {
+            World w;
+            w.length = 600.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.objs.push_back(makeBlock(1, 90.f, 105.f, Hazard, 6.f, 12.f));
+            w.build();
+            Game g;
+            setupGame(g, w);
+            SearchOptions so;
+            so.threads = 1;
+            so.maxSteps = 200'000;
+            bool const alone = searchPath(g, so).success;
+            for (int t = 0; t < 160; ++t) so.priorInputs.push_back(t % 10 < 5);
+            check(alone && !searchPath(g, so).success, "click limits : the clicks before the start count");
+        }
+
+        // two players with a button each: of two portals side by side, each player has to take one
+        auto twoPlayers = [](float upperY) {
+            World w;
+            w.levelName = "pair";
+            w.levelId = 78;
+            w.length = 3000.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.twoPlayer = true;
+            w.objs.push_back(makeEffect(1, 286, DualPortal, 300.f, 150.f, 30.f, 90.f));
+            w.objs.push_back(makeEffect(2, 47, BallPortal, 600.f, 105.f, 30.f, 30.f));
+            w.objs.push_back(makeEffect(3, 47, BallPortal, 600.f, upperY, 30.f, 30.f));
+            for (int i = 0; i < 100; ++i) w.objs.push_back(makeBlock(10 + i, 15.f + 30.f * static_cast<float>(i), 255.f));
+            w.build();
+            return w;
+        };
+        std::vector<uint8_t> const idle(600, 0);
+        World const taken = twoPlayers(225.f), left = twoPlayers(150.f);
+        Game startTaken, startLeft;
+        setupGame(startTaken, taken);
+        setupGame(startLeft, left);
+        size_t const cut = search_impl::ticksWithPortals(startLeft, idle, false);
+        check(search_impl::ticksWithPortals(startTaken, idle, false) == idle.size() && cut > 300 && cut < idle.size(),
+              "portals : each player takes one of a pair");
+        {
+            CampaignCheckpoint c;
+            c.levelId = 78;
+            c.levelHash = campaignLevelHash(startLeft);
+            c.routes = {idle};
+            CampaignOptions opt;
+            opt.file = dir / "pair.campaign";
+            opt.resume = true;
+            opt.memoryMb = 128;
+            opt.maxSteps = 1;
+            bool const saved = saveCheckpoint(opt.file, c);
+            CampaignResult const r = runCampaign(startLeft, opt);
+            check(saved && r.resumed && fs::exists(fs::path(opt.file) += ".old1") &&
+                          search_impl::ticksWithPortals(startLeft, r.inputs, false) == r.inputs.size(),
+                  "portals : a saved route is cut where it misses one");
+        }
+
+        // a moving portal that overtakes the player counts as passed
+        auto overtaken = [&](float move) {
+            World w;
+            w.length = 3000.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.hasTriggerData = true;
+            Obj trigger = makeEffect(1, ObjId::MoveTrigger, Modifier, 60.f, 700.f, 30.f, 30.f);
+            trigger.trigger = true;
+            auto& params = w.trigMut(trigger);
+            params.targetGroup = 1;
+            params.duration = 2.f;
+            params.mvX = move;
+            w.objs.push_back(trigger);
+            Obj portal = makeEffect(2, 13, ShipPortal, -100.f, 195.f, 34.f, 60.f);
+            w.addGroup(portal, 1);
+            w.objs.push_back(portal);
+            w.build();
+            analyzeTriggers(w);
+            w.build();
+            Game g;
+            setupGame(g, w);
+            return search_impl::ticksWithPortals(g, std::vector<uint8_t>(600, 0), true);
+        };
+        size_t const at = overtaken(1500.f);
+        check(at < 300 && overtaken(0.f) == 600, "portals : a moving one that overtakes the player is passed");
+
+        // a level kept as gzip may unpack to more than the 128 MB a level from the network may
+        {
+            fs::path const file = dir / "big.objects.jsonl";
+            std::string const level =
+                    "{\"meta\":true,\"levelID\":79,\"levelLength\":600}\n"
+                    "{\"uid\":41,\"id\":1,\"type\":0,\"x\":300,\"y\":15,\"rx\":285,\"ry\":0,\"rw\":30,\"rh\":30}\n";
+            std::ofstream(file, std::ios::binary) << gzipPadded(level, size_t{129} << 20);
+            World w;
+            std::string err;
+            check(loadLevel(file.string(), w, &err) && std::any_of(w.objs.begin(), w.objs.end(), [](Obj const& o) { return o.uid == 41; }), ("gzip : a level of more than 128 MB unpacked loads " + err).c_str());
+        }
+
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        return check.failures;
+    }
+
     // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman,
-    // syntharchive, synthswift, synthcampaign); exits
+    // syntharchive, synthswift, synthcampaign, synthrules); exits
     // with 1 when a check fails
     int cmdTest() {
         struct Suite {
@@ -6294,7 +6564,8 @@ namespace {
                                 {"synthhuman", [] { return cmdSynthHuman(); }},
                                 {"syntharchive", [] { return cmdSynthArchive(); }},
                                 {"synthswift", [] { return cmdSynthSwift(); }},
-                                {"synthcampaign", [] { return cmdSynthCampaign(); }}};
+                                {"synthcampaign", [] { return cmdSynthCampaign(); }},
+                                {"synthrules", [] { return cmdSynthRules(); }}};
         int failures = 0;
         for (auto const& suite : suites) {
             std::printf("== %s\n", suite.name);
@@ -6338,6 +6609,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "statediff")) return cmdStateDiff(argc, argv);
     if (!std::strcmp(argv[1], "robust")) return cmdRobust(argc, argv);
     if (!std::strcmp(argv[1], "synthcampaign")) return cmdSynthCampaign() ? 1 : 0;
+    if (!std::strcmp(argv[1], "synthrules")) return cmdSynthRules() ? 1 : 0;
     if (!std::strcmp(argv[1], "campaign")) return cmdCampaign(argc, argv);
     if (!std::strcmp(argv[1], "xworld")) return cmdXWorld(argc, argv);
     std::fprintf(stderr, "unknown command\n");

@@ -1,5 +1,5 @@
 // Canonical Geometry Dash 2.2091 object-ID hitbox and type table.
-// Mined from 1,002 real GD 2.2091 Geode exports (sisyphus/levels/*.objects.jsonl).
+// Mined from 1,002 real GD 2.2091 Geode exports.
 // Pure C++, zero dependencies; used by k4_loader.hpp for browser/WASM level loading.
 
 #pragma once

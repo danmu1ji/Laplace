@@ -120,9 +120,9 @@ namespace ap::ui {
         std::string const last = secret_report::last();
         FLAlertLayer::create(
             nullptr, "Find secret ways",
-            "For level creators: the bot tries to <cy>skip portals</c> and to <cy>leave the intended way</c> on purpose, "
-            "then lists the parts where it got away with it.\n\n"
-            "It turns <cy>Anti-secret-way</c> off. Finding nothing is <co>no proof</c> that there is no secret way.\n\n" +
+            "For level creators: once the bot has a route, it tries other clicks all along it and lists where the player can "
+            "<cy>skip portals</c> or <cy>fly outside of the level</c> and still get back.\n\n"
+            "Takes the place of <cy>Anti-secret-way</c>. Finding nothing is <co>no proof</c> that there is no secret way.\n\n" +
                 (last.empty() ? std::string("No search has finished yet.") : "<cg>Last search</c>\n" + last),
             "OK", nullptr, 380.f)->show();
     }
@@ -212,7 +212,7 @@ namespace ap::ui {
     std::string currentMacroText() {
         auto const& macro = SimPlanner::get().macro();
         if (macro.empty()) return "None yet: run the bot, record your inputs or load one.";
-        int const ticks = macro.toggles.back().step + 1;
+        int const ticks = macro.toggles.empty() ? 0 : macro.toggles.back().step + 1;
         double const tps = macro.tps > 0.0 ? macro.tps : 240.0;
         return fmt::format("{} ticks ({:.1f} s), {} inputs", ticks, ticks / tps, macro.inputCount());
     }

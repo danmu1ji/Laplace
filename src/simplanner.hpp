@@ -76,7 +76,7 @@ namespace ap {
         Macro const& macro() const { return m_macro; }
         // true once the simulated world of the level is built
         bool hasWorld() const { return m_hasWorld; }
-        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick) const;
+        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick, int stride) const;
         // number of plan ticks the game has played
         int liveStep() const { return m_consumed.load(); }
         // buttons sent to the game for the tick being played
@@ -98,7 +98,7 @@ namespace ap {
         void liveThread();
         sim::Game freshGame() const;
         sim::Game freshGame(sim::World const& world) const;
-        bool startMenuAttempt(sim::SearchOptions const& options, std::function<void(int, int)> const& progress);
+        bool startMenuAttempt(sim::SearchOptions const& options, int epoch, std::function<void(int, int)> const& progress);
         void diagnose();
         void setStatus(std::string text);
 
@@ -157,7 +157,17 @@ namespace ap {
         std::vector<int> m_resyncTicks;
         int m_lastDivStep = -10;
         float m_lastDivDx = 0.f;
-        void resyncFromReal(sim::Game corrected);
+        // found by the observer thread, applied by the game thread between two frames
+        struct Resync {
+            sim::Game corrected;
+            std::vector<uint8_t> plan;
+            bool planHolds = false;
+            int epoch = 0;
+            int generation = 0;
+        };
+        std::unique_ptr<Resync> m_resync;  // under m_mx
+        void offerResync(sim::Game corrected, int epoch, int generation);
+        void applyResync(PlayLayer* pl);
         std::atomic<bool> m_restartSearch{false};
         std::atomic<int> m_planEpoch{0};
         mutable std::chrono::steady_clock::time_point m_editHoldSince{};
@@ -221,7 +231,9 @@ namespace ap {
         void optSnap(sim::Game const& g, std::vector<std::pair<double, double>>& out) const;
         void resetPath();
         void updatePath(std::vector<uint8_t> const& inputs);
-        void publishPlan(std::vector<uint8_t> const& inputs, bool definitive);
+        enum class PlanEnd { Open, Complete, DeadEnd };
+        // false if the path was edited or corrected since this epoch: the plan is for the old one
+        bool publishPlan(std::vector<uint8_t> const& inputs, int epoch, PlanEnd end = PlanEnd::Open);
 
         sim::Thread m_obsThread;
         std::mutex m_obsMx;
@@ -230,6 +242,7 @@ namespace ap {
         bool m_obsNew = false;
         bool m_obsQuit = false;
         sim::Game m_mirror;
+        int m_mirrorEpoch = 0;
         void startObserver();
         void stopObserver();
         void observerThread();

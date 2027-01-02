@@ -243,15 +243,14 @@ namespace ap::sim {
             if (opt.keepLane && !start.world->platformer) cues.lane.build(*start.world);
             if (opt.awayKill > 0 && !start.world->platformer && !start.world->twoPlayer)
                 cues.presence.build(*start.world);
-            if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.findSecretWays || opt.humanClicks) &&
+            if ((opt.escapeKill > 0 || opt.escapeCost > 0 || opt.speedSepGround || opt.antiSecretWay || opt.humanClicks) &&
                 !start.world->platformer) {
                 cues.structure.build(*start.world);
                 if (opt.antiSecretWay) {
                     cues.portals.build(*start.world);
                     cues.structure.buildIntent(*start.world);
                     cues.intent.build(*start.world);
-                } else if (opt.findSecretWays)
-                    cues.structure.buildIntent(*start.world);
+                }
             }
             if (!start.world->platformer) {
                 constexpr float kEndSlack = 900.f;
@@ -1074,7 +1073,6 @@ namespace ap::sim {
     }
 
     SearchResult searchPath(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel, std::function<void(int, int)> const& progress) {
-        if (opt.findSecretWays && (opt.antiSecretWay || opt.portalDebt)) return searchPath(start, secretWayOptions(opt), cancel, progress);
         if (opt.carryOver.valid) {
             Game carryStart = start;
             resetGameWithCarryOver(carryStart, opt.carryOver);
@@ -1438,7 +1436,10 @@ namespace ap::sim {
         float const setupFineScale = (tps > 240.0) ? static_cast<float>(std::clamp(240.0 / tps, 0.05, 1.0)) : 1.f;
         std::vector<CarryOverState> rolledDirectGated;
 
+        // with a step budget the simulated ticks stand for the time
+        long steps = 0;
         auto elapsedSec = [&]() {
+            if (opt.maxSteps > 0) return static_cast<double>(steps) / kStepsPerSecond;
             return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         };
 
@@ -1576,7 +1577,7 @@ namespace ap::sim {
                     PressMeters meters = parent.meters;
                     noteTick(meters, parent.g.tick, parent.btn, static_cast<uint8_t>(b), rules);
                     Game child = parent.g;
-                    stepTick(child, static_cast<uint8_t>(b));
+                    ++steps, stepTick(child, static_cast<uint8_t>(b));
                     if (child.died) {
                         std::vector<uint8_t> inp = reconstruct(parentIdx);
                         inp.push_back(static_cast<uint8_t>(b));
@@ -1603,7 +1604,7 @@ namespace ap::sim {
                                     std::vector<uint8_t> inp = reconstruct(parentIdx);
                                     inp.push_back(static_cast<uint8_t>(b));
                                     for (int rt = 0; rt < rollTicks && !roll.died && !roll.completed; ++rt) {
-                                        stepTick(roll, static_cast<uint8_t>(rb));
+                                        ++steps, stepTick(roll, static_cast<uint8_t>(rb));
                                         inp.push_back(static_cast<uint8_t>(rb));
                                     }
                                     if (roll.died) {
@@ -1677,6 +1678,7 @@ namespace ap::sim {
 
         SearchOptions a1Opt = opt;
         if (opt.timeLimit > 0.0) a1Opt.timeLimit = std::max(1.0, opt.timeLimit * 0.65);
+        if (opt.maxSteps > 0) a1Opt.maxSteps = std::max(1L, opt.maxSteps * 13 / 20);
         a1Opt.archive = false;
         SearchResult direct = searchPath(start, a1Opt, cancel, progress);
         if (direct.success || (cancel && cancel->load())) return direct;
@@ -1685,7 +1687,9 @@ namespace ap::sim {
             direct.stats.seconds = elapsedSec();
             SearchOptions rest = opt;
             if (opt.timeLimit > 0.0) rest.timeLimit = opt.timeLimit - elapsedSec();
-            if ((cancel && cancel->load()) || (opt.timeLimit > 0.0 && rest.timeLimit < 1.0) || !archiveAllowed(start, rest, cancel))
+            if (opt.maxSteps > 0) rest.maxSteps = opt.maxSteps - direct.stats.ticksSimulated;
+            if ((cancel && cancel->load()) || (opt.timeLimit > 0.0 && rest.timeLimit < 1.0) || (opt.maxSteps > 0 && rest.maxSteps <= 0) ||
+                !archiveAllowed(start, rest, cancel))
                 return direct;
             return searchWithArchive(start, rest, cancel, progress, &direct);
         };
@@ -1805,6 +1809,7 @@ namespace ap::sim {
             p2Opt.twoPhaseDeath = false;
             p2Opt.archive = false;
             if (opt.timeLimit > 0.0) p2Opt.timeLimit = std::max(1.0, remNow / static_cast<double>(left));
+            if (opt.maxSteps > 0) p2Opt.maxSteps = std::max(1L, (opt.maxSteps - totalTicks) / static_cast<long>(left));
             SearchResult p2 = searchPath(start, p2Opt, cancel, progress);
             totalTicks += p2.stats.ticksSimulated;
             if (p2.success) return withSetup(std::move(p2), cand.inputs, verified);
@@ -1826,7 +1831,8 @@ namespace ap::sim {
         rest.twoPhaseDeath = false;
         rest.onRoute = nullptr;
         if (opt.timeLimit > 0.0) rest.timeLimit = opt.timeLimit - elapsedSec();
-        if (!(cancel && cancel->load()) && !(opt.timeLimit > 0.0 && rest.timeLimit < 1.0) && archiveAllowed(second, rest, cancel)) {
+        if (opt.maxSteps > 0) rest.maxSteps = opt.maxSteps - totalTicks;
+        if (!(cancel && cancel->load()) && !(opt.timeLimit > 0.0 && rest.timeLimit < 1.0) && !(opt.maxSteps > 0 && rest.maxSteps <= 0) && archiveAllowed(second, rest, cancel)) {
             SearchResult more = searchWithArchive(second, rest, cancel, progress, &bestP2);
             totalTicks += more.stats.ticksSimulated;
             if (more.success || more.inputs.size() >= bestP2Ticks) bestP2 = std::move(more);
