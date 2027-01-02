@@ -148,7 +148,7 @@ namespace ap::sim {
                 size_t shared = sizeof(TrigHeavy) + size(h.offBits) + size(h.spawnQueue) + size(h.counts) + size(h.collisions) +
                                 size(h.actBits) + size(h.items.items) + size(h.timers) + size(h.seqs.items);
                 TrigMotion const& m = h.M();
-                shared += (sizeof(TrigMotion) + size(m.groupOff.items) + size(m.cmds) + size(m.cellOv.items) * 4 + size(m.movedGroups)) /
+                shared += (sizeof(TrigMotion) + size(m.groupOff.items) + size(m.cmds) + m.cellOv.size() * sizeof(m.cellOv.at(0)) * 4 + size(m.movedGroups)) /
                           static_cast<size_t>(std::max<long>(1, static_cast<long>(h.mo.use_count())));
                 n += shared / static_cast<size_t>(std::max<long>(1, static_cast<long>(g.trig.h.use_count())));
             }

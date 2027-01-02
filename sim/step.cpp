@@ -1006,7 +1006,7 @@ namespace ap::sim {
         if (g.isDualMode) coldX = std::min(coldX, g.p2.x);
         coldX -= 3000.f;
         if (coldX < g.objColdX) coldX = g.objColdX;
-        auto cold = [&](std::pair<int, ObjState> const& e) {
+        auto cold = [&](Entry<int, ObjState> const& e) {
             Obj const& o = w.objs[static_cast<size_t>(e.first)];
             if (o.movable || (o.type == Modifier && !o.isSpeedPortal())) return false;
             return o.rect.x + o.rect.w < coldX;
@@ -1018,7 +1018,7 @@ namespace ap::sim {
         auto archive = std::make_shared<FlatMap<int, ObjState>>();
         auto& out = archive->items;
         out.reserve((g.objCold ? g.objCold->items.size() : 0) + coldCount);
-        static thread_local std::vector<std::pair<int, ObjState>> moved;
+        static thread_local std::vector<Entry<int, ObjState>> moved;
         moved.clear();
         for (auto const& e : g.objState.items)
             if (cold(e)) moved.push_back(e);

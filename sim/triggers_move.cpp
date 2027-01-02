@@ -1428,8 +1428,7 @@ namespace ap::sim {
                     cmds.erase(std::remove_if(cmds.begin(), cmds.end(), [](GroupCmd const& c) { return c.doUpdate; }), cmds.end());
                 }
                 if (pruneTick && H4.M().cellOv.size() > 32) {
-                    auto& cells = H4.Mw().cellOv.items;
-                    cells.erase(std::remove_if(cells.begin(), cells.end(), [&](auto const& e) { return e.first / 4096 < cellBehind; }), cells.end());
+                    H4.Mw().cellOv.eraseIf([&](auto const& e) { return e.first / 4096 < cellBehind; });
                 }
             }
         }

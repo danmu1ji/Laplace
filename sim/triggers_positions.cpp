@@ -699,13 +699,12 @@ namespace ap::sim {
                 lastHit = idx;
                 return true;
             }
-        auto const& overrides = g.trig.r().M().cellOv.items;
+        auto const& overrides = g.trig.r().M().cellOv;
         int const cx0 = std::max(0, World::cellOfF(x0) - 1);
         int const cx1 = World::cellOfF(x1) + 1;
         int const cy0 = std::max(0, w.cellYOfF(y0) - 1);
         int const cy1 = w.cellYOfF(y1) + 1;
-        auto it = std::lower_bound(overrides.begin(), overrides.end(), World::cellKey(cx0, 0), [](auto const& e, int key) { return e.first < key; });
-        for (; it != overrides.end() && it->first <= World::cellKey(cx1, 4095); ++it) {
+        for (auto it = overrides.from(World::cellKey(cx0, 0)); it != overrides.end() && it->first <= World::cellKey(cx1, 4095); ++it) {
             int const cy = it->first % 4096;
             if (cy < cy0 || cy > cy1 || !it->second.v) continue;
             for (int idx : it->second.v->v)
