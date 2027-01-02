@@ -30,11 +30,12 @@ namespace ap::sim {
             constexpr float kEntry = 150.f;    // a portal this far back, in line with this one, led to it
             constexpr float kSlice = 3.f;      // steps in x to look for spikes with
             constexpr float kThin = 3.5f;      // a mini wave just fits through less than its size: it dives past single spikes
+            constexpr float kBeyond = 25.f;    // a tip between two spikes is not through them yet
             constexpr float kRoom = 30.f;      // room for a player behind a wall
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
             bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
-            bool isGravity(Obj const& o) { return o.type == NormalGravityPortal || o.type == InverseGravityPortal; }
+            bool isGravity(Obj const& o) { return o.type == NormalGravityPortal || o.type == InverseGravityPortal || o.type == GravityTogglePortal; }
             bool counts(Obj const& o) {
                 return isGameModePortal(o.type) || o.type == MiniSizePortal || o.type == RegularSizePortal || o.isSpeedPortal() || isGravity(o);
             }
@@ -57,6 +58,7 @@ namespace ap::sim {
                 switch (o.type) {
                 case NormalGravityPortal: return !p.isUpsideDown;
                 case InverseGravityPortal: return p.isUpsideDown;
+                case GravityTogglePortal: return false;
                 case RegularSizePortal: return !(p.vehicleSize < 1.f);
                 case MiniSizePortal: return p.vehicleSize < 1.f;
                 case ShipPortal: return p.isShip;
@@ -404,8 +406,31 @@ namespace ap::sim {
                 }
                 return true;
             };
+            auto const isWave = [&](auto const& f) { return w.objs[static_cast<size_t>(f.second)].type == WavePortal; };
+            if (std::none_of(fixed.begin(), fixed.end(), isWave)) return;
+            IntentMap spikes;
+            spikes.build(w);
+            // the heights the wall of spikes next to y covers at x, on the side `above` of y
+            auto const fenceAt = [&](float x, float y, bool above) {
+                std::vector<std::pair<float, float>> at;
+                auto it = std::lower_bound(spikes.fences.begin(), spikes.fences.end(), x - 32.f, [](IntentMap::Fence const& f, float from) { return f.x0 < from; });
+                for (; it != spikes.fences.end() && it->x0 <= x; ++it)
+                    if (it->x1 >= x) {
+                        float const h = it->y0 + (it->y1 - it->y0) * (x - it->x0) / std::max(it->x1 - it->x0, 1.f);
+                        if (std::fabs(h - y) < kOutside && (h > y) == above) at.emplace_back(std::fabs(h - y), h);
+                    }
+                std::sort(at.begin(), at.end());
+                std::pair<float, float> out{1e30f, -1e30f};
+                float last = at.empty() ? 0.f : at.front().first;
+                for (auto const& [away, h] : at) {
+                    if (away - last > kLaneGap) break;
+                    last = away;
+                    out = {std::min(out.first, h), std::max(out.second, h)};
+                }
+                return out;
+            };
             for (auto const& [end, i] : fixed) {
-                if (w.objs[static_cast<size_t>(i)].type != WavePortal) continue;
+                if (!isWave(std::pair{end, i})) continue;
                 Rect const& r = w.objs[static_cast<size_t>(i)].rect;
                 float const mid = r.midY();
                 auto const gapOn = [&](float x) { return gapAt(columnAt(walls, x, kWall), mid, mid); };
@@ -417,6 +442,32 @@ namespace ap::sim {
                     return std::pair{std::max(gap.first, all.first), std::min(gap.second, all.second)};
                 };
                 auto const closed = [&](std::pair<float, float> const& gap) { return within(gap) && gap.second - gap.first <= kOutside; };
+                // a lane between a wall and a wall of spikes: whoever is well beyond the spikes has left it
+                for (bool const above : {false, true}) {
+                    std::vector<Lane> run;
+                    float lo = 1e30f, hi = -1e30f;
+                    auto const finish = [&] {
+                        if (run.size() > static_cast<size_t>(kTogether / kWall) && passable(run.front().x, run.back().x, lo, hi)) lanes.insert(lanes.end(), run.begin(), run.end());
+                        run.clear();
+                        lo = 1e30f;
+                        hi = -1e30f;
+                    };
+                    for (float x = r.maxX(); x < r.midX() + kEntry; x += kWall) {
+                        auto const lane = laneOn(x);
+                        auto const fence = fenceAt(x, mid, above);
+                        float const edge = above ? fence.second + kBeyond : fence.first - kBeyond;
+                        bool const bounded = fence.first <= fence.second && within(lane) && (above ? mid - lane.first : lane.second - mid) < kOutside &&
+                                             (above ? lane.second - edge : edge - lane.first) > kRoom;
+                        if (!bounded) {
+                            finish();
+                            continue;
+                        }
+                        run.push_back(above ? Lane{x, lane.first, edge, i} : Lane{x, edge, lane.second, i});
+                        lo = std::min(lo, above ? lane.first : fence.first);
+                        hi = std::max(hi, above ? fence.second : lane.second);
+                    }
+                    finish();
+                }
                 auto last = gapOn(r.midX());
                 for (float x = r.midX() + kWall; within(last) && x < r.midX() + kEntry; x += kWall) {
                     auto const gap = gapOn(x);

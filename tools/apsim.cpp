@@ -5705,7 +5705,7 @@ namespace {
             };
             check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
                   "anti_secret_way : a portal that sets the state the player already has is ignored");
-            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
+            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11) && leftOut(GravityTogglePortal, 2926),
                   "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
             check(leftOut(ShipPortal, 13, false, true), "anti_secret_way : a portal counts when it changes only one of two players next to each other");
             check(leftOut(WavePortal, 660, false, false, 300.f), "anti_secret_way : a portal slipped past at its own height is missed");
@@ -5750,8 +5750,8 @@ namespace {
             check(!wentAround(true, true, true), "anti_secret_way : a corridor the other player is in belongs to that one");
 
             // Player 1 took a wave portal at y 300 that leads into the lane below a platform, the players are at y1 and y2.
-            // `plug`: spikes fill that lane somewhere.
-            auto laneLeft = [&](bool took, float y1, float y2, bool plug) {
+            // `plug`: spikes fill that lane somewhere. `row`: the lane is above a row of spikes instead, under a ceiling.
+            auto laneLeft = [&](bool took, float y1, float y2, bool plug, bool row = false) {
                 World w;
                 w.levelName = "anti_secret_lane";
                 w.length = 1500.f;
@@ -5761,8 +5761,13 @@ namespace {
                 Obj portal = makeBlock(1, 540.f, 300.f, WavePortal, 36.f, 60.f);
                 portal.id = 660;
                 w.objs.push_back(portal);
-                w.objs.push_back(makeBlock(2, 600.f, 270.f, Solid, 300.f, 30.f));
-                w.objs.push_back(makeBlock(3, 660.f, 360.f, Solid, 90.f, 15.f));
+                if (row) {
+                    w.objs.push_back(makeBlock(2, 660.f, 360.f, Solid, 300.f, 30.f));
+                    for (int k = 0; k < 10; ++k) w.objs.push_back(makeBlock(10 + k, 585.f + 15.f * static_cast<float>(k), 260.f, Hazard, 6.f, 8.f));
+                } else {
+                    w.objs.push_back(makeBlock(2, 600.f, 270.f, Solid, 300.f, 30.f));
+                    w.objs.push_back(makeBlock(3, 660.f, 360.f, Solid, 90.f, 15.f));
+                }
                 w.objs.push_back(makeBlock(4, 660.f, 300.f, Hazard, 6.f, plug ? 130.f : 50.f));
                 w.build();
                 Game g;
@@ -5792,6 +5797,9 @@ namespace {
             check(laneLeft(true, 420.f, 450.f, false), "anti_secret_way : a wave that leaves the lane its portal leads into for the one of the other player is refused");
             check(!laneLeft(false, 420.f, 450.f, false) && !laneLeft(true, 320.f, 450.f, false) && !laneLeft(true, 420.f, 320.f, false), "anti_secret_way : a lane somebody is in, or nobody was led into, is fine");
             check(!laneLeft(true, 420.f, 450.f, true), "anti_secret_way : a lane closed by spikes is no lane");
+
+            check(laneLeft(true, 180.f, 150.f, false, true) && !laneLeft(true, 245.f, 150.f, false, true) && !laneLeft(true, 180.f, 300.f, false, true),
+                  "anti_secret_way : a row of spikes bounds a lane as well, a tip between two of them has not left it");
 
             // two players as mini waves along given heights, past a corridor with an orb (y 30 to 90) under one with a portal
             // (y 120 to 200), on top of that blocks that stick out now and then
