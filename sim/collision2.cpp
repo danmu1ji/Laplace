@@ -50,8 +50,6 @@ namespace ap::sim {
     struct ColTls {
         std::vector<CandObj> solids;
         std::vector<CandObj> hazards;
-        std::vector<CandObj> cellSolids;
-        std::vector<CandObj> cellHazards;
         std::vector<std::pair<unsigned, int>> cellInteract;
         std::vector<int> dyn;
         std::vector<int> merged;
@@ -786,11 +784,11 @@ namespace ap::sim {
         int lastBand = static_cast<int>(std::floor(hi / World::CellIndex::kBandH));
         if (firstBand < 0) firstBand = 0;
         lastBand = std::min(lastBand, static_cast<int>(index.bands.size()) - 1);
-        auto& cellSolids = col.cellSolids;
-        auto& cellHazards = col.cellHazards;
+        auto& solids = col.solids;
+        auto& hazards = col.hazards;
+        size_t const solidCount = solids.size();
+        size_t const hazardCount = hazards.size();
         auto& cellInteract = col.cellInteract;
-        cellSolids.clear();
-        cellHazards.clear();
         cellInteract.clear();
         uint32_t prevS = 0;
         uint32_t prevH = 0;
@@ -800,18 +798,18 @@ namespace ap::sim {
         bool sortI = false;
         long keptCount = 0;
         bool const trace = g_trace;
-        auto keep = [&](int idx, unsigned uid, float y0, float y1, float x0, float x1, uint32_t flags, uint32_t exact, CandKind kind) {
+        auto keep = [&](int idx, unsigned uid, float y0, float y1, float x0, float x1, uint32_t flags, uint32_t exact, CandKind kind) __attribute__((always_inline)) {
             if (kind == CandKind::None || (kind == CandKind::Noop && !trace)) return;
             if (!trigOn && (flags & HF_GroupDisabled)) return;
             ++keptCount;
             if (kind == CandKind::Solid) {
                 if (uid < prevS) sortS = true;
                 prevS = uid;
-                cellSolids.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
+                solids.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
             } else if (kind == CandKind::Hazard) {
                 if (uid < prevH) sortH = true;
                 prevH = uid;
-                cellHazards.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
+                hazards.push_back(CandObj{idx, uid, x0, y0, x1, y1, flags, exact});
             } else {
                 if (uid < prevI) sortI = true;
                 prevI = uid;
@@ -897,20 +895,9 @@ namespace ap::sim {
         }
         if (keptCount == 0) return;
         col.filtStatKept += keptCount;
-        if (sortS || !index.sortedRuns) {
-            std::sort(cellSolids.begin(), cellSolids.end(),
-                      [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; });
-        }
-        if (sortH || !index.sortedRuns) {
-            std::sort(cellHazards.begin(), cellHazards.end(),
-                      [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; });
-        }
-        auto& solids = col.solids;
-        auto& hazards = col.hazards;
-        size_t const solidCount = solids.size();
-        size_t const hazardCount = hazards.size();
-        if (!cellSolids.empty()) solids.insert(solids.end(), cellSolids.begin(), cellSolids.end());
-        if (!cellHazards.empty()) hazards.insert(hazards.end(), cellHazards.begin(), cellHazards.end());
+        auto byUid = [](CandObj const& a, CandObj const& b) { return a.uid < b.uid; };
+        if (sortS || !index.sortedRuns) std::sort(solids.begin() + static_cast<ptrdiff_t>(solidCount), solids.end(), byUid);
+        if (sortH || !index.sortedRuns) std::sort(hazards.begin() + static_cast<ptrdiff_t>(hazardCount), hazards.end(), byUid);
         if (cellInteract.empty()) return;
         if (sortI || !index.sortedRuns) {
             std::sort(cellInteract.begin(), cellInteract.end());
@@ -955,6 +942,16 @@ namespace ap::sim {
         collisionCheckObjectsWin(g, player, objects, dt, -1e30f, 1e30f);
     }
 
+    // the touch test of a slope that can't move: getObjectRectWH(2, 2) without the lookups
+    static inline bool slopeTouches(HotObj const& ho, Obj const& o, float minX, float maxX, float minY, float maxY) {
+        float w = o.scaleX * o.width * 2.f;
+        float h = o.scaleY * o.height * 2.f;
+        if (o.rotationAligned) std::swap(w, h);
+        float const x = ho.x + o.boxOffX - w * 0.5f;
+        float const y = ho.y + o.boxOffY - h * 0.5f;
+        return x <= maxX && minX <= x + (w < 0.f ? 0.f : w) && y <= maxY && minY <= y + (h < 0.f ? 0.f : h);
+    }
+
     // applies portals, orbs, pads and items, keeps solids and hazards for later
     static int collisionCheckObjectsWin(Game& g, Player& player, std::vector<int> const& objects, float dt, float winLo,
                                         float winHi, size_t from, float winXLo, float winXHi) {
@@ -970,7 +967,7 @@ namespace ap::sim {
         bool const trigOn = g.trig.on;
         uint32_t const skipFlags = HF_Disabled | (trigOn ? 0u : HF_GroupDisabled) | (g_trace ? 0u : HF_CollisionNoop);
         // the hot record holds the box of an object that can't move: wrong only for recorded motion and turned objects
-        constexpr uint32_t kNotHotBox = HF_Movable | HF_MayHaveDyn | HF_AreaTarget | HF_WideBand;
+        constexpr uint32_t kNotHotBox = HF_Movable | HF_MayHaveDyn | HF_AreaTarget;
         bool const hotBoxes = !g_trace && g.rotOvN == 0 && (trigOn || !world.timeline);
         for (size_t listPos = from; listPos < objects.size(); ++listPos) {
             int const idx = objects[listPos];
@@ -978,9 +975,14 @@ namespace ap::sim {
             int const type = ho.type;
             if (type == Decoration) continue;
             if (ho.flags & skipFlags) continue;
-            if (hotBoxes && (ho.flags & kNotHotBox) == 0 && ho.radius <= 0.f && type != Slope && candKind(ho) == CandKind::Interact &&
-                !(ho.x0 <= playerMaxX && playerMinX <= ho.x1 && ho.y0 <= playerMaxY && playerMinY <= ho.y1))
-                continue;
+            if (hotBoxes && (ho.flags & kNotHotBox) == 0 && ho.radius <= 0.f && candKind(ho) == CandKind::Interact) {
+                if (type == Slope) {
+                    if (!world.anyOffsetVaries && !slopeTouches(ho, world.objs[static_cast<size_t>(idx)], playerMinX, playerMaxX, playerMinY, playerMaxY))
+                        continue;
+                } else if ((ho.flags & HF_WideBand) == 0 &&
+                           !(ho.x0 <= playerMaxX && playerMinX <= ho.x1 && ho.y0 <= playerMaxY && playerMinY <= ho.y1))
+                    continue;
+            }
             GObj object = g.obj(idx);
             if ((ho.flags & HF_Toggleable) && trigOn && trigGroupDisabled(g, *object.o)) continue;
             if ((type == Breakable || type == SecretCoin || type == Collectible || type == UserCoin) &&
