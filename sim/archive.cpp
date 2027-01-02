@@ -319,6 +319,9 @@ namespace ap::sim {
         std::atomic<bool> stop{false};
         std::atomic<bool> improved{false};
         std::atomic<long long> steps{0};
+        // a run with a step budget: the count it ends at, and the tick (since the start) that ends it early; 0: none
+        long long stepLimit = 0;
+        int tickLimit = 0;
 
         Impl(Game const& from, ArchiveOptions const& options) : opt(options), start(from) {
             World const* const world = start.world;
@@ -343,13 +346,19 @@ namespace ap::sim {
             for (size_t i = 0; i < workers.size(); ++i) workers[i].rng = mix(opt.seed, i);
             State root;
             root.g = start;
+            root.meters = metersAfter(opt.priorInputs, rules, start.tick);
             layers.resize(1);
             store(0, root, nullptr);
             verified.x = start.p1.x;
             verified.tick = start.tick;
         }
 
-        bool stopping() const { return stop.load(std::memory_order_relaxed); }
+        bool stopping() const {
+            if (stop.load(std::memory_order_relaxed)) return true;
+            // the workers end these runs themselves: the thread that waits for them looks only every few ms
+            return stepLimit > 0 && (steps.load(std::memory_order_relaxed) >= stepLimit ||
+                                     (tickLimit > 0 && bestTick.load(std::memory_order_relaxed) >= tickLimit));
+        }
 
         // counts the ticks a state spent away from every gameplay object
         int awayAfter(Game const& g, int away) const {
@@ -1114,6 +1123,7 @@ namespace ap::sim {
                     opt.memoryMb = std::max<size_t>(64, opt.memoryMb / 2);
                     trim();
                 }
+            stop = true;
         }
 
         // plays the furthest route from the start and keeps it as the result; a cancelled search has 30 ms left for it
@@ -1159,7 +1169,7 @@ namespace ap::sim {
         SegPtr seg;
         std::vector<uint8_t> acts;
         int tick = 0;
-        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, {}, n.g.tick);
+        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, n.meters, n.g.tick);
         for (size_t i = 0; i < allowed; ++i) {
             uint8_t const b = inputs[i];
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
@@ -1191,11 +1201,14 @@ namespace ap::sim {
     void ArchiveSearch::avoidTeleports(std::vector<std::array<float, 3>> teleports) { m_impl->closed = std::move(teleports); }
 
     ArchiveResult ArchiveSearch::run(double seconds, std::atomic<bool> const* cancel,
-                                     std::function<void(ArchiveResult const&)> const& progress, int stopTick) {
+                                     std::function<void(ArchiveResult const&)> const& progress, int stopTick,
+                                     long long maxSteps) {
         Impl& m = *m_impl;
         auto const t0 = Clock::now();
         auto const cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
         if (m.workers.size() > 1) g_spillEnabled.store(true, std::memory_order_relaxed);
+        m.stepLimit = maxSteps > 0 ? m.steps.load() + maxSteps : 0;
+        m.tickLimit = stopTick > 0 ? stopTick - m.start.tick : 0;
         m.stop = m.won || cancelled();
         std::vector<Thread> threads;
         if (!m.stop)

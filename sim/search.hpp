@@ -13,6 +13,9 @@
 
 namespace ap::sim {
 
+    // how much simulating a second of a time budget stands for, where a budget in simulated ticks replaces the clock
+    inline constexpr long kStepsPerSecond = 500'000;
+
     struct SearchOptions {
         int beamWidth = 150;
         int maxBeamWidth = 40000;
@@ -70,6 +73,7 @@ namespace ap::sim {
         int threads = 0;
         std::vector<int> threadChoices;
         double timeLimit = 0;
+        long maxSteps = 0;  // simulated ticks the whole search may use, archive search included; 0: none
         double stallSeconds = 0;
         long maxTicks = 0;
         int commitInterval = 240;
