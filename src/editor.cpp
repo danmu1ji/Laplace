@@ -444,10 +444,16 @@ namespace ap {
             return left +
                    (right - left) * static_cast<float>(tick - (m_cursor - span)) / static_cast<float>(2 * span);
         };
+        // no more than two marks per unit of the screen, however many ticks that is
+        float lastX = -1.f;
+        bool lastEdited = false;
         for (int tick = std::max(0, m_cursor - span); tick < m_cursor + span; ++tick) {
             if (!(inputAt(tick) & 1) && inputAt(tick) <= 3) continue;
             bool const edited = m_firstEdit >= 0 && tick >= m_firstEdit && tick < m_cursor;
             float const px = xOf(tick);
+            if (edited == lastEdited && px - lastX < .5f) continue;
+            lastX = px;
+            lastEdited = edited;
             m_timeline->drawSegment({px, y - 5.f}, {px, y + 5.f}, .6f, edited ? ccc4f(1.f, .68f, .2f, 1.f) : ccc4f(1.f, .85f, .3f, .8f));
         }
         float const cx = xOf(m_cursor);

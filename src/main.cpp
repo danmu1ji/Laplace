@@ -128,9 +128,9 @@ namespace {
                     ap::Overlay::setStatus(withRecording(planner.statusText()));
                 }
             }
+            static unsigned lastVersion = ~0u;
+            static int lastBucket = -1;
             if (settings.overlay) {
-                static unsigned lastVersion = ~0u;
-                static int lastBucket = -1;
                 static auto lastDraw = std::chrono::steady_clock::time_point{};
                 int const liveStep = planner.liveStep();
                 double const tps = std::max(1.0, planner.runTps());
@@ -145,10 +145,13 @@ namespace {
                     lastDraw = now;
                     int const from = std::max(0, bucket * bucketTicks - bucketTicks);
                     int const windowTicks = std::max(1, static_cast<int>(std::llround(tps * 15.0)));
-                    ap::Overlay::drawPoints(planner.plannedPath(from, from + windowTicks), from);
+                    // 120 points per second of level at every TPS
+                    int const stride = std::max(1, static_cast<int>(std::llround(tps / 120.0)));
+                    ap::Overlay::drawPoints(planner.plannedPath(from, from + windowTicks, stride), from);
                 }
             } else {
                 ap::Overlay::clearPath();
+                lastBucket = -1;  // drawn at once when it is turned on again
             }
         } else if (planner.phase() == SimPlanner::Phase::OfflineSearch) {
             ap::Overlay::setStatus(withRecording(planner.statusText()));

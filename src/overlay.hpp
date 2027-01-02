@@ -20,6 +20,7 @@ namespace ap {
 
         static void setStatus(std::string const& text);
         static void applySettings();
+        // points one segment apart
         static void drawPoints(std::vector<cocos2d::CCPoint> const& points, int fromStep);
         static void drawRoute(sim::RoutePoints const& points);
         static void clearPath();

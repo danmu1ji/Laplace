@@ -1767,15 +1767,15 @@ namespace ap {
         m_macro.toggles = togglesOf(m_plan);
     }
 
-    // planned positions between two ticks, for the overlay
-    std::vector<cocos2d::CCPoint> SimPlanner::plannedPath(int fromTick, int toTick) const {
+    // every stride-th planned position between two ticks, for the overlay
+    std::vector<cocos2d::CCPoint> SimPlanner::plannedPath(int fromTick, int toTick, int stride) const {
         std::vector<cocos2d::CCPoint> out;
         std::lock_guard<std::mutex> lock(m_pathMx);
         auto const& path = m_pathFrozen.load() ? m_frozenPath : m_path;
         int const count = static_cast<int>(path.size());
         fromTick = std::max(0, fromTick);
         toTick = std::min(toTick, count - 1);
-        for (int i = fromTick; i <= toTick; ++i) out.push_back(path[static_cast<size_t>(i)]);
+        for (int i = fromTick; i <= toTick; i += stride) out.push_back(path[static_cast<size_t>(i)]);
         return out;
     }
 

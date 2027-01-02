@@ -76,7 +76,7 @@ namespace ap {
         Macro const& macro() const { return m_macro; }
         // true once the simulated world of the level is built
         bool hasWorld() const { return m_hasWorld; }
-        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick) const;
+        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick, int stride) const;
         // number of plan ticks the game has played
         int liveStep() const { return m_consumed.load(); }
         // buttons sent to the game for the tick being played
