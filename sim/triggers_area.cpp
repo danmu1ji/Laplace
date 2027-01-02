@@ -84,10 +84,29 @@ namespace ap::sim {
         auto fill = [&](std::vector<std::array<int, 5>>& cells, std::vector<int> const& list) {
             cells.resize(list.size());
             AreaCellsHint h;
+            World const& w = *g.world;
+            bool const stored = tl_areaWork.owner != &g.trig;
+            auto const& offs = g.trig.areaOff().items;
+            size_t at = 0;  // both lists go by index
             for (size_t k = 0; k < list.size(); ++k) {
                 auto& e = cells[k];
-                e[0] = list[k];
-                trigAreaCellsHint(g, list[k], e[1], e[2], e[3], e[4], h);
+                int const idx = e[0] = list[k];
+                size_t const i = static_cast<size_t>(idx);
+                if (!stored || w.mayHaveDyn[i] || (playerSet && bitOf(playerSet->objBits, idx))) {
+                    trigAreaCellsHint(g, idx, e[1], e[2], e[3], e[4], h);
+                    continue;
+                }
+                double x, y;
+                groupPosCanon(g, objAt(g, idx), x, y);
+                e[3] = e[1] = World::cellOf(x);
+                e[4] = e[2] = w.cellYOf(y);
+                if (!w.hasAreaEffects || !w.areaTarget[i]) continue;
+                if (at < offs.size() && offs[at].first > idx) at = 0;
+                while (at < offs.size() && offs[at].first < idx) ++at;
+                if (at == offs.size() || offs[at].first != idx) continue;
+                AreaOff const& off = offs[at].second;
+                if (off.dx != 0.f) e[3] = World::cellOf(x + static_cast<double>(off.dx));
+                if (off.dy != 0.f) e[4] = w.cellYOf(y + static_cast<double>(off.dy));
             }
         };
 
