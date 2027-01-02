@@ -76,31 +76,43 @@ namespace ap::sim {
             uint8_t const* data = nullptr;
             size_t size = 0;
             size_t pos = 0;
-            uint32_t buf = 0;
+            uint64_t buf = 0;
             int cnt = 0;
 
-            inline bool ensure(int n) {
-                while (cnt < n) {
-                    if (pos >= size) return false;
-                    buf |= static_cast<uint32_t>(data[pos++]) << cnt;
-                    cnt += 8;
+            inline void refillFast() noexcept {
+                if (cnt < 56 && pos + 8 <= size) {
+                    uint64_t w;
+                    std::memcpy(&w, data + pos, 8);
+                    size_t const adv = static_cast<size_t>((63 - cnt) >> 3);
+                    w &= (1ULL << (adv << 3)) - 1ULL;
+                    buf |= w << cnt;
+                    pos += adv;
+                    cnt += static_cast<int>(adv << 3);
+                } else {
+                    while (cnt <= 56 && pos < size) {
+                        buf |= static_cast<uint64_t>(data[pos++]) << cnt;
+                        cnt += 8;
+                    }
                 }
-                return true;
             }
-            inline uint32_t readBits(int n) {
+            inline bool ensure(int n) noexcept {
+                if (cnt < n) refillFast();
+                return cnt >= n;
+            }
+            inline uint32_t readBits(int n) noexcept {
                 if (n == 0) return 0;
                 if (!ensure(n)) return 0;
-                uint32_t const v = buf & ((1u << n) - 1u);
+                uint32_t const v = static_cast<uint32_t>(buf & ((1ULL << n) - 1ULL));
                 buf >>= n;
                 cnt -= n;
                 return v;
             }
-            inline void alignByte() {
+            inline void alignByte() noexcept {
                 int const drop = cnt & 7;
                 buf >>= drop;
                 cnt -= drop;
             }
-            inline bool readBytes(uint8_t* dst, size_t n) {
+            inline bool readBytes(uint8_t* dst, size_t n) noexcept {
                 alignByte();
                 while (n > 0 && cnt >= 8) {
                     *dst++ = static_cast<uint8_t>(buf & 0xFFu);
@@ -117,57 +129,138 @@ namespace ap::sim {
             }
         };
 
+        // Two-level bit-reversed Huffman lookup table (10-bit primary + subtables for lengths 11..15).
+        // Entry layout:
+        //   leaf:     (len & 0xF) | (sym << 16)
+        //   subtable: (subBits & 0xF) | 0x8000u | (subOffset << 16)
+        //   invalid:  0
         struct HuffTable {
             static constexpr int kMaxBits = 15;
-            std::array<int, kMaxBits + 1> count{};
-            std::array<int, kMaxBits + 1> firstCode{};
-            std::array<int, kMaxBits + 1> firstSym{};
-            std::vector<uint16_t> syms;
+            static constexpr int kPrimaryBits = 10;
+            static constexpr uint32_t kPrimaryMask = (1u << kPrimaryBits) - 1u;
+            static constexpr uint32_t kSubFlag = 0x8000u;
+
+            std::vector<uint32_t> table;
+
+            static inline uint32_t bitReverse(uint32_t code, int len) noexcept {
+                uint32_t r = 0;
+                for (int i = 0; i < len; ++i) {
+                    r = (r << 1) | (code & 1u);
+                    code >>= 1;
+                }
+                return r;
+            }
 
             bool build(uint8_t const* lens, int n) {
-                count.fill(0);
-                int total = 0;
+                std::array<int, kMaxBits + 1> count{};
+                int maxLen = 0;
                 for (int i = 0; i < n; ++i) {
                     if (lens[i] > kMaxBits) return false;
                     if (lens[i] > 0) {
                         ++count[lens[i]];
-                        ++total;
+                        if (lens[i] > maxLen) maxLen = lens[i];
                     }
                 }
-                syms.assign(static_cast<size_t>(total), 0);
-                int code = 0;
-                int idx = 0;
-                std::array<int, kMaxBits + 1> offs{};
+                table.assign(1u << kPrimaryBits, 0u);
+                if (maxLen == 0) return true;
+
+                std::array<uint32_t, kMaxBits + 1> nextCode{};
+                uint32_t code = 0;
                 for (int b = 1; b <= kMaxBits; ++b) {
-                    code = (code + count[b - 1]) << 1;
-                    firstCode[b] = code;
-                    firstSym[b] = idx;
-                    offs[b] = idx;
-                    idx += count[b];
+                    code = (code + static_cast<uint32_t>(count[b - 1])) << 1;
+                    nextCode[b] = code;
                 }
+                // Check over-subscribed table
+                int left = 1;
+                for (int b = 1; b <= kMaxBits; ++b) {
+                    left = (left << 1) - count[b];
+                    if (left < 0) return false;
+                }
+
+                // Assign canonical codes and track longest code per primary prefix
+                std::array<uint8_t, 1u << kPrimaryBits> subLen{};
+                std::vector<uint32_t> symCode(static_cast<size_t>(n), 0);
                 for (int i = 0; i < n; ++i) {
-                    if (lens[i] > 0) syms[static_cast<size_t>(offs[lens[i]]++)] = static_cast<uint16_t>(i);
+                    int const len = lens[i];
+                    if (len == 0) continue;
+                    uint32_t const c = nextCode[len]++;
+                    uint32_t const rev = bitReverse(c, len);
+                    symCode[static_cast<size_t>(i)] = rev;
+                    if (len <= kPrimaryBits) {
+                        uint32_t const entry = static_cast<uint32_t>(len) | (static_cast<uint32_t>(i) << 16);
+                        uint32_t const step = 1u << len;
+                        for (uint32_t idx = rev; idx < (1u << kPrimaryBits); idx += step) {
+                            table[idx] = entry;
+                        }
+                    } else {
+                        uint32_t const pfx = rev & kPrimaryMask;
+                        uint8_t const need = static_cast<uint8_t>(len - kPrimaryBits);
+                        if (need > subLen[pfx]) subLen[pfx] = need;
+                    }
+                }
+                // Allocate subtables for prefixes that overflow kPrimaryBits
+                for (uint32_t pfx = 0; pfx < (1u << kPrimaryBits); ++pfx) {
+                    if (subLen[pfx] == 0) continue;
+                    uint32_t const off = static_cast<uint32_t>(table.size());
+                    uint32_t const sz = 1u << subLen[pfx];
+                    table[pfx] = static_cast<uint32_t>(subLen[pfx]) | kSubFlag | (off << 16);
+                    table.resize(off + sz, 0u);
+                }
+                // Populate subtable entries
+                for (int i = 0; i < n; ++i) {
+                    int const len = lens[i];
+                    if (len <= kPrimaryBits) continue;
+                    uint32_t const rev = symCode[static_cast<size_t>(i)];
+                    uint32_t const pfx = rev & kPrimaryMask;
+                    uint32_t const pEntry = table[pfx];
+                    int const sb = static_cast<int>(pEntry & 0xFu);
+                    uint32_t const off = pEntry >> 16;
+                    uint32_t const subSize = 1u << sb;
+                    uint32_t const subIdx0 = rev >> kPrimaryBits;
+                    uint32_t const step = 1u << (len - kPrimaryBits);
+                    uint32_t const entry = static_cast<uint32_t>(len) | (static_cast<uint32_t>(i) << 16);
+                    for (uint32_t s = subIdx0; s < subSize; s += step) {
+                        table[off + s] = entry;
+                    }
                 }
                 return true;
             }
 
-            inline int decode(BitReader& br) const {
-                int code = 0;
-                for (int b = 1; b <= kMaxBits; ++b) {
-                    if (!br.ensure(1)) return -1;
-                    code = (code << 1) | static_cast<int>(br.buf & 1u);
-                    br.buf >>= 1;
-                    --br.cnt;
-                    int const c = count[b];
-                    if (code - firstCode[b] < c) {
-                        return syms[static_cast<size_t>(firstSym[b] + (code - firstCode[b]))];
-                    }
+            // Fast decode when br already holds at least 15 bits (no bounds/refill checks inside).
+            inline int decodeFast(BitReader& br) const noexcept {
+                uint32_t e = table[br.buf & kPrimaryMask];
+                if (e & kSubFlag) {
+                    int const sb = static_cast<int>(e & 0xFu);
+                    uint32_t const off = e >> 16;
+                    e = table[off + ((br.buf >> kPrimaryBits) & ((1u << sb) - 1u))];
                 }
-                return -1;
+                if (e == 0) return -1;
+                int const len = static_cast<int>(e & 0xFu);
+                br.buf >>= len;
+                br.cnt -= len;
+                return static_cast<int>(e >> 16);
+            }
+
+            // Safe decode near end-of-input where fewer than 15 bits may remain.
+            inline int decodeSafe(BitReader& br) const noexcept {
+                br.refillFast();
+                uint32_t e = table[br.buf & kPrimaryMask];
+                if (e & kSubFlag) {
+                    int const sb = static_cast<int>(e & 0xFu);
+                    uint32_t const off = e >> 16;
+                    e = table[off + ((br.buf >> kPrimaryBits) & ((1u << sb) - 1u))];
+                }
+                if (e == 0) return -1;
+                int const len = static_cast<int>(e & 0xFu);
+                if (br.cnt < len) return -1;
+                br.buf >>= len;
+                br.cnt -= len;
+                return static_cast<int>(e >> 16);
             }
         };
 
-        inline bool inflateRaw(uint8_t const* src, size_t srcLen, std::string& out, std::string* err, size_t maxOut) {
+        inline bool inflateRaw(uint8_t const* src, size_t srcLen, std::string& out, std::string* err, size_t maxOut,
+                               size_t sizeHint = 0) {
             static constexpr int kLenBase[29] = {
                 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
             };
@@ -186,8 +279,27 @@ namespace ap::sim {
             };
 
             BitReader br{src, srcLen, 0, 0, 0};
-            out.clear();
-            out.reserve(std::min<size_t>(srcLen * 4, 32u * 1024u * 1024u));
+            size_t initCap = std::min<size_t>(std::max<size_t>(srcLen * 4, 4096), 32u * 1024u * 1024u);
+            if (sizeHint > 0) {
+                size_t const maxHint = std::min<size_t>(maxOut, std::max<size_t>(srcLen * 24, 64u * 1024u * 1024u));
+                if (sizeHint <= maxHint) initCap = sizeHint + 512;  // no growth on the way to an honest size
+            }
+            if (initCap > maxOut) initCap = maxOut;
+            out.resize(initCap);
+            size_t outPos = 0;
+
+            auto ensureOut = [&](size_t need) -> bool {
+                if (outPos + need <= out.size()) return true;
+                if (outPos + need > maxOut) {
+                    if (err) *err = "level data exceeds maximum decompressed size";
+                    return false;
+                }
+                size_t newCap = out.size() ? out.size() * 2 : 4096;
+                while (newCap < outPos + need) newCap = (newCap > maxOut / 2) ? maxOut : newCap * 2;
+                if (newCap > maxOut) newCap = maxOut;
+                out.resize(newCap);
+                return true;
+            };
 
             HuffTable litFixed, distFixed;
             bool fixedBuilt = false;
@@ -211,16 +323,12 @@ namespace ap::sim {
                         if (err) *err = "invalid stored deflate block length";
                         return false;
                     }
-                    size_t const oldSize = out.size();
-                    if (oldSize + len > maxOut) {
-                        if (err) *err = "level data exceeds maximum decompressed size";
-                        return false;
-                    }
-                    out.resize(oldSize + len);
-                    if (!br.readBytes(reinterpret_cast<uint8_t*>(out.data() + oldSize), len)) {
+                    if (!ensureOut(len)) return false;
+                    if (!br.readBytes(reinterpret_cast<uint8_t*>(out.data() + outPos), len)) {
                         if (err) *err = "truncated stored deflate payload";
                         return false;
                     }
+                    outPos += len;
                 } else if (btype == 1 || btype == 2) {
                     HuffTable litDyn, distDyn;
                     HuffTable const* litTab = nullptr;
@@ -258,7 +366,7 @@ namespace ap::sim {
                         int const total = hlit + hdist;
                         int idx = 0;
                         while (idx < total) {
-                            int const sym = clTab.decode(br);
+                            int const sym = clTab.decodeSafe(br);
                             if (sym < 0) {
                                 if (err) *err = "invalid code-length symbol";
                                 return false;
@@ -290,16 +398,99 @@ namespace ap::sim {
                         litTab = &litDyn;
                         distTab = &distDyn;
                     }
+
+                    // Hot loop: refill 64-bit buffer once per lit/match when safely inside input & output buffers.
+                    size_t const srcFastEnd = srcLen >= 16 ? (srcLen - 16) : 0;
+                    // one round writes at most 1 literal + 258 match bytes + 7 of overshoot
+                    static constexpr size_t kRoom = 267;
+                    while (br.pos < srcFastEnd) {
+                        if (out.size() - outPos < kRoom) {
+                            if (maxOut - outPos < kRoom) break;  // at the size limit: the checked loop decides
+                            if (!ensureOut(kRoom)) return false;
+                        }
+                        char* const base = out.data();
+                        char* dst = base + outPos;
+                        char* const dstFastEnd = base + out.size() - (kRoom - 1);
+
+                        while (br.pos < srcFastEnd && dst < dstFastEnd) {
+                            br.refillFast();
+                            int sym = litTab->decodeFast(br);
+                            if (sym < 0) {
+                                if (err) *err = "corrupt deflate symbol";
+                                return false;
+                            }
+                            if (sym < 256) {
+                                *dst++ = static_cast<char>(sym);
+                                // Decode a second symbol immediately while >=20 bits remain (lit len <= 15 + lex <= 5).
+                                if (br.cnt >= 20) {
+                                    int const sym2 = litTab->decodeFast(br);
+                                    if (sym2 < 0) {
+                                        if (err) *err = "corrupt deflate symbol";
+                                        return false;
+                                    }
+                                    if (sym2 < 256) {
+                                        *dst++ = static_cast<char>(sym2);
+                                        continue;
+                                    }
+                                    sym = sym2;
+                                } else {
+                                    continue;
+                                }
+                            }
+                            if (sym == 256) {
+                                outPos = static_cast<size_t>(dst - base);
+                                goto block_done_pos;
+                            }
+                            int const li = sym - 257;
+                            if (li < 0 || li >= 29) {
+                                if (err) *err = "invalid length symbol";
+                                return false;
+                            }
+                            int const lex = kLenExt[li];
+                            int const len = kLenBase[li] + static_cast<int>(br.buf & ((1ULL << lex) - 1ULL));
+                            br.buf >>= lex;
+                            br.cnt -= lex;
+                            if (br.cnt < 28) br.refillFast();
+                            int const di = distTab->decodeFast(br);
+                            if (di < 0 || di >= 30) {
+                                if (err) *err = "invalid distance symbol";
+                                return false;
+                            }
+                            int const dex = kDistExt[di];
+                            int const dist = kDistBase[di] + static_cast<int>(br.buf & ((1ULL << dex) - 1ULL));
+                            br.buf >>= dex;
+                            br.cnt -= dex;
+                            if (dist <= 0 || static_cast<size_t>(dist) > static_cast<size_t>(dst - base)) {
+                                if (err) *err = "invalid back-reference distance";
+                                return false;
+                            }
+                            char const* copySrc = dst - dist;
+                            if (dist >= 8) {
+                                int k = 0;
+                                for (; k + 8 <= len; k += 8) std::memcpy(dst + k, copySrc + k, 8);
+                                if (k < len) std::memcpy(dst + k, copySrc + k, 8);
+                            } else if (dist == 1) {
+                                std::memset(dst, copySrc[0], static_cast<size_t>(len));
+                            } else {
+                                for (int k = 0; k < len; ++k) dst[k] = copySrc[k];
+                            }
+                            dst += len;
+                        }
+                        outPos = static_cast<size_t>(dst - base);
+                    }
+
+                    // Safe tail loop (near end of input or end of output buffer)
                     while (true) {
-                        int const sym = litTab->decode(br);
+                        int const sym = litTab->decodeSafe(br);
                         if (sym < 0) {
                             if (err) *err = "corrupt deflate symbol";
                             return false;
                         }
                         if (sym < 256) {
-                            out.push_back(static_cast<char>(sym));
+                            if (!ensureOut(1)) return false;
+                            out[outPos++] = static_cast<char>(sym);
                         } else if (sym == 256) {
-                            break;
+                            goto block_done_pos;
                         } else {
                             int const li = sym - 257;
                             if (li < 0 || li >= 29) {
@@ -307,30 +498,37 @@ namespace ap::sim {
                                 return false;
                             }
                             int const len = kLenBase[li] + static_cast<int>(br.readBits(kLenExt[li]));
-                            int const di = distTab->decode(br);
+                            int const di = distTab->decodeSafe(br);
                             if (di < 0 || di >= 30) {
                                 if (err) *err = "invalid distance symbol";
                                 return false;
                             }
                             int const dist = kDistBase[di] + static_cast<int>(br.readBits(kDistExt[di]));
-                            if (dist <= 0 || static_cast<size_t>(dist) > out.size()) {
+                            if (dist <= 0 || static_cast<size_t>(dist) > outPos) {
                                 if (err) *err = "invalid back-reference distance";
                                 return false;
                             }
-                            if (out.size() + static_cast<size_t>(len) > maxOut) {
-                                if (err) *err = "level data exceeds maximum decompressed size";
-                                return false;
+                            if (!ensureOut(static_cast<size_t>(len))) return false;
+                            char* d = out.data() + outPos;
+                            char const* s = d - dist;
+                            if (dist >= len) {
+                                std::memcpy(d, s, static_cast<size_t>(len));
+                            } else if (dist == 1) {
+                                std::memset(d, s[0], static_cast<size_t>(len));
+                            } else {
+                                for (int k = 0; k < len; ++k) d[k] = s[k];
                             }
-                            size_t copyPos = out.size() - static_cast<size_t>(dist);
-                            for (int k = 0; k < len; ++k) out.push_back(out[copyPos++]);
+                            outPos += static_cast<size_t>(len);
                         }
                     }
+                block_done_pos:;
                 } else {
                     if (err) *err = "reserved deflate block type";
                     return false;
                 }
                 if (bfinal) break;
             }
+            out.resize(outPos);
             return true;
         }
 
@@ -357,8 +555,14 @@ namespace ap::sim {
                     if (err) *err = "truncated gzip header";
                     return false;
                 }
+                size_t sizeHint = 0;
+                if (raw.size() >= p + 8) {
+                    uint8_t const* tr = raw.data() + raw.size() - 4;
+                    sizeHint = static_cast<size_t>(tr[0]) | (static_cast<size_t>(tr[1]) << 8) |
+                               (static_cast<size_t>(tr[2]) << 16) | (static_cast<size_t>(tr[3]) << 24);
+                }
                 size_t const payloadLen = raw.size() >= p + 8 ? (raw.size() - p - 8) : (raw.size() - p);
-                return inflateRaw(raw.data() + p, payloadLen, out, err, maxOut);
+                return inflateRaw(raw.data() + p, payloadLen, out, err, maxOut, sizeHint);
             }
             if (raw.size() >= 6 && (raw[0] & 0x0Fu) == 8 && ((static_cast<uint16_t>(raw[0]) << 8) | raw[1]) % 31 == 0) {
                 size_t p = 2;

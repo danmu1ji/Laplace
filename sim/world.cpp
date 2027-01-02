@@ -500,12 +500,14 @@ namespace ap::sim {
                 if (!canPruneBehind) break;
             }
         }
+        auto byUidLess = [&](int a, int b) {
+            return static_cast<unsigned>(objs[static_cast<size_t>(a)].uid) <
+                   static_cast<unsigned>(objs[static_cast<size_t>(b)].uid);
+        };
         for (auto& column : cells)
             for (auto& cell : column)
-                std::sort(cell.begin(), cell.end(), [&](int a, int b) {
-                    return static_cast<unsigned>(objs[static_cast<size_t>(a)].uid) <
-                           static_cast<unsigned>(objs[static_cast<size_t>(b)].uid);
-                });
+                if (!std::is_sorted(cell.begin(), cell.end(), byUidLess))
+                    std::sort(cell.begin(), cell.end(), byUidLess);
         std::vector<BandHot> bandObjs;
         auto buildIndex = [&](std::vector<int> const& list, CellIndex& index) {
             index.clear();
@@ -2197,7 +2199,7 @@ namespace ap::sim {
             }
         }
 
-        void parseChunkBuffer(char const* data, LoadChunk& chunk) {
+        void parseChunkBuffer(char const* data, LoadChunk& chunk, bool evictPages = true) {
             size_t const chunkBytes = chunk.end - chunk.begin;
             chunk.objs.reserve(std::max<size_t>(16, chunkBytes / 512));
             chunk.groups.reserve(std::max<size_t>(32, chunkBytes / 512));
@@ -2234,6 +2236,7 @@ namespace ap::sim {
             char const* evictBase = p;
             char const* evictNext = p + (2u << 20);
             auto evictUpTo = [&](char const* upto) {
+                if (!evictPages) return;
                 uintptr_t const lo = (reinterpret_cast<uintptr_t>(evictBase) + pageSize - 1) & ~(pageSize - 1);
                 uintptr_t const hi = reinterpret_cast<uintptr_t>(upto) & ~(pageSize - 1);
                 if (hi > lo) {
@@ -2249,7 +2252,7 @@ namespace ap::sim {
                 if (!nl) break;
                 p = nl + 1;
 #if defined(__linux__)
-                if (p >= evictNext) {
+                if (evictPages && p >= evictNext) {
                     evictUpTo(p);
                     evictNext = p + (2u << 20);
                 }
@@ -2282,24 +2285,195 @@ namespace ap::sim {
             }
             return lines;
         }
+        size_t countNewlinesInBuffer(char const* data, size_t limit) {
+            size_t lines = 0;
+            char const* p = data;
+            char const* end = data + limit;
+            while (p < end) {
+                char const* nl = static_cast<char const*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+                if (!nl) break;
+                ++lines;
+                p = nl + 1;
+            }
+            return lines;
+        }
+
+        size_t chooseLoadChunks(size_t fileSize) {
+            constexpr size_t kParallelThreshold = 2u * 1024u * 1024u;
+            size_t nChunks = 1;
+#if !defined(__EMSCRIPTEN__)
+            if (fileSize > kParallelThreshold) {
+                unsigned hw = std::thread::hardware_concurrency();
+#if defined(__linux__)
+                cpu_set_t mask;
+                CPU_ZERO(&mask);
+                if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
+                    int const n = CPU_COUNT(&mask);
+                    if (n > 0) hw = static_cast<unsigned>(n);
+                }
+#endif
+                nChunks = std::min<size_t>(8, std::max<size_t>(1, hw ? hw : 1));
+            }
+#endif
+            return nChunks;
+        }
+
+        bool finishLoadChunks(std::vector<LoadChunk>& chunks, World& world, std::string* err,
+                              std::string const& path, char const* memBuf) {
+            for (auto const& ch : chunks) {
+                if (ch.errLine != 0) {
+                    size_t const absLine =
+                        (memBuf ? countNewlinesInBuffer(memBuf, ch.begin) : countNewlinesBefore(path, ch.begin)) +
+                        ch.errLine;
+                    if (err) *err = "invalid JSON line " + std::to_string(absLine);
+                    return false;
+                }
+            }
+
+            std::vector<std::pair<int, int>> parentUids;
+            for (auto const& ch : chunks) {
+                for (auto const& [lineNo, sv] : ch.evLines) {
+                    if (!applyEventLine(sv, lineNo, world, parentUids, err)) return false;
+                }
+            }
+
+            size_t totalObjs = world.objs.size();
+            size_t totalTrigs = world.trigParams.size();
+            size_t totalGroups = world.objGroups.size();
+            size_t totalExts = world.ext.size();
+            size_t totalRemaps = 0;
+            size_t totalTexts = world.texts.size();
+            size_t totalSkipped = 0;
+            for (auto const& ch : chunks) {
+                totalObjs += ch.objs.size();
+                totalTrigs += ch.trigs.size();
+                totalGroups += ch.groups.size();
+                totalExts += ch.exts.size();
+                totalRemaps += ch.remaps.size();
+                totalTexts += ch.texts.size();
+                totalSkipped += ch.skippedDeco;
+            }
+            world.skippedDeco += totalSkipped;
+            world.objs.reserve(totalObjs);
+            world.trigParams.reserve(totalTrigs);
+            world.objGroups.reserve(totalGroups);
+            world.ext.reserve(totalExts);
+            world.texts.reserve(totalTexts);
+            if (totalRemaps > 0) {
+                if (world.spawnRemaps.empty()) world.spawnRemaps.emplace_back();
+                world.spawnRemaps.reserve(world.spawnRemaps.size() + totalRemaps);
+            }
+
+            for (auto& ch : chunks) {
+                int const objBase = static_cast<int>(world.objs.size());
+                int const trigBase = static_cast<int>(world.trigParams.size());
+                uint32_t const grpBase = static_cast<uint32_t>(world.objGroups.size());
+                int const extBase = static_cast<int>(world.ext.size());
+                int const remapBase = world.spawnRemaps.empty() ? 0 : static_cast<int>(world.spawnRemaps.size()) - 1;
+                world.objGroups.insert(world.objGroups.end(), ch.groups.begin(), ch.groups.end());
+                std::vector<short>().swap(ch.groups);
+                for (auto& ex : ch.exts) world.ext.push_back(std::move(ex));
+                std::vector<ExtProps>().swap(ch.exts);
+                for (auto& rm : ch.remaps) world.spawnRemaps.push_back(std::move(rm));
+                std::vector<std::vector<std::pair<int, int>>>().swap(ch.remaps);
+                for (auto& [localIdx, txt] : ch.texts) world.texts.emplace_back(objBase + localIdx, std::move(txt));
+                std::vector<std::pair<int, std::string>>().swap(ch.texts);
+                std::vector<std::pair<size_t, std::string>>().swap(ch.evLines);
+                for (auto& tr : ch.trigs) {
+                    if (tr.remapIdx > 0) tr.remapIdx += remapBase;
+                    world.trigParams.push_back(tr);
+                }
+                std::vector<ObjTrig>().swap(ch.trigs);
+                for (auto& o : ch.objs) {
+                    if (o.trigIdx >= 0) o.trigIdx += trigBase;
+                    if (o.grpLen > 0) o.grpOff += grpBase;
+                    if (o.ext >= 0) o.ext += extBase;
+                    world.objs.push_back(std::move(o));
+                }
+                std::vector<Obj>().swap(ch.objs);
+            }
+            std::vector<LoadChunk>().swap(chunks);
+
+            world.buildStatic();
+            {
+                int maxGroupId = 0;
+                for (short group : world.objGroups) maxGroupId = std::max(maxGroupId, static_cast<int>(group));
+                world.exportParents.assign(static_cast<size_t>(maxGroupId) + 1, -1);
+                for (auto const& [group, uid] : parentUids) {
+                    int const idx = world.indexOfUid(uid);
+                    if (idx >= 0 && group >= 0 && group <= maxGroupId)
+                        world.exportParents[static_cast<size_t>(group)] = idx;
+                }
+            }
+            analyzeTriggers(world);
+            world.buildPostAnalysis();
+            return true;
+        }
+
+        void parseBufferParallel(char const* buf, size_t bufSize, std::vector<LoadChunk>& chunks, bool evictPages) {
+            size_t const nChunks = chunks.size();
+            if (nChunks == 1) {
+                chunks[0].begin = 0;
+                chunks[0].end = bufSize;
+                parseChunkBuffer(buf, chunks[0], evictPages);
+                return;
+            }
+            size_t prevEnd = 0;
+            for (size_t c = 0; c < nChunks; ++c) {
+                chunks[c].begin = prevEnd;
+                if (c + 1 == nChunks) {
+                    chunks[c].end = bufSize;
+                } else {
+                    size_t target = (bufSize * (c + 1)) / nChunks;
+                    if (target < prevEnd) target = prevEnd;
+                    if (target < bufSize) {
+                        char const* nl = static_cast<char const*>(std::memchr(buf + target, '\n', bufSize - target));
+                        target = nl ? static_cast<size_t>(nl - buf) + 1 : bufSize;
+                    }
+                    chunks[c].end = target;
+                }
+                prevEnd = chunks[c].end;
+            }
+            while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
+            std::vector<Thread> threads;
+            threads.reserve(chunks.size() - 1);
+            for (size_t c = 1; c < chunks.size(); ++c)
+                threads.emplace_back([buf, evictPages, &ch = chunks[c]] { parseChunkBuffer(buf, ch, evictPages); });
+            parseChunkBuffer(buf, chunks[0], evictPages);
+            for (auto& t : threads) t.join();
+        }
     }
 
     // loads a Recorder export (levels/<level>.objects.jsonl), fills err on failure
 #if defined(__linux__) && !defined(__ANDROID__)
-    // a level kept as gzip: unpacked in memory, then read like any other; false if it isn't one
+    // a level kept as gzip: unpacked in memory and parsed directly without a memfd roundtrip; false if it isn't one
     static bool loadPacked(std::string const& path, World& world, std::string* err, bool& loaded) {
-        std::ifstream file(path, std::ios::binary);
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file.is_open()) return false;
+        std::streamoff const fsizeOff = file.tellg();
+        if (fsizeOff < 2) return false;
+        file.seekg(0, std::ios::beg);
         char magic[2] = {};
         if (!file.read(magic, 2) || magic[0] != '\x1f' || magic[1] != '\x8b') return false;
-        file.seekg(0);
-        std::vector<uint8_t> const packed((std::istreambuf_iterator<char>(file)), {});
+        size_t const fsize = static_cast<size_t>(fsizeOff);
+        std::vector<uint8_t> packed(fsize);
+        packed[0] = static_cast<uint8_t>(magic[0]);
+        packed[1] = static_cast<uint8_t>(magic[1]);
+        if (fsize > 2 && !file.read(reinterpret_cast<char*>(packed.data() + 2), static_cast<std::streamsize>(fsize - 2))) {
+            if (err) *err = "cannot read " + path;
+            loaded = false;
+            return true;
+        }
+        file.close();
         std::string text;
-        int const fd = k4_detail::decompressBytes(packed, text, err, size_t{4} << 30) ? ::memfd_create("level", 0) : -1;
-        size_t done = 0;
-        for (ssize_t n = 1; fd >= 0 && n > 0 && done < text.size(); done += static_cast<size_t>(std::max<ssize_t>(n, 0)))
-            n = ::write(fd, text.data() + done, text.size() - done);
-        loaded = fd >= 0 && done == text.size() && loadLevel("/proc/self/fd/" + std::to_string(fd), world, err);
-        if (fd >= 0) ::close(fd);
+        if (!k4_detail::decompressBytes(packed, text, err, size_t{4} << 30)) {
+            loaded = false;
+            return true;
+        }
+        std::vector<uint8_t>().swap(packed);
+        std::vector<LoadChunk> chunks(chooseLoadChunks(text.size()));
+        parseBufferParallel(text.data(), text.size(), chunks, false);
+        loaded = finishLoadChunks(chunks, world, err, path, text.data());
         return true;
     }
 #endif
@@ -2320,24 +2494,7 @@ namespace ap::sim {
         }
         size_t const fileSize = static_cast<size_t>(fsizeOff);
 
-        constexpr size_t kParallelThreshold = 2u * 1024u * 1024u;
-        size_t nChunks = 1;
-#if !defined(__EMSCRIPTEN__)
-        if (fileSize > kParallelThreshold) {
-            unsigned hw = std::thread::hardware_concurrency();
-#if defined(__linux__)
-            cpu_set_t mask;
-            CPU_ZERO(&mask);
-            if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
-                int const n = CPU_COUNT(&mask);
-                if (n > 0) hw = static_cast<unsigned>(n);
-            }
-#endif
-            nChunks = std::min<size_t>(8, std::max<size_t>(1, hw ? hw : 1));
-        }
-#endif
-
-        std::vector<LoadChunk> chunks(nChunks);
+        std::vector<LoadChunk> chunks(chooseLoadChunks(fileSize));
         char const* mapped = nullptr;
 #if defined(__linux__)
         {
@@ -2354,44 +2511,17 @@ namespace ap::sim {
 #endif
         if (mapped) {
             file.close();
-            if (nChunks == 1) {
-                chunks[0].begin = 0;
-                chunks[0].end = fileSize;
-                parseChunkBuffer(mapped, chunks[0]);
-            } else {
-                size_t prevEnd = 0;
-                for (size_t c = 0; c < nChunks; ++c) {
-                    chunks[c].begin = prevEnd;
-                    if (c + 1 == nChunks) {
-                        chunks[c].end = fileSize;
-                    } else {
-                        size_t target = (fileSize * (c + 1)) / nChunks;
-                        if (target < prevEnd) target = prevEnd;
-                        if (target < fileSize) {
-                            char const* nl = static_cast<char const*>(std::memchr(mapped + target, '\n', fileSize - target));
-                            target = nl ? static_cast<size_t>(nl - mapped) + 1 : fileSize;
-                        }
-                        chunks[c].end = target;
-                    }
-                    prevEnd = chunks[c].end;
-                }
-                while (chunks.size() > 1 && chunks.back().begin == chunks.back().end) chunks.pop_back();
-                std::vector<Thread> threads;
-                threads.reserve(chunks.size() - 1);
-                for (size_t c = 1; c < chunks.size(); ++c)
-                    threads.emplace_back([mapped, &ch = chunks[c]] { parseChunkBuffer(mapped, ch); });
-                parseChunkBuffer(mapped, chunks[0]);
-                for (auto& t : threads) t.join();
-            }
+            parseBufferParallel(mapped, fileSize, chunks, true);
 #if defined(__linux__)
             ::munmap(const_cast<char*>(mapped), fileSize);
 #endif
-        } else if (nChunks == 1) {
+        } else if (chunks.size() == 1) {
             file.close();
             chunks[0].begin = 0;
             chunks[0].end = fileSize;
             parseChunkStream(path, chunks[0]);
         } else {
+            size_t const nChunks = chunks.size();
             size_t prevEnd = 0;
             char scanBuf[65536];
             for (size_t c = 0; c < nChunks; ++c) {
@@ -2429,92 +2559,7 @@ namespace ap::sim {
             parseChunkStream(path, chunks[0]);
             for (auto& t : threads) t.join();
         }
-        for (auto const& ch : chunks) {
-            if (ch.errLine != 0) {
-                size_t const absLine = countNewlinesBefore(path, ch.begin) + ch.errLine;
-                if (err) *err = "invalid JSON line " + std::to_string(absLine);
-                return false;
-            }
-        }
-
-        std::vector<std::pair<int, int>> parentUids;
-        for (auto const& ch : chunks) {
-            for (auto const& [lineNo, sv] : ch.evLines) {
-                if (!applyEventLine(sv, lineNo, world, parentUids, err)) return false;
-            }
-        }
-
-        size_t totalObjs = world.objs.size();
-        size_t totalTrigs = world.trigParams.size();
-        size_t totalGroups = world.objGroups.size();
-        size_t totalExts = world.ext.size();
-        size_t totalRemaps = 0;
-        size_t totalTexts = world.texts.size();
-        size_t totalSkipped = 0;
-        for (auto const& ch : chunks) {
-            totalObjs += ch.objs.size();
-            totalTrigs += ch.trigs.size();
-            totalGroups += ch.groups.size();
-            totalExts += ch.exts.size();
-            totalRemaps += ch.remaps.size();
-            totalTexts += ch.texts.size();
-            totalSkipped += ch.skippedDeco;
-        }
-        world.skippedDeco += totalSkipped;
-        world.objs.reserve(totalObjs);
-        world.trigParams.reserve(totalTrigs);
-        world.objGroups.reserve(totalGroups);
-        world.ext.reserve(totalExts);
-        world.texts.reserve(totalTexts);
-        if (totalRemaps > 0) {
-            if (world.spawnRemaps.empty()) world.spawnRemaps.emplace_back();
-            world.spawnRemaps.reserve(world.spawnRemaps.size() + totalRemaps);
-        }
-
-        for (auto& ch : chunks) {
-            int const objBase = static_cast<int>(world.objs.size());
-            int const trigBase = static_cast<int>(world.trigParams.size());
-            uint32_t const grpBase = static_cast<uint32_t>(world.objGroups.size());
-            int const extBase = static_cast<int>(world.ext.size());
-            int const remapBase = world.spawnRemaps.empty() ? 0 : static_cast<int>(world.spawnRemaps.size()) - 1;
-            world.objGroups.insert(world.objGroups.end(), ch.groups.begin(), ch.groups.end());
-            std::vector<short>().swap(ch.groups);
-            for (auto& ex : ch.exts) world.ext.push_back(std::move(ex));
-            std::vector<ExtProps>().swap(ch.exts);
-            for (auto& rm : ch.remaps) world.spawnRemaps.push_back(std::move(rm));
-            std::vector<std::vector<std::pair<int, int>>>().swap(ch.remaps);
-            for (auto& [localIdx, txt] : ch.texts) world.texts.emplace_back(objBase + localIdx, std::move(txt));
-            std::vector<std::pair<int, std::string>>().swap(ch.texts);
-            std::vector<std::pair<size_t, std::string>>().swap(ch.evLines);
-            for (auto& tr : ch.trigs) {
-                if (tr.remapIdx > 0) tr.remapIdx += remapBase;
-                world.trigParams.push_back(tr);
-            }
-            std::vector<ObjTrig>().swap(ch.trigs);
-            for (auto& o : ch.objs) {
-                if (o.trigIdx >= 0) o.trigIdx += trigBase;
-                if (o.grpLen > 0) o.grpOff += grpBase;
-                if (o.ext >= 0) o.ext += extBase;
-                world.objs.push_back(std::move(o));
-            }
-            std::vector<Obj>().swap(ch.objs);
-        }
-        std::vector<LoadChunk>().swap(chunks);
-
-        world.buildStatic();
-        {
-            int maxGroupId = 0;
-            for (short group : world.objGroups) maxGroupId = std::max(maxGroupId, static_cast<int>(group));
-            world.exportParents.assign(static_cast<size_t>(maxGroupId) + 1, -1);
-            for (auto const& [group, uid] : parentUids) {
-                int const idx = world.indexOfUid(uid);
-                if (idx >= 0 && group >= 0 && group <= maxGroupId)
-                    world.exportParents[static_cast<size_t>(group)] = idx;
-            }
-        }
-        analyzeTriggers(world);
-        world.buildPostAnalysis();
-        return true;
+        return finishLoadChunks(chunks, world, err, path, nullptr);
     }
 
 }
