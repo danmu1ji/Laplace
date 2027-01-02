@@ -398,8 +398,12 @@ namespace ap::sim {
                     // flown through without any effect: it does nothing
                     // not next to it, and the other one is still to come: that one decides
                     bool const later = two && !passedToo && mine > kLaneGap && std::fabs(p.x - other.x) > kTogether;
-                    bool const mayTake = mine > 0.f && !later && !changesNothing(p, o) && !excused(*this, r, y, two);
-                    bool const mayTakeToo = passedToo && !o.movable && theirs > 0.f && !changesNothing(other, o) && !excused(*this, r, other.y, two);
+                    bool const away = mine > 0.f && excused(*this, r, y, two);
+                    bool const awayToo = passedToo && theirs > 0.f && excused(*this, r, other.y, two);
+                    // one player with two icons: the way of one lies between the portal and the other
+                    bool const behind = !two && passedToo && mine > 0.f && theirs > 0.f && (y > r.midY()) == (other.y > r.midY());
+                    bool const mayTake = mine > 0.f && !later && !changesNothing(p, o) && !away && !(behind && awayToo && theirs < mine);
+                    bool const mayTakeToo = passedToo && !o.movable && theirs > 0.f && !changesNothing(other, o) && !awayToo && !(behind && away && mine < theirs);
                     // a portal for each player, one on each way, and both went through the same one
                     bool const together = two && passedToo && mine > 0.f && theirs > 0.f && std::fabs(p.x - other.x) < kTogether &&
                                           !changesNothing(p, o) && !changesNothing(other, o) && !parted(*this, r.midX(), y, other.y) &&
