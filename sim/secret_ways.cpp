@@ -547,8 +547,9 @@ namespace ap::sim {
         proof.onRoute = nullptr;
         proof.onPrefix = nullptr;
         proof.threadInit = nullptr;
-        // the real search goes on from there, further each time, until the detour is back or ends the level
-        auto prove = [&](Exit const& e, std::vector<Proven>& found) {
+        // The real search goes on from there, further each time, until the detour is back or ends the level. `been`: where the
+        // tries of this place were and still not back; another one that comes by there would only do the same again.
+        auto prove = [&](Exit const& e, std::vector<Proven>& found, std::vector<Way::Spot>& been) {
             SearchOptions o = proof;
             o.priorInputs = e.inputs;
             int const whole = static_cast<int>(way.spots.size());
@@ -563,6 +564,14 @@ namespace ap::sim {
                 inputs.insert(inputs.end(), r.inputs.begin(), r.inputs.end());
                 if (check(e.key, std::move(inputs), found)) return true;
                 if (last || static_cast<int>(r.inputs.size()) < horizon) return false;
+                Game g = e.game;
+                for (uint8_t const b : r.inputs) stepTick(g, b);
+                Way::Spot const at{g.p1.x, g.p1.y, g.isDualMode ? g.p2.y : 0.f, formOf(g), true};
+                if (std::any_of(been.begin(), been.end(), [&](Way::Spot const& s) {
+                        return s.form == at.form && std::fabs(s.x - at.x) <= kColumn && std::fabs(s.y - at.y) <= kColumn && std::fabs(s.y2 - at.y2) <= kColumn;
+                    }))
+                    return false;
+                been.push_back(at);
             }
             return false;
         };
@@ -625,8 +634,9 @@ namespace ap::sim {
             finished = 0;
             spread(tries.size(), [&](size_t i) {
                 report(2 * pass + 1, tries.size());
+                std::vector<Way::Spot> been;
                 for (Exit const& e : tries[i])
-                    if (stopped() || prove(e, searched[i])) break;
+                    if (stopped() || prove(e, searched[i], been)) break;
                 ++finished;
             });
             keep(searched);
