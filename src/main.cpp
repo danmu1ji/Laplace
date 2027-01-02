@@ -296,6 +296,13 @@ namespace {
     }
 }
 
+namespace {
+    // the engine cuts the completion of a played macro off, so the check ends before that
+    void finishPlaybackCheck() {
+        if (Engine::get().playing() && !Engine::get().active()) ap::PathCheck::get().finish("level complete");
+    }
+}
+
 class $modify(APPlayLayer, PlayLayer){
 // called once the level is loaded, before the first frame
 void setupHasCompleted(){
@@ -376,6 +383,8 @@ void resetLevel() {
     Engine::s_seedNextReset = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
     PlayLayer::resetLevel();
     bool const controlled = engine.playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live;
+    // the attempt after a setup attempt starts from what that one left, which the check doesn't know
+    bool const wasSetup = engine.inSetup();
     safeNewAttempt(this, controlled || engine.active());
     if (controlled && ap::Settings::get().safeMode) {
         safeStatsManager->setStat("2", safeTotalAttempts);
@@ -395,7 +404,7 @@ void resetLevel() {
     ap::Editor::get().onNewAttempt();
     ap::InputRecorder::get().onNewAttempt(this);
     SimPlanner::get().onRealReset(this);
-    ap::PathCheck::get().onReset(controlled);
+    ap::PathCheck::get().onReset(controlled && !(wasSetup && !engine.inSetup()));
     ap::Recorder::get().onReset(this);
 }
 
@@ -424,6 +433,7 @@ void destroyPlayer(PlayerObject* player, GameObject* object) {
 
 // level end: same as destroyPlayer, the completion doesn't count in safe mode
 void levelComplete() {
+    finishPlaybackCheck();
     if (Engine::get().onLevelComplete(this)) return;
     ap::Recorder::get().onComplete(Engine::get().curStep());
     ap::PathCheck::get().finish("level complete");
@@ -457,6 +467,7 @@ void updateProgressbar() {
 
 // no end animation when the engine skipped the completion
 void playEndAnimationToPos(cocos2d::CCPoint pos) {
+    finishPlaybackCheck();
     if (Engine::get().onLevelComplete(this)) return;
     PlayLayer::playEndAnimationToPos(pos);
 }
