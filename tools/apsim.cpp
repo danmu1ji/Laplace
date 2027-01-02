@@ -1202,7 +1202,7 @@ namespace {
         if (argc < 3) {
             std::fprintf(stderr,
                          "usage: apsim solve <level.objects.jsonl> [--rec recording.jsonl] [--threads N] [--beam N] "
-                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
+                         "[--maxbeam N] [--gap N] [--time S] [--no-swift] [--no-anti-secret-way] [--max-presses N] [--max-cps N] [--max-rate N] [--out macro.txt]\n");
             return 2;
         }
         World w;
@@ -1836,6 +1836,9 @@ namespace {
             size_t const ok = ticksWithinRules(r.inputs, rules, heldButtons(g), true, {}, g.tick);
             if (ok < r.inputs.size()) std::printf("click limits : BROKEN at tick %zu\n", ok);
             else std::printf("click limits : kept\n");
+            size_t const taken = search_impl::ticksWithPortals(g, r.inputs);
+            if (taken < r.inputs.size()) std::printf("portals : one left out at tick %zu\n", taken);
+            else std::printf("portals : all taken\n");
         }
         if (r.stats.awayKills || r.stats.revisitKills || r.stats.stuckKills || r.stats.escapeKills)
             std::printf(
@@ -2983,7 +2986,7 @@ namespace {
     int cmdSynthSearch(int argc, char** argv) {
         std::vector<char const*> pos;
         bool humanFlag = false;
-        bool antiSecretFlag = false;
+        bool antiSecretFlag = true;
         for (int i = 2; i < argc; ++i) {
             if (!std::strcmp(argv[i], "--human"))
                 humanFlag = true;
@@ -5547,6 +5550,61 @@ namespace {
                   "anti_secret_way : stays inside intended lower portal corridor instead of open roof");
             check(rBlk.success && !repBlk.died && repBlk.completed,
                   "anti_secret_way : blocked intended corridor still completes via deep backoff");
+
+            // the hard rule: a mode portal in the open may not be flown past, one behind a wall may
+            auto keeps = [&](bool wall, float portalY) {
+                World w;
+                w.levelName = "anti_secret_portal";
+                w.length = 1500.f;
+                w.maxGameplayY = 2400.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                int uid = 1;
+                Obj portal = makeBlock(uid++, 600.f, portalY, BallPortal, 36.f, 60.f);
+                portal.id = 47;
+                w.objs.push_back(portal);
+                for (float x = 300.f; x <= 900.f; x += 30.f) {
+                    w.objs.push_back(makeBlock(uid++, x, 30.f, Solid, 30.f, 30.f));
+                    if (wall) w.objs.push_back(makeBlock(uid++, x, 300.f, Solid, 30.f, 30.f));
+                }
+                w.build();
+                Game g;
+                setupGame(g, w);
+                std::vector<uint8_t> const none(900, 0);
+                return search_impl::ticksWithPortals(g, none) == none.size();
+            };
+            check(!keeps(false, 360.f) && keeps(true, 360.f) && keeps(false, 120.f),
+                  "anti_secret_way : a mode portal of the way has to be taken, one behind a wall not");
+
+            // two players at 3x speed, as mini ships with normal gravity, just past a portal above them
+            auto leftOut = [&](int type, int id) {
+                World w;
+                w.levelName = "anti_secret_state";
+                w.length = 1500.f;
+                w.startY = 200.f;
+                w.startMode = 1;
+                w.twoPlayer = true;
+                Obj portal = makeBlock(1, 600.f, 300.f, type, 36.f, 60.f);
+                portal.id = id;
+                w.objs.push_back(portal);
+                w.build();
+                Game g;
+                setupGame(g, w);
+                g.isDualMode = g.twoPlayerMode = true;
+                g.p1.x = 640.f;
+                g.p1.y = 200.f;
+                g.p1.vehicleSize = 0.6f;
+                g.p1.playerSpeed = 1.3f;
+                g.p2 = g.p1;
+                g.tick = 8;
+                search_impl::PortalRule rule;
+                rule.build(w);
+                return rule.missed(g, {}) >= 0;
+            };
+            check(!leftOut(Modifier, ObjId::SpeedFaster) && !leftOut(MiniSizePortal, 101) && !leftOut(ShipPortal, 13) && !leftOut(NormalGravityPortal, 10),
+                  "anti_secret_way : a portal that sets the state the player already has is ignored");
+            check(leftOut(Modifier, ObjId::SpeedFast) && leftOut(RegularSizePortal, 99) && leftOut(WavePortal, 660) && leftOut(InverseGravityPortal, 11),
+                  "anti_secret_way : a speed, size, mode or gravity portal that changes something has to be taken");
         }
 
         return check.failures;
@@ -5934,7 +5992,7 @@ namespace {
     int cmdCampaign(int argc, char** argv) {
         char const* const usage =
                 "usage: apsim campaign <level.objects.jsonl> --dir D [--tps T] [--hours H] [--threads N] [--memory MB] "
-                "[--seed N] [--no-swift] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
+                "[--seed N] [--no-swift] [--no-anti-secret-way] [--max-presses N] [--max-cps N] [--max-rate N] [--resume]\n";
         if (argc < 3) {
             std::fputs(usage, stderr);
             return 2;
@@ -5946,6 +6004,8 @@ namespace {
             auto is = [&](char const* flag) { return !std::strcmp(argv[i], flag); };
             if (is("--resume")) opt.resume = true;
             else if (is("--no-swift")) opt.swift.on = false;
+            else if (is("--anti-secret-way")) opt.beam.antiSecretWay = true;
+            else if (is("--no-anti-secret-way")) opt.beam.antiSecretWay = false;
             else if (i + 1 >= argc) {
                 std::fputs(usage, stderr);
                 return 2;

@@ -1426,6 +1426,8 @@ namespace ap::sim {
                 }
                 meter.note(curTick, 1, false, swiftRules);
             }
+            PortalRule::Near portals;
+            cues.portals.look(probe, portals);
             stepTick(probe, act);
             ++simSteps;
             bool const holdNow = (act & 1) != 0;
@@ -1452,6 +1454,10 @@ namespace ap::sim {
                 break;
             }
             if (!inEnd && escapeSide(probe, span) != 0) {
+                earlyStop = true;
+                break;
+            }
+            if (!inEnd && !cues.portals.empty() && cues.portals.missed(probe, portals) >= 0) {
                 earlyStop = true;
                 break;
             }

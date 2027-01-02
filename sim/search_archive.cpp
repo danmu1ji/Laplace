@@ -167,6 +167,8 @@ namespace ap::sim {
                 o.memoryMb = opt.archiveMemoryMb;
                 o.swift = opt.swift;
                 o.maxCps = opt.maxCps;
+                o.antiSecretWay = opt.antiSecretWay;
+                o.soloPortals = false;  // the beam is already stuck
                 o.maxRate = opt.maxRate;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);

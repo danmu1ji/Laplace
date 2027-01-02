@@ -27,6 +27,8 @@ namespace ap::sim {
         SwiftLimits swift;
         bool payTolls = true;
         bool keepLane = true;  // as in SearchOptions
+        bool antiSecretWay = true;  // only its hard rule, see PortalRule
+        bool soloPortals = true;    // also in parts for one player
         int maxCps = 16;  // as in SearchOptions
         double maxRate = 48.0;
         std::function<void()> threadInit;

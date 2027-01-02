@@ -282,6 +282,7 @@ namespace ap::sim {
         LevelPresence presence;
         LaneMap lane;
         TollMap tolls;
+        PortalRule portals;
         SwiftRules rules;
         SwiftTable swifts;
         std::vector<std::array<float, 3>> closed;  // teleports not to take
@@ -316,6 +317,7 @@ namespace ap::sim {
                 presence.build(*world);
                 if (opt.keepLane) lane.build(*world);
                 if (opt.payTolls) tolls.build(*world);
+                if (opt.antiSecretWay) portals.build(*world);
                 float const endX = endActivationX(*world);
                 endZoneX = (std::isfinite(endX) ? endX : world->length - 300.f) - 900.f;
             }
@@ -634,7 +636,9 @@ namespace ap::sim {
                     if (swift1 && swift2) break;
                     uint8_t const act = static_cast<uint8_t>((way1[t] & 1) | (way2[t] & 2) | swift1 | swift2);
                     bool const look = (tick + 1) % kAwayStride == 0;
-                    if (!step(s, act, look) || refused(s.g, 0, f.owner, look)) break;
+                    PortalRule::Near before;
+                    portals.look(s.g, before);
+                    if (!step(s, act, look) || refused(s.g, before, f, 0, look)) break;
                     acts.push_back(act);
                     ++tick;
                     if (s.g.completed || tick % layerTicks != 0) continue;
@@ -668,10 +672,12 @@ namespace ap::sim {
             return s.away <= awayMaxTicks;
         }
 
-        // the rules a living state must keep, `lead`: only this player counts
-        bool refused(Game const& g, int lead, std::vector<uint8_t> const& owner, bool look) const {
+        // the rules a living state must keep, `before`: from the tick before, `lead`: only this player counts
+        bool refused(Game const& g, PortalRule::Near const& before, Flood const& f, int lead, bool look) const {
             if (!g.completed) {
-                if (lead != 0 ? lane.left(lead == 1 ? g.p1 : g.p2) || tolls.missedBy(g, lead, owner) : lane.left(g) || tolls.missed(g)) return true;
+                if (g.p1.x < endZoneX && (lead != 0 ? portals.missedBy(g, before, lead, (lead == 1 ? f.root.g.p2 : f.root.g.p1).y)
+                                                    : portals.missed(g, before, opt.soloPortals)) >= 0) return true;
+                if (lead != 0 ? lane.left(lead == 1 ? g.p1 : g.p2) || tolls.missedBy(g, lead, f.owner) : lane.left(g) || tolls.missed(g)) return true;
             }
             return checkMenus && (look || g.completed) && menuViolation(g);
         }
@@ -852,6 +858,8 @@ namespace ap::sim {
                 }
             }
             bool const follows = f.stage == Flood::Stage::Follow && static_cast<size_t>(f.tick - f.from) < f.plan.size();
+            PortalRule::Near before;
+            portals.look(g, before);
             bool const look = (f.tick + 1) % kAwayStride == 0;
             for (int a = 0; a < n; ++a) {
                 if (f.next.size() <= f.nNext) f.next.emplace_back();
@@ -883,7 +891,7 @@ namespace ap::sim {
                     }
                     if (off(c.g) > kOffPlan) continue;
                 }
-                if (c.g.died || c.g.p1.x < x - kBackJump || refused(c.g, leads ? f.lead : 0, f.owner, look)) continue;
+                if (c.g.died || c.g.p1.x < x - kBackJump || refused(c.g, before, f, leads ? f.lead : 0, look)) continue;
                 if (std::any_of(closed.begin(), closed.end(), [&](auto const& t) { return takesTeleport(t, x, y, c.g.p1.y); })) continue;
                 if (c.g.completed && leads) {
                     f.done = true;  // the other player's turn: the plan ends here
@@ -1120,8 +1128,10 @@ namespace ap::sim {
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
             float const speed = n.g.p1.playerSpeed;
             float const speed2 = n.g.p2.playerSpeed;
+            PortalRule::Near before;
+            m.portals.look(n.g, before);
             stepTick(n.g, b);
-            if (n.g.died || (!n.g.completed && (m.lane.left(n.g) || m.tolls.missed(n.g)))) break;
+            if (n.g.died || (!n.g.completed && (m.lane.left(n.g) || m.tolls.missed(n.g) || m.portals.missed(n.g, before, m.opt.soloPortals) >= 0))) break;
             if (n.g.p1.playerSpeed != speed || (n.g.isDualMode && n.g.p2.playerSpeed != speed2)) {
                 n.phaseBefore = std::exchange(n.phase, phaseOf(n.g));
             }
