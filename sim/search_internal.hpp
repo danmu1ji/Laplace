@@ -1073,16 +1073,7 @@ namespace ap::sim::search_impl {
     // See search_portals.cpp.
     struct PortalRule {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
-        std::vector<int> moving;
-        // The moving portals only their groups move go along with each other: where the first one is, they all are.
-        struct Bundle {
-            size_t begin = 0;  // in `bundled`
-            size_t end = 0;
-            float width = 0.f;  // of the widest one
-        };
-        std::vector<Bundle> bundles;
-        std::vector<std::pair<float, int>> bundled;  // left end at the start and index, by x in each bundle
-        std::vector<int> singles;  // the other moving ones
+        MovedByX moving;
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
         std::vector<uint32_t> firstIn;  // by column, the first of `fixed` that ends in it or after it
         float reach = 0.f;  // a player that moves more in a tick was teleported
@@ -1102,7 +1093,7 @@ namespace ap::sim::search_impl {
         };
 
         void build(World const& w);
-        bool empty() const { return fixed.empty() && moving.empty(); }
+        bool empty() const { return fixed.empty() && moving.lots.empty(); }
         size_t firstFrom(float x) const;
         void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody

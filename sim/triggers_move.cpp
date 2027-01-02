@@ -2045,7 +2045,7 @@ namespace ap::sim {
     namespace trigger_impl {
         // eased value of v (0..1), interpolated in the buffer like getEasedAreaValue; ease out (3) and the bounces (7, 8, 9)
         // have no buffer in the game (generateEnterEasingBuffer returns -2) and are computed exactly
-        float areaEase(float v, int type, float rate) {
+        static float areaEaseOf(float v, int type, float rate) {
             if (type == 0) return v;
             if (type == 3 || (type >= 7 && type <= 9)) return easedValue(v, type, rate);
             static thread_local KeySlotTable<7> easeIdx;
@@ -2075,6 +2075,21 @@ namespace ap::sim {
             if (k < 0) k = 0;
             if (k > 100) k = 100;
             return (v - static_cast<float>(k) * 0.01f) * (buf->t[k + 1] - buf->t[k]) * 100.f + buf->t[k];
+        }
+
+        float areaEase(float v, int type, float rate) {
+            if (type == 0) return v;
+            // most objects of an area are out of its reach and ask for the same end of the curve
+            struct Last {
+                uint64_t v;
+                uint64_t rate;
+                int type = 0;
+                float eased;
+            };
+            static thread_local Last last;
+            if (last.type == type && last.v == bits64(v) && last.rate == bits64(rate)) return last.eased;
+            last = {bits64(v), bits64(rate), type, areaEaseOf(v, type, rate)};
+            return last.eased;
         }
 
         // 0..1 value of a distance for an area of length len with dead zone deadZone (0x140227b60)

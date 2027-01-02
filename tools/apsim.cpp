@@ -5665,6 +5665,7 @@ namespace {
                 bool lowerPortal = false;
                 bool flip = false;  // the whole thing upside down
                 bool solo = false;  // one player with two icons
+                bool firstOnly = false;  // player 2 goes past the lower portal without taking it
             };
             auto skips = [&](Flight const& f) {
                 World w;
@@ -5710,7 +5711,7 @@ namespace {
                     place(x);
                     if (lower >= 0 && x > 600.f)
                         for (bool first : {true, false})
-                            if ((first ? f.y1 : f.y2)(x) < 90.f) (first ? g.osMut(lower).activatedByPlayer1 : g.osMut(lower).activatedByPlayer2) = true;
+                            if ((first || !f.firstOnly) && (first ? f.y1 : f.y2)(x) < 90.f) (first ? g.osMut(lower).activatedByPlayer1 : g.osMut(lower).activatedByPlayer2) = true;
                     found = found || rule.missed(g, before) >= 0;
                 }
                 return found;
@@ -5723,7 +5724,8 @@ namespace {
             check(skips({along(290.f), along(60.f)}) && skips({along(290.f), along(60.f), false, false, true}),
                   "anti_secret_way : flying over or under the structure is no way, also between the blocks that stick out");
             check(!skips({along(290.f), along(60.f), true}), "anti_secret_way : above the wall, but with orbs of its own it is a way");
-            check(skips({along(60.f), along(50.f), false, true}), "anti_secret_way : two players in the corridor of one are found");
+            check(skips({along(60.f), along(50.f), false, true}) && skips({along(60.f), along(50.f), false, true, false, false, true}),
+                  "anti_secret_way : two players in the corridor of one are found");
             check(!skips({along(290.f), along(60.f), true, true}), "anti_secret_way : each player on a way, the third one may be empty");
             check(!skips({along(60.f), along(-60.f), false, false, false, true}) && skips({along(60.f), along(-60.f)}),
                   "anti_secret_way : only one player with two icons is excused by the way of the first one");

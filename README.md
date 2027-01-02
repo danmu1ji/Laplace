@@ -4,7 +4,8 @@
 
 # Laplace
 
-**Laplace** is a fork of [**Auto Pathing Tool (APT)**](https://github.com/aliakigreque/APT) by **aliaky**.
+**Laplace** is an experimental fork of [**Auto Pathing Tool (APT)**](https://github.com/aliakigreque/APT) by **aliaky**.
+Unlike APT, Laplace is heavily developed with AI's assistance. Some of its features may be added to APT later.
 
 A free Geode mod for Geometry Dash 2.2091 (Windows) that finds by itself how to beat a level. It simulates the game's
 physics, searches the simulation for the clicks that beat the level, and plays them in the real game. A tick by tick
@@ -12,7 +13,7 @@ path editor (F3) lets you correct the bot and let it go on from there.
 
 How to use it: [about.md](about.md). What changed: [changelog.md](changelog.md).
 
-> **v1.1.0-Laplace-Beta** is a beta. Some routes still fail in the real game; please
+> Latest: **v1.1.0-Laplace-Carmine**. Some routes still fail in the real game; please
 > [report them](https://github.com/danmu1ji/Laplace/issues).
 
 ## What Laplace adds to APT
@@ -23,7 +24,8 @@ How to use it: [about.md](about.md). What changed: [changelog.md](changelog.md).
 | Levels the search can't finish | Stops when out of options | **Long search**: goes on for hours in the background, progress is saved |
 | Several presses in one tick | No | **Swift clicks**, only where nothing else works |
 | Levels that need a death first | No | Solved in two phases |
-| Secret ways | No setting for it | **Anti-secret-way** prefers the path the creator meant |
+| Secret ways | No setting for it | **Anti-secret-way** keeps to the path the creator meant, **Find secret ways** looks for ways around it |
+| Click speed | No limit per second | Hard limits per second, per tick and for 5 or more in a row (Impossible Levels List rules by default) |
 | Clicks | As the search finds them | Fewer micro-clicks, with optional **Center clicks** and **Human clicks** |
 
 The simulator also follows the game more closely (mirror portals, ends of wave duals, stretched saws, End triggers), and
@@ -45,6 +47,8 @@ completes in the simulator; in the real game about 95% of Laplace's routes did. 
 240, which APT does not support, so they count as not routed for it.
 
 ### Long search
+
+It routed **Carmine Bullet** (240 TPS) from scratch in 27m28s on a Ryzen 5 7500F. The route completes in the simulator.
 
 1. Open the level, then the menu (F1).
 2. Click **Long search**, then **Start**. You can keep playing meanwhile.
