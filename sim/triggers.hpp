@@ -463,7 +463,7 @@ namespace ap::sim {
         FlatMap<short, GroupOff> groupOff;
         std::vector<GroupCmd> cmds;
         struct CellVec : RefHdr {
-            static constexpr size_t kRecycleCap = 512;
+            static constexpr size_t kRecycleCap = 4096;
             std::vector<int> v;
             CellVec() = default;
             CellVec(CellVec const& o) : RefHdr(o), v(o.v) {}

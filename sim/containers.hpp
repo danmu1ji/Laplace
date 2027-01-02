@@ -90,9 +90,10 @@ namespace ap::sim {
 
     inline std::atomic<bool> g_spillEnabled{false};
 
+    // an archive flood frees the parts of up to a few thousand states at once and needs them again in the next tick
     template <typename T>
     struct RefCapOf {
-        static constexpr size_t value = 128;
+        static constexpr size_t value = 4096;
     };
     template <typename T>
         requires requires { T::kRecycleCap; }
@@ -583,6 +584,7 @@ namespace ap::sim {
         };
 
         struct Chunk : RefHdr {
+            static constexpr size_t kRecycleCap = sizeof(Item) * CH < 1024 ? 8192 : 4096;
             Item e[CH];
             HashSlot hash;
             HashSlot keys;

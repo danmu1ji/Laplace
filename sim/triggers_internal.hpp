@@ -1247,6 +1247,7 @@ namespace ap::sim::trigger_impl {
             RefTraits<ChunkMap<int, ObjDyn, 32, 16>::Chunk>::trimEpoch(32);
             RefTraits<Journal>::trimEpoch(32);
             RefTraits<TrigMotion::CellVec>::trimEpoch(64);
+            RefTraits<decltype(TrigMotion::cellOv)::Chunk>::trimEpoch(64);
             return;
         }
         if (tl_memoTick != g.tick || tl_memoWorld != g.world) {
