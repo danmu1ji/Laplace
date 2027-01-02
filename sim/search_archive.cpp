@@ -179,6 +179,7 @@ namespace ap::sim {
                 o.keepLane = opt.keepLane;
                 o.soloPortals = false;  // the beam is already stuck
                 o.maxRate = opt.maxRate;
+                o.priorInputs = opt.priorInputs;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);

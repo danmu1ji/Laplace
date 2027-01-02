@@ -6272,8 +6272,146 @@ namespace {
         return checks.failures;
     }
 
+    // gzip of `text` followed by `spaces` line ends: a stored block, then repeats of the last byte in the fixed code
+    std::string gzipPadded(std::string const& text, size_t spaces) {
+        std::string out("\x1f\x8b\x08\0\0\0\0\0\0\xff", 10);
+        uint32_t acc = 0;
+        int have = 0;
+        auto put = [&](uint32_t value, int n) {
+            acc |= value << have;
+            for (have += n; have >= 8; have -= 8, acc >>= 8) out.push_back(static_cast<char>(acc & 0xffu));
+        };
+        auto code = [&](uint32_t huffman, int n) {  // Huffman codes go in from their highest bit
+            while (n-- > 0) put((huffman >> n) & 1u, 1);
+        };
+        std::string const head = text + "\n";
+        put(0, 8);  // not the last block, stored
+        put(static_cast<uint32_t>(head.size()), 16);
+        put(static_cast<uint32_t>(head.size()) ^ 0xffffu, 16);
+        for (char ch : head) put(static_cast<uint8_t>(ch), 8);
+        put(3, 3);  // the last block, fixed codes
+        for (size_t n = 0; n < spaces / 258; ++n) {
+            code(0xc5, 8);  // 258 bytes
+            code(0, 5);     // from 1 back
+        }
+        code(0, 7);
+        put(0, 7);
+        out.append(8, '\0');  // checksum and size, not read
+        return out;
+    }
+
+    // rules that only a search, a resume or a big file can break
+    int cmdSynthRules() {
+        Checks check;
+        namespace fs = std::filesystem;
+        fs::path const dir = fs::temp_directory_path() / ("apsim-rules-" + std::to_string(std::random_device{}()));
+        fs::create_directories(dir);
+
+        // the clicks before the start of a search count for its limits
+        {
+            World w;
+            w.length = 600.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.objs.push_back(makeBlock(1, 90.f, 105.f, Hazard, 6.f, 12.f));
+            w.build();
+            Game g;
+            setupGame(g, w);
+            SearchOptions so;
+            so.threads = 1;
+            so.maxSteps = 200'000;
+            bool const alone = searchPath(g, so).success;
+            for (int t = 0; t < 160; ++t) so.priorInputs.push_back(t % 10 < 5);
+            check(alone && !searchPath(g, so).success, "click limits : the clicks before the start count");
+        }
+
+        // two players with a button each: of two portals side by side, each player has to take one
+        auto twoPlayers = [](float upperY) {
+            World w;
+            w.levelName = "pair";
+            w.levelId = 78;
+            w.length = 3000.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.twoPlayer = true;
+            w.objs.push_back(makeEffect(1, 286, DualPortal, 300.f, 150.f, 30.f, 90.f));
+            w.objs.push_back(makeEffect(2, 47, BallPortal, 600.f, 105.f, 30.f, 30.f));
+            w.objs.push_back(makeEffect(3, 47, BallPortal, 600.f, upperY, 30.f, 30.f));
+            for (int i = 0; i < 100; ++i) w.objs.push_back(makeBlock(10 + i, 15.f + 30.f * static_cast<float>(i), 255.f));
+            w.build();
+            return w;
+        };
+        std::vector<uint8_t> const idle(600, 0);
+        World const taken = twoPlayers(225.f), left = twoPlayers(150.f);
+        Game startTaken, startLeft;
+        setupGame(startTaken, taken);
+        setupGame(startLeft, left);
+        size_t const cut = search_impl::ticksWithPortals(startLeft, idle, false);
+        check(search_impl::ticksWithPortals(startTaken, idle, false) == idle.size() && cut > 300 && cut < idle.size(),
+              "portals : each player takes one of a pair");
+        {
+            CampaignCheckpoint c;
+            c.levelId = 78;
+            c.levelHash = campaignLevelHash(startLeft);
+            c.routes = {idle};
+            CampaignOptions opt;
+            opt.file = dir / "pair.campaign";
+            opt.resume = true;
+            opt.memoryMb = 128;
+            opt.maxSteps = 1;
+            bool const saved = saveCheckpoint(opt.file, c);
+            CampaignResult const r = runCampaign(startLeft, opt);
+            check(saved && r.resumed && fs::exists(fs::path(opt.file) += ".old1") &&
+                          search_impl::ticksWithPortals(startLeft, r.inputs, false) == r.inputs.size(),
+                  "portals : a saved route is cut where it misses one");
+        }
+
+        // a moving portal that overtakes the player counts as passed
+        auto overtaken = [&](float move) {
+            World w;
+            w.length = 3000.f;
+            w.maxGameplayY = 2400.f;
+            w.startY = 105.f;
+            w.hasTriggerData = true;
+            Obj trigger = makeEffect(1, ObjId::MoveTrigger, Modifier, 60.f, 700.f, 30.f, 30.f);
+            trigger.trigger = true;
+            auto& params = w.trigMut(trigger);
+            params.targetGroup = 1;
+            params.duration = 2.f;
+            params.mvX = move;
+            w.objs.push_back(trigger);
+            Obj portal = makeEffect(2, 13, ShipPortal, -100.f, 195.f, 34.f, 60.f);
+            w.addGroup(portal, 1);
+            w.objs.push_back(portal);
+            w.build();
+            analyzeTriggers(w);
+            w.build();
+            Game g;
+            setupGame(g, w);
+            return search_impl::ticksWithPortals(g, std::vector<uint8_t>(600, 0), true);
+        };
+        size_t const at = overtaken(1500.f);
+        check(at < 300 && overtaken(0.f) == 600, "portals : a moving one that overtakes the player is passed");
+
+        // a level kept as gzip may unpack to more than the 128 MB a level from the network may
+        {
+            fs::path const file = dir / "big.objects.jsonl";
+            std::string const level =
+                    "{\"meta\":true,\"levelID\":79,\"levelLength\":600}\n"
+                    "{\"uid\":41,\"id\":1,\"type\":0,\"x\":300,\"y\":15,\"rx\":285,\"ry\":0,\"rw\":30,\"rh\":30}\n";
+            std::ofstream(file, std::ios::binary) << gzipPadded(level, size_t{129} << 20);
+            World w;
+            std::string err;
+            check(loadLevel(file.string(), w, &err) && std::any_of(w.objs.begin(), w.objs.end(), [](Obj const& o) { return o.uid == 41; }), ("gzip : a level of more than 128 MB unpacked loads " + err).c_str());
+        }
+
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        return check.failures;
+    }
+
     // "apsim test": runs every self test on the handmade levels (synth, synthcore, synthmove, synthslope, synthw2, synthdeath, synthhuman,
-    // syntharchive, synthswift, synthcampaign); exits
+    // syntharchive, synthswift, synthcampaign, synthrules); exits
     // with 1 when a check fails
     int cmdTest() {
         struct Suite {
@@ -6289,7 +6427,8 @@ namespace {
                                 {"synthhuman", [] { return cmdSynthHuman(); }},
                                 {"syntharchive", [] { return cmdSynthArchive(); }},
                                 {"synthswift", [] { return cmdSynthSwift(); }},
-                                {"synthcampaign", [] { return cmdSynthCampaign(); }}};
+                                {"synthcampaign", [] { return cmdSynthCampaign(); }},
+                                {"synthrules", [] { return cmdSynthRules(); }}};
         int failures = 0;
         for (auto const& suite : suites) {
             std::printf("== %s\n", suite.name);
@@ -6333,6 +6472,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[1], "statediff")) return cmdStateDiff(argc, argv);
     if (!std::strcmp(argv[1], "robust")) return cmdRobust(argc, argv);
     if (!std::strcmp(argv[1], "synthcampaign")) return cmdSynthCampaign() ? 1 : 0;
+    if (!std::strcmp(argv[1], "synthrules")) return cmdSynthRules() ? 1 : 0;
     if (!std::strcmp(argv[1], "campaign")) return cmdCampaign(argc, argv);
     if (!std::strcmp(argv[1], "xworld")) return cmdXWorld(argc, argv);
     std::fprintf(stderr, "unknown command\n");

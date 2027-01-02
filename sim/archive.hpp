@@ -31,6 +31,7 @@ namespace ap::sim {
         bool soloPortals = true;    // also in parts for one player
         int maxCps = 16;  // as in SearchOptions
         double maxRate = 48.0;
+        std::vector<uint8_t> priorInputs;  // played before the start state, their clicks count for the limits
         std::function<void()> threadInit;
     };
 

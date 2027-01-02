@@ -328,6 +328,7 @@ namespace ap::sim {
             for (size_t i = 0; i < workers.size(); ++i) workers[i].rng = mix(opt.seed, i);
             State root;
             root.g = start;
+            root.meters = metersAfter(opt.priorInputs, rules, start.tick);
             layers.resize(1);
             store(0, root, nullptr);
             verified.x = start.p1.x;
@@ -1131,7 +1132,7 @@ namespace ap::sim {
         SegPtr seg;
         std::vector<uint8_t> acts;
         int tick = 0;
-        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, {}, n.g.tick);
+        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, n.meters, n.g.tick);
         for (size_t i = 0; i < allowed; ++i) {
             uint8_t const b = inputs[i];
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
