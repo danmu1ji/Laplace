@@ -23,9 +23,15 @@
 
 namespace ap {
 
-    // makes the calling search thread run below the game's priority
-    // search threads that leave the game a free core
+    struct ThreadPlan {
+        int threads = 1;
+        std::vector<int> choices;
+    };
+    // search threads (and auto-tune choices when Fastest search is on) that leave the game a free core
+    ThreadPlan backgroundThreadPlan();
     int backgroundSearchThreads();
+    // memory budget in MB for archive searches (offline and long search)
+    size_t searchMemoryLimitMb();
     // macro from one byte per tick
     Macro macroFromInputs(std::vector<uint8_t> const& inputs, double tps, bool hasSeed, uint32_t seed);
 
@@ -49,6 +55,9 @@ namespace ap {
         void forgetRoute() { if (m_phase != Phase::OfflineSearch) m_route.clear(); }
         // copy of the simulated level and its start state at the current TPS, nullptr without a level
         std::shared_ptr<sim::World> copyStart(sim::Game& start) const;
+        // same, overriding persistent state and attempt count on the copy without touching the planner's world
+        std::shared_ptr<sim::World> copyStart(sim::Game& start, std::vector<std::pair<int, int>> persistentItems,
+                                              std::vector<std::pair<int, double>> persistentTimers, int attempts) const;
         // start of the open level, on the planner's own world: only while hasWorld() and no level change
         sim::Game startGame() const { return freshGame(); }
         void stop();

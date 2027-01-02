@@ -1,5 +1,5 @@
 // Hard rule of the anti-secret-way: a game mode, size, speed or gravity portal on the way of a player has to be taken, unless
-// the player already is in the state it sets. Of portals of the same kind at the same
+// the player already is in the state it sets and did not go around it. Of portals of the same kind at the same
 // x one is enough for each player; in a two player part the second one of such a pair belongs to the other player. Portals
 // behind a wall belong to another way, which only excuses a player whose own side of the wall is a way as well: not one
 // outside of everything, and in a two player part not one without an orb, pad or portal around. Two players on the same
@@ -27,6 +27,7 @@ namespace ap::sim {
             constexpr float kFastest = 800.f;  // units a second, with some slack
             constexpr float kWall = 7.5f;      // the same for the walls: steep lanes must not jump over one between two columns
             constexpr int kAround = 20;        // of those to both sides, there a way shows something of its own
+            constexpr float kEntry = 150.f;    // a portal this far back, in line with this one, led to it
             constexpr float kTogether = 60.f;  // players closer than that in x pass a portal together
 
             bool sizeOnly(Obj const& o) { return o.type == MiniSizePortal || o.type == RegularSizePortal; }
@@ -240,6 +241,23 @@ namespace ap::sim {
                 return false;
             }
 
+            // The player took a portal in line with this one just before, nothing stands between the two, and now there is a
+            // wall: gone around it. That is no other way, and it counts for portals that change nothing as well. Not when the
+            // other player is in there: then the level has sent this one elsewhere.
+            bool wentAround(PortalRule const& rule, Game const& g, Rect const& r, float y, float otherY, int who) {
+                if (awayFrom(r, y) <= 0.f || !parted(rule, r.midX(), y, r.y > y ? r.y : r.maxY())) return false;
+                if (parted(rule, r.midX(), y, otherY) && !parted(rule, r.midX(), otherY, r.midY())) return false;
+                bool found = false;
+                each(rule, g, r.maxX() - kEntry, r.maxX() - kSameGate, [&](int i, Rect const& from) {
+                    if (found || !takenBy(g, i, who) || std::fabs(from.midY() - r.midY()) > kCol) return;
+                    auto const [lo, hi] = std::minmax(from.midY(), r.midY());
+                    for (float x = from.midX(); x < r.midX(); x += kWall)
+                        if (anyIn(columnAt(rule.walls, x, kWall), lo - 1.f, hi + 1.f)) return;
+                    found = true;
+                });
+                return found;
+            }
+
             bool applies(PortalRule const& rule, Game const& g, PortalRule::Near const& before) {
                 if (g.isPlatformer || g.completed) return false;
                 if (before.n > 0) return true;
@@ -377,6 +395,10 @@ namespace ap::sim {
                     float const theirs = g.isDualMode ? awayFrom(r, other.y) : 1e30f;
                     if (std::min(mine, theirs) > kFar) return;
                     if (!two && (sizeOnly(o) || isGravity(o) || sunk(*this, r) || std::binary_search(repeated.begin(), repeated.end(), i))) return;
+                    if (two && wentAround(*this, g, r, y, other.y, who)) {
+                        found = i;
+                        return;
+                    }
                     bool const passedToo = g.isDualMode && playerRect(other).x >= r.maxX();
                     // flown through without any effect: it does nothing
                     // not next to it, and the other one is still to come: that one decides
@@ -433,7 +455,12 @@ namespace ap::sim {
             if (sideways(p)) return -1;
             int found = -1;
             eachPassed(*this, g, before, who, [&](int i, Rect const& r, float y) {
-                if (found >= 0 || changesNothing(p, g.world->objs[static_cast<size_t>(i)]) || excused(*this, r, y, true)) return;
+                if (found >= 0) return;
+                if (wentAround(*this, g, r, y, otherY, who)) {
+                    found = i;
+                    return;
+                }
+                if (changesNothing(p, g.world->objs[static_cast<size_t>(i)]) || excused(*this, r, y, true)) return;
                 float const mine = awayFrom(r, y);
                 if (mine <= 0.f || mine > kFar || mine > awayFrom(r, otherY)) return;
                 if (!gateOf(*this, g, i, r).took[static_cast<size_t>(who - 1)]) found = i;

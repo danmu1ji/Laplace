@@ -94,7 +94,7 @@ namespace ap {
         // true while the macro's first attempt plays, which only sets up the one after it
         bool inSetup() const { return m_playing && m_setupPhase; }
         // number of presses in the macro being played
-        size_t playMacroInputs() const { return m_playMacro.inputCount(); }
+        size_t playMacroInputs() const { return m_playMacroInputs; }
         // macro being played
         Macro const& playbackMacro() const { return m_playMacro; }
 
@@ -167,6 +167,7 @@ namespace ap {
         bool m_redoing = false;
         int m_redoCount = 0;
         Macro m_playMacro;
+        size_t m_playMacroInputs = 0;
 
         PlayerState m_fresh1;
         PlayerState m_fresh2;

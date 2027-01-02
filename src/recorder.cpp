@@ -141,6 +141,7 @@ namespace ap {
     // level exited, closes the file
     void Recorder::onLayerGone() {
         clearHistory(false);
+        m_watch.clear();
         if (m_file.is_open()) endAttempt("level exited");
         m_levelDumped = false;
     }

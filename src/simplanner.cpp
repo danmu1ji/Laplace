@@ -33,11 +33,6 @@ namespace ap {
             return std::max(1, static_cast<int>(std::llround(tps / static_cast<double>(settings.maxCps))));
         }
 
-        struct ThreadPlan {
-            int threads = 1;
-            std::vector<int> choices;
-        };
-
         // chooses how many search threads to use
         ThreadPlan searchThreads(bool live, bool fastSearch) {
             int const logical = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
@@ -83,7 +78,19 @@ namespace ap {
         }
     }
 
-    int backgroundSearchThreads() { return searchThreads(true, Settings::get().fastSearch).threads; }
+    ThreadPlan backgroundThreadPlan() { return searchThreads(true, Settings::snapshot().fastSearch); }
+
+    int backgroundSearchThreads() { return backgroundThreadPlan().threads; }
+
+    // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
+    size_t searchMemoryLimitMb() {
+        size_t const total = platform::totalMemoryMb();
+        if (total == 0) return platform::kTouch ? 512 : 1024;
+        size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
+        if (!platform::kTouch) return limit;
+        size_t const freeMb = platform::freeMemoryMb();
+        return std::clamp<size_t>(std::min(limit, freeMb / 2), 192, 1024);
+    }
 
     // true if game option "0010" swaps the players' buttons (2 player mode only)
     static bool flipTwoPlayer() {
@@ -278,7 +285,9 @@ namespace ap {
     }
 
     void SimPlanner::exportLevel(char const* why) {
-        geode::queueInMainThread([this, reason = std::string(why)] { exportForDebug(PlayLayer::get(), reason.c_str()); });
+        geode::queueInMainThread([this, reason = std::string(why)] {
+            if (auto* pl = PlayLayer::get(); pl && pl == m_layer) exportForDebug(pl, reason.c_str());
+        });
     }
 
     // new simulated game at the start of the attempt
@@ -427,8 +436,37 @@ namespace ap {
         Engine::s_simResetDraws = -1;
         Engine::s_simResetTotalTime = 0.0;
         stop();
+        m_phase = Phase::Idle;
+        setStatus("");
         m_layer = nullptr;
         m_hasWorld = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mx);
+            m_plan.clear();
+            m_executed.clear();
+            m_committed.clear();
+            m_fixedPrefix.clear();
+            m_fixedStart.reset();
+            m_resync.reset();
+            m_real.clear();
+            m_prevReal.clear();
+            m_prevExecuted.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_pathMx);
+            m_path.clear();
+            m_frozenPath.clear();
+            m_optMove.clear();
+        }
+        m_pathFrozen = false;
+        m_pathGame = {};
+        m_pathInputs.clear();
+        m_pathCk.clear();
+        m_pathFixed.reset();
+        m_mirror = {};
+        m_optGroups.clear();
+        m_optLast.clear();
+        m_optSync = false;
         m_world.reset();
     }
 
@@ -568,6 +606,22 @@ namespace ap {
         return world;
     }
 
+    std::shared_ptr<sim::World> SimPlanner::copyStart(sim::Game& start, std::vector<std::pair<int, int>> persistentItems,
+                                                      std::vector<std::pair<int, double>> persistentTimers, int attempts) const {
+        if (!m_hasWorld || !m_world) return nullptr;
+        std::shared_ptr<sim::World> world;
+        {
+            std::lock_guard<std::mutex> lock(m_startMx);
+            world = std::make_shared<sim::World>(*m_world);
+        }
+        world->setTps(Settings::get().effectiveTps());
+        world->persistentItems = std::move(persistentItems);
+        world->persistentTimers = std::move(persistentTimers);
+        world->attempts = attempts;
+        start = freshGame(*world);
+        return world;
+    }
+
     // stops the search and live mode, puts back the game flags
     void SimPlanner::stop() {
         Phase const previousPhase = m_phase;
@@ -670,6 +724,7 @@ namespace ap {
         options.threadInit = platform::lowerThreadPriority;
         options.beamWidth = settings.beamWidth;
         options.maxBeamWidth = widestBeam(settings.beamWidth);
+        options.archiveMemoryMb = searchMemoryLimitMb();
         options.tps = tps;
         options.centerClicks = settings.centerClicks;
         options.humanClicks = settings.humanClicks;
@@ -1379,9 +1434,9 @@ namespace ap {
                             result.inputs.size(), result.why);
                     beamMul = std::min(beamMul * 2, 4);
                     if (result.inputs.size() < 2) diagnose();
-                    if (auto* pl = PlayLayer::get(); pl && !m_deadEndExported) {
+                    if (!m_deadEndExported) {
                         m_deadEndExported = true;
-                        exportForDebug(pl, "live dead end");
+                        exportLevel("live dead end");
                     }
                     setStatus(fmt::format(
                             "Laplace: live - dead end at {:.1f} s ({}); new search on the next attempt",
@@ -1793,11 +1848,13 @@ namespace ap {
     // every stride-th planned position between two ticks, for the overlay
     std::vector<cocos2d::CCPoint> SimPlanner::plannedPath(int fromTick, int toTick, int stride) const {
         std::vector<cocos2d::CCPoint> out;
+        stride = std::max(1, stride);
         std::lock_guard<std::mutex> lock(m_pathMx);
         auto const& path = m_pathFrozen.load() ? m_frozenPath : m_path;
         int const count = static_cast<int>(path.size());
         fromTick = std::max(0, fromTick);
         toTick = std::min(toTick, count - 1);
+        if (fromTick <= toTick) out.reserve(static_cast<size_t>((toTick - fromTick) / stride + 1));
         for (int i = fromTick; i <= toTick; i += stride) out.push_back(path[static_cast<size_t>(i)]);
         return out;
     }

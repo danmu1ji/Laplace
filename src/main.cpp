@@ -24,6 +24,7 @@
 #include <limits>
 #include <chrono>
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
+#include <Geode/modify/EndLevelLayer.hpp>
 #include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/FMODAudioEngine.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -114,32 +115,65 @@ namespace {
         auto& planner = SimPlanner::get();
         auto& engine = Engine::get();
         auto const& settings = ap::Settings::get();
+        auto const phase = planner.phase();
+        bool const playing = engine.playing();
+        bool const recording = ap::Recorder::get().enabled();
+        bool const longRunning = ap::LongSearch::get().running();
 
-        auto withRecording = [](std::string text) {
-            if (ap::Recorder::get().enabled()) text += " (debug recording)";
-            return text;
+        struct StatusKey {
+            PlayLayer* layer = nullptr;
+            SimPlanner::Phase phase = SimPlanner::Phase::Idle;
+            bool playing = false;
+            bool recording = false;
+            bool longRunning = false;
+            size_t playInputs = 0;
+            bool operator==(StatusKey const&) const = default;
         };
-        if (planner.phase() == SimPlanner::Phase::Live) {
-            {
-                static auto lastStatus = std::chrono::steady_clock::time_point{};
-                auto const now = std::chrono::steady_clock::now();
-                if (now - lastStatus > std::chrono::milliseconds(100)) {
-                    lastStatus = now;
-                    ap::Overlay::setStatus(withRecording(planner.statusText()));
-                }
+        static StatusKey lastKey{};
+        static auto lastStatus = std::chrono::steady_clock::time_point{};
+        StatusKey const key{pl, phase, playing, recording, longRunning, playing ? engine.playMacroInputs() : 0u};
+        auto const now = std::chrono::steady_clock::now();
+        if (key != lastKey || now - lastStatus >= std::chrono::milliseconds(100)) {
+            lastKey = key;
+            lastStatus = now;
+            auto withRecording = [recording](std::string text) {
+                if (recording) text += " (debug recording)";
+                return text;
+            };
+            if (phase == SimPlanner::Phase::Live || phase == SimPlanner::Phase::OfflineSearch) {
+                ap::Overlay::setStatus(withRecording(planner.statusText()));
+            } else if (playing) {
+                ap::Overlay::setStatus(withRecording(fmt::format(
+                        "Laplace: playing the macro ({} inputs) - {} to stop", key.playInputs, ap::stopName(ap::Action::Play))));
+            } else if (phase == SimPlanner::Phase::OfflineDone || phase == SimPlanner::Phase::OfflineFailed) {
+                ap::Overlay::setStatus(withRecording(planner.statusText()));
+            } else {
+                std::string text = ap::Recorder::get().statusText();
+                if (text.empty() && longRunning) text = ap::LongSearch::get().shortStatus();
+                ap::Overlay::setStatus(text);
             }
+        }
+
+        if (phase == SimPlanner::Phase::Live) {
+            static PlayLayer* lastPathLayer = nullptr;
             static unsigned lastVersion = ~0u;
             static int lastBucket = -1;
+            static auto lastDraw = std::chrono::steady_clock::time_point{};
+            if (lastPathLayer != pl) {
+                lastPathLayer = pl;
+                lastVersion = ~0u;
+                lastBucket = -1;
+            }
             if (settings.overlay) {
-                static auto lastDraw = std::chrono::steady_clock::time_point{};
                 int const liveStep = planner.liveStep();
                 double const tps = std::max(1.0, planner.runTps());
                 int const bucketTicks = std::max(1, static_cast<int>(std::llround(tps)));
                 int const bucket = liveStep / bucketTicks;
                 unsigned const version = planner.pathVersion();
-                auto const now = std::chrono::steady_clock::now();
-                if ((version != lastVersion || bucket != lastBucket) &&
-                    (bucket != lastBucket || now - lastDraw > std::chrono::milliseconds(200))) {
+                bool const cameraMoved = ap::Overlay::pointsNeedRedraw();
+                if (cameraMoved ||
+                    ((version != lastVersion || bucket != lastBucket) &&
+                     (bucket != lastBucket || now - lastDraw > std::chrono::milliseconds(200)))) {
                     lastVersion = version;
                     lastBucket = bucket;
                     lastDraw = now;
@@ -153,26 +187,15 @@ namespace {
                 ap::Overlay::clearPath();
                 lastBucket = -1;  // drawn at once when it is turned on again
             }
-        } else if (planner.phase() == SimPlanner::Phase::OfflineSearch) {
-            ap::Overlay::setStatus(withRecording(planner.statusText()));
-        } else if (engine.playing()) {
-            ap::Overlay::setStatus(
-                    withRecording(fmt::format("Laplace: playing the macro ({} inputs) - {} to stop", engine.playMacroInputs(), ap::stopName(ap::Action::Play))));
-        } else if (planner.phase() == SimPlanner::Phase::OfflineDone || planner.phase() == SimPlanner::Phase::OfflineFailed) {
-            ap::Overlay::setStatus(withRecording(planner.statusText()));
-        } else {
-            std::string text = ap::Recorder::get().statusText();
-            if (text.empty() && ap::LongSearch::get().running()) text = ap::LongSearch::get().shortStatus();
-            ap::Overlay::setStatus(text);
+            return;
         }
 
-        if (planner.phase() == SimPlanner::Phase::Live) return;
         ap::sim::RoutePoints route;
         // a solved route is drawn while it plays, a search's best while it runs or after it failed
-        if (settings.overlay && (engine.playing() || planner.phase() == SimPlanner::Phase::OfflineSearch ||
-                                 planner.phase() == SimPlanner::Phase::OfflineFailed))
+        if (settings.overlay && (playing || phase == SimPlanner::Phase::OfflineSearch ||
+                                 phase == SimPlanner::Phase::OfflineFailed))
             route = planner.routePoints();
-        if (settings.overlay && !route && !engine.playing()) route = ap::LongSearch::get().routePoints(pl);
+        if (settings.overlay && !route && !playing && longRunning) route = ap::LongSearch::get().routePoints(pl);
         ap::Overlay::drawRoute(route);
     }
 
@@ -300,6 +323,43 @@ namespace {
 }
 
 namespace {
+    struct DashArt {
+        PlayerObject* p = nullptr;
+        int step = 0;
+        float sign = 1.f;
+    };
+    DashArt s_dashArt[2];
+
+    PlayLayer* g_activeLayer = nullptr;
+    double g_cadenceAcc = 0.0;
+    PlayLayer* g_cadenceLayer = nullptr;
+
+    // stops searches and drops every pointer to the closing level; safe to call more than once
+    void leaveLevel(PlayLayer* pl, bool restoreJumps) {
+        if (!g_activeLayer) return;
+        if (pl && g_activeLayer != pl) return;
+        PlayLayer* const leaving = g_activeLayer;
+        g_activeLayer = nullptr;
+        if (restoreJumps) safeRestoreJumps(leaving);
+        g_safe = SafeState{};
+        g_worldStartPos = nullptr;
+        s_dashArt[0] = DashArt{};
+        s_dashArt[1] = DashArt{};
+        g_cadenceLayer = nullptr;
+        g_cadenceAcc = 0.0;
+        ap::forgetAreaRandom();
+        resumePlayerActions();
+        s_tfCand.clear();
+        s_tfLayer = nullptr;
+        SimPlanner::get().onLayerGone();
+        ap::Recorder::get().onLayerGone();
+        ap::PathCheck::get().onLayerGone();
+        ap::Editor::get().onLayerGone();
+        ap::InputRecorder::get().onLayerGone();
+        Engine::get().onLayerGone();
+        ap::Overlay::detach();
+    }
+
     // the engine cuts the completion of a played macro off, so the check ends before that
     void finishPlaybackCheck() {
         if (Engine::get().playing() && !Engine::get().active()) ap::PathCheck::get().finish("level complete");
@@ -307,9 +367,18 @@ namespace {
 }
 
 class $modify(APPlayLayer, PlayLayer){
+struct Fields {
+    PlayLayer* layer = nullptr;
+    ~Fields() {
+        if (layer) leaveLevel(layer, false);
+    }
+};
+
 // called once the level is loaded, before the first frame
 void setupHasCompleted(){
     PlayLayer::setupHasCompleted();
+    g_activeLayer = this;
+    m_fields->layer = this;
     Engine::get().attach(this);
     Engine::get().captureFresh(this);
     collectTransformCandidates(this);
@@ -513,32 +582,13 @@ void updateAttempts() {
 
 // leaving the level: forget everything that points to it before it gets destroyed
 void onQuit() {
-    safeRestoreJumps(this);
-    g_safe = SafeState{};
-    ap::forgetAreaRandom();
-    resumePlayerActions();
-    s_tfCand.clear();
-    s_tfLayer = nullptr;
-    SimPlanner::get().onLayerGone();
-    ap::Recorder::get().onLayerGone();
-    ap::PathCheck::get().onLayerGone();
-    ap::Editor::get().onLayerGone();
-    ap::InputRecorder::get().onLayerGone();
-    Engine::get().onLayerGone();
-    ap::Overlay::detach();
+    leaveLevel(this, true);
     PlayLayer::onQuit();
 }
 }
 ;
 
 namespace {
-    struct DashArt {
-        PlayerObject* p = nullptr;
-        int step = 0;
-        float sign = 1.f;
-    };
-    DashArt s_dashArt[2];
-
     // true when the mod is playing (macro playback or live bot)
     bool modPlays() { return Engine::get().playing() || SimPlanner::get().phase() == SimPlanner::Phase::Live; }
 
@@ -611,19 +661,16 @@ void spawnCircle() {
 class $modify(APPauseLayer, PauseLayer){
     // going to the editor leaves the level without onQuit, so do the same cleanup here
 void goEdit(){
-    if (auto* pl = PlayLayer::get()) safeRestoreJumps(pl);
-    g_safe = SafeState{};
-    resumePlayerActions();
-    s_tfCand.clear();
-    s_tfLayer = nullptr;
-    SimPlanner::get().onLayerGone();
-    ap::Recorder::get().onLayerGone();
-    ap::PathCheck::get().onLayerGone();
-    ap::Editor::get().onLayerGone();
-    ap::InputRecorder::get().onLayerGone();
-    Engine::get().onLayerGone();
-    ap::Overlay::detach();
+    leaveLevel(PlayLayer::get(), true);
     PauseLayer::goEdit();
+    }
+};
+
+class $modify(APEndLevelLayer, EndLevelLayer){
+    // going to the editor from the end screen leaves the level without onQuit or PauseLayer::goEdit
+void goEdit(){
+    leaveLevel(PlayLayer::get(), true);
+    EndLevelLayer::goEdit();
     }
 };
 
@@ -748,20 +795,18 @@ void update(float dt) {
     resumePlayerActions();
     ap::Editor::get().beforeFrame(pl);
     if (planner.phase() == SimPlanner::Phase::Live || engine.playing()) {
-        static double s_acc = 0.0;
-        static PlayLayer* s_accLayer = nullptr;
-        if (s_accLayer != pl) {
-            s_accLayer = pl;
-            s_acc = 0.0;
+        if (g_cadenceLayer != pl) {
+            g_cadenceLayer = pl;
+            g_cadenceAcc = 0.0;
         }
         float timeWarp = pl->m_gameState.m_timeWarp;
         if (!(timeWarp > 0.f) || timeWarp > 1.f) timeWarp = 1.f;
         double const tps = ap::Settings::get().effectiveTps();
         int const cadence = (tps == 240.0) ? ap::sim::kModCadence : std::max(1, static_cast<int>(std::llround(tps / 60.0)));
         if (!planner.fixedCadence() && engine.stepCounter() >= cadence) {
-            if (s_acc > 0.0) {
-                pl->m_extraDelta += s_acc;
-                s_acc = 0.0;
+            if (g_cadenceAcc > 0.0) {
+                pl->m_extraDelta += g_cadenceAcc;
+                g_cadenceAcc = 0.0;
             }
             if (int const budget = planner.liveStepBudget(); budget < std::numeric_limits<int>::max()) {
                 double const neededSteps = (static_cast<double>(dt) + pl->m_extraDelta) * tps / static_cast<double>(timeWarp);
@@ -779,13 +824,13 @@ void update(float dt) {
         double const frameDt = (tps == 240.0)
             ? static_cast<double>(static_cast<float>(cadence) * timeWarp / 240.f)
             : (static_cast<double>(cadence) * static_cast<double>(timeWarp) / tps);
-        s_acc += static_cast<double>(dt) + pl->m_extraDelta;
+        g_cadenceAcc += static_cast<double>(dt) + pl->m_extraDelta;
         pl->m_extraDelta = 0.0;
-        int frames = static_cast<int>(s_acc / frameDt);
-        s_acc -= static_cast<double>(frames) * frameDt;
+        int frames = static_cast<int>(g_cadenceAcc / frameDt);
+        g_cadenceAcc -= static_cast<double>(frames) * frameDt;
         if (int const budget = planner.liveStepBudget(); budget / cadence < frames) {
             frames = std::max(budget / cadence, 0);
-            s_acc = 0.0;
+            g_cadenceAcc = 0.0;
         }
         for (int i = 0; i < frames && PlayLayer::get() == pl; ++i) {
             pl->m_extraDelta = 0.0;
