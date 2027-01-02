@@ -341,18 +341,18 @@ namespace ap::sim {
             if (layers.size() <= layer) layers.resize(layer + 1);
             auto& states = layers[layer];
             uint64_t const key = exactKey(node.g, cellOf(node.g));
+            // the other threads may read the state while this one still holds parts of it
+            trigFillHashes(node.g);
+            (void)node.g.objStateHash();
             for (Stored& s : states)
                 if (s.key == key) {
-                    // the same state again: the way that leaves more clicks to spend
+                    // the same state again: the way that leaves more clicks to spend, with its own rotation
                     if (loadOf(node) < loadOf(s.node)) {
-                        s.node.meters = node.meters;
+                        s.node = node;
                         s.seg = std::move(seg);
                     }
                     return;
                 }
-            // the other threads may read the state while this one still holds parts of it
-            trigFillHashes(node.g);
-            (void)node.g.objStateHash();
             Stored s{node, std::move(seg), key, 0};
             s.bytes = bytesOf(s.node.g) + sizeof(Stored) - sizeof(Game) + sizeof(Seg) + (s.seg ? s.seg->acts.capacity() : 0);
             storedBytes += s.bytes;
