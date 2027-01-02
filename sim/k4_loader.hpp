@@ -167,7 +167,7 @@ namespace ap::sim {
             }
         };
 
-        inline bool inflateRaw(uint8_t const* src, size_t srcLen, std::string& out, std::string* err) {
+        inline bool inflateRaw(uint8_t const* src, size_t srcLen, std::string& out, std::string* err, size_t maxOut) {
             static constexpr int kLenBase[29] = {
                 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
             };
@@ -188,7 +188,6 @@ namespace ap::sim {
             BitReader br{src, srcLen, 0, 0, 0};
             out.clear();
             out.reserve(std::min<size_t>(srcLen * 4, 32u * 1024u * 1024u));
-            constexpr size_t kMaxOut = 128u * 1024u * 1024u;
 
             HuffTable litFixed, distFixed;
             bool fixedBuilt = false;
@@ -213,7 +212,7 @@ namespace ap::sim {
                         return false;
                     }
                     size_t const oldSize = out.size();
-                    if (oldSize + len > kMaxOut) {
+                    if (oldSize + len > maxOut) {
                         if (err) *err = "level data exceeds maximum decompressed size";
                         return false;
                     }
@@ -318,7 +317,7 @@ namespace ap::sim {
                                 if (err) *err = "invalid back-reference distance";
                                 return false;
                             }
-                            if (out.size() + static_cast<size_t>(len) > kMaxOut) {
+                            if (out.size() + static_cast<size_t>(len) > maxOut) {
                                 if (err) *err = "level data exceeds maximum decompressed size";
                                 return false;
                             }
@@ -336,7 +335,7 @@ namespace ap::sim {
         }
 
         // Decompresses gzip (1F 8B) or zlib (78 ..) or raw deflate
-        inline bool decompressBytes(std::vector<uint8_t> const& raw, std::string& out, std::string* err) {
+        inline bool decompressBytes(std::vector<uint8_t> const& raw, std::string& out, std::string* err, size_t maxOut = 128u * 1024u * 1024u) {
             if (raw.size() >= 10 && raw[0] == 0x1F && raw[1] == 0x8B && raw[2] == 0x08) {
                 uint8_t const flg = raw[3];
                 size_t p = 10;
@@ -359,7 +358,7 @@ namespace ap::sim {
                     return false;
                 }
                 size_t const payloadLen = raw.size() >= p + 8 ? (raw.size() - p - 8) : (raw.size() - p);
-                return inflateRaw(raw.data() + p, payloadLen, out, err);
+                return inflateRaw(raw.data() + p, payloadLen, out, err, maxOut);
             }
             if (raw.size() >= 6 && (raw[0] & 0x0Fu) == 8 && ((static_cast<uint16_t>(raw[0]) << 8) | raw[1]) % 31 == 0) {
                 size_t p = 2;
@@ -368,9 +367,9 @@ namespace ap::sim {
                     if (err) *err = "truncated zlib header";
                     return false;
                 }
-                return inflateRaw(raw.data() + p, raw.size() - p, out, err);
+                return inflateRaw(raw.data() + p, raw.size() - p, out, err, maxOut);
             }
-            return inflateRaw(raw.data(), raw.size(), out, err);
+            return inflateRaw(raw.data(), raw.size(), out, err, maxOut);
         }
 
         // Accepts either raw base64url(gzip(levelstring)) OR already-decompressed GD levelstring

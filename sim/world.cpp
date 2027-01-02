@@ -2275,7 +2275,7 @@ namespace ap::sim {
         file.seekg(0);
         std::vector<uint8_t> const packed((std::istreambuf_iterator<char>(file)), {});
         std::string text;
-        int const fd = k4_detail::decompressBytes(packed, text, err) ? ::memfd_create("level", 0) : -1;
+        int const fd = k4_detail::decompressBytes(packed, text, err, size_t{4} << 30) ? ::memfd_create("level", 0) : -1;
         size_t done = 0;
         for (ssize_t n = 1; fd >= 0 && n > 0 && done < text.size(); done += static_cast<size_t>(std::max<ssize_t>(n, 0)))
             n = ::write(fd, text.data() + done, text.size() - done);
