@@ -120,6 +120,17 @@ namespace ap::sim {
         }
         for (auto const& remaps : w.spawnRemaps)
             for (auto const& [from, to] : remaps) h.all(from, to);
+        // only hashed when present so saved searches of levels without persistent state keep their hash
+        if (!w.persistentItems.empty() || !w.persistentTimers.empty()) {
+            auto items = w.persistentItems;
+            std::sort(items.begin(), items.end());
+            h.add(items.size());
+            for (auto const& [id, value] : items) h.all(id, value);
+            auto timers = w.persistentTimers;
+            std::sort(timers.begin(), timers.end());
+            h.add(timers.size());
+            for (auto const& [id, value] : timers) h.all(id, value == 0.0 ? 0.0 : value);
+        }
         return h.v;
     }
 
@@ -256,7 +267,7 @@ namespace ap::sim {
         if (c.levelId != w.levelId) return fail(CheckpointLoad::OtherLevel, "the checkpoint is for another level");
         if (c.tps != w.tps) return fail(CheckpointLoad::OtherLevel, "the checkpoint is for another TPS");
         if (c.levelHash != campaignLevelHash(start))
-            return fail(CheckpointLoad::OtherLevel, "the level changed since the checkpoint was made");
+            return fail(CheckpointLoad::OtherLevel, "the level or its starting state changed since the checkpoint was made");
         for (std::string_view route : routes) {
             c.routes.push_back(parseRoute(route));
             // a full swift table drops swifts without a word: compare instead of replaying a different route

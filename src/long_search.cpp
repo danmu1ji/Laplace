@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 using namespace geode::prelude;
 
@@ -19,16 +20,6 @@ namespace ap {
 
     namespace {
         std::filesystem::path searchDir() { return saveDir() / "long-search"; }
-
-        // a quarter of the device's memory, between 512 MB and 2 GB; on phones also at most half of what is free
-        size_t memoryLimitMb() {
-            size_t const total = platform::totalMemoryMb();
-            if (total == 0) return platform::kTouch ? 512 : 1024;
-            size_t const limit = std::clamp<size_t>(total / 4, 512, 2048);
-            if (!platform::kTouch) return limit;
-            size_t const free = platform::freeMemoryMb();
-            return std::clamp<size_t>(std::min(limit, free / 2), 192, 1024);
-        }
 
         std::string duration(double seconds) {
             long long const s = static_cast<long long>(seconds);
@@ -39,8 +30,25 @@ namespace ap {
     }
 
     namespace {
+        // default attempt count for a fresh level: a long search runs across sessions and attempts
+        constexpr int kDefaultAttempts = 2;
+
         bool isLevel(PlayLayer* pl, int id, std::string const& name) {
-            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id && std::string(pl->m_level->m_levelName) == name;
+            return pl && pl->m_level && static_cast<int>(pl->m_level->m_levelID.value()) == id &&
+                   std::string_view(pl->m_level->m_levelName) == name;
+        }
+
+        // reads persistent items and timers from the open level on the game thread
+        void readPersistentContext(PlayLayer* pl, std::vector<std::pair<int, int>>& items,
+                                   std::vector<std::pair<int, double>>& timers) {
+            items.clear();
+            timers.clear();
+            if (!pl || !pl->m_effectManager) return;
+            auto* effectManager = pl->m_effectManager;
+            for (auto const& [k, v] : effectManager->m_persistentItemCountMap) items.emplace_back(k, v);
+            std::sort(items.begin(), items.end());
+            for (int k : effectManager->m_persistentTimerItemSet) timers.emplace_back(k, 0.0);
+            std::sort(timers.begin(), timers.end());
         }
     }
 
@@ -50,10 +58,17 @@ namespace ap {
     }
 
     bool LongSearch::hasSaved() {
+        auto* pl = PlayLayer::get();
         auto const& planner = SimPlanner::get();
-        if (!planner.hasWorld()) return false;
-        std::error_code ec;
-        return std::filesystem::exists(sim::campaignFile(searchDir(), planner.startGame(), Settings::get().effectiveTps()), ec);
+        if (!pl || !planner.hasWorld()) return false;
+        std::vector<std::pair<int, int>> items;
+        std::vector<std::pair<int, double>> timers;
+        readPersistentContext(pl, items, timers);
+        sim::Game start;
+        auto const world = planner.copyStart(start, std::move(items), std::move(timers), kDefaultAttempts);
+        if (!world) return false;
+        sim::CampaignCheckpoint saved;
+        return sim::loadCheckpoint(sim::campaignFile(searchDir(), start), start, saved) == sim::CheckpointLoad::Ok;
     }
 
     bool LongSearch::start(PlayLayer* pl, std::string& why) {
@@ -69,10 +84,13 @@ namespace ap {
             why = "Platformer levels are not supported.";
             return false;
         }
+        std::vector<std::pair<int, int>> items;
+        std::vector<std::pair<int, double>> timers;
+        readPersistentContext(pl, items, timers);
         auto& planner = SimPlanner::get();
         if (planner.running()) planner.stop();
         stop();
-        m_world = planner.copyStart(m_start);
+        m_world = planner.copyStart(m_start, std::move(items), std::move(timers), kDefaultAttempts);
         if (!m_world) {
             why = "This level could not be loaded into the simulator.";
             return false;
@@ -84,6 +102,7 @@ namespace ap {
         sim::CampaignOptions options;
         m_secretWays = settings.findSecretWays;
         options.beam.beamWidth = settings.beamWidth;
+        options.beam.tps = m_world->tps;
         options.beam.centerClicks = settings.centerClicks;
         options.beam.humanClicks = settings.humanClicks;
         options.beam.antiSecretWay = settings.antiSecretWay || settings.findSecretWays;  // the detours start from a normal route
@@ -91,11 +110,14 @@ namespace ap {
         options.beam.scalePressGap = false;
         options.swift.on = settings.swiftClicks;
         options.swift.maxPressesPerTick = settings.maxPressesPerTick;
+        options.beam.swift = options.swift;
         options.beam.maxCps = settings.maxCps;
         options.beam.maxRate = settings.maxStintRate;
-        options.threads = backgroundSearchThreads();
+        ThreadPlan const plan = backgroundThreadPlan();
+        options.threads = plan.threads;
+        options.beam.threadChoices = plan.choices;
         options.threadInit = platform::lowerThreadPriority;
-        options.memoryMb = memoryLimitMb();
+        options.memoryMb = searchMemoryLimitMb();
         options.file = sim::campaignFile(searchDir(), m_start);
         options.resume = true;
         options.log = [](std::string const& text) { Log::printf("long search: {}", text); };
@@ -120,7 +142,7 @@ namespace ap {
                 // damaged file or changed level: it can't be continued, so keep it under another name and start over
                 Log::printf("long search: the saved search can't be used ({}), starting over", result.error);
                 std::string const note = result.load == sim::CheckpointLoad::OtherLevel
-                                                 ? "The level changed, so the search started over."
+                                                 ? "The level or its starting state changed, so the search started over."
                                                  : "The saved search was damaged, so it started over.";
                 {
                     std::lock_guard<std::mutex> const lock(m_mx);
@@ -174,7 +196,9 @@ namespace ap {
                                      NotificationIcon::Success, 5.f)->show();
             });
             if (m_secretWays) {
-                options.threads = backgroundSearchThreads();
+                ThreadPlan const plan = backgroundThreadPlan();
+                options.threads = plan.threads;
+                options.threadChoices = plan.choices;
                 options.threadInit = platform::lowerThreadPriority;
                 std::string const text = secret_report::check(m_levelName, m_start, route, options, m_cancel, [this](int percent, int) {
                     std::lock_guard<std::mutex> const lock(m_mx);
@@ -186,6 +210,8 @@ namespace ap {
                 }
                 if (!text.empty()) Loader::get()->queueInMainThread([text] { Notification::create(text, NotificationIcon::Info, 6.f)->show(); });
             }
+        } else {
+            m_route.stop();
         }
         m_running = false;
     }

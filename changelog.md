@@ -9,6 +9,7 @@
 ### Searching
 - Searches need up to 1.4 times fewer instructions for each simulated tick, large levels load in about half the time, and the long search needs less memory.
 - A search that goes on from a fixed part counts the clicks before it: the click limits hold where the two meet.
+- The long search reads the level's persistent items and timers itself before starting, and starts over (keeping the old file) when a saved search was made for different ones.
 
 ### Live mode, macros and menus
 - Corrections from the real game are applied by the game thread, and a stop or restart is never lost. This could leave a button held or spoil the next attempt.

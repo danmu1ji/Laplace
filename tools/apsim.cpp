@@ -6357,6 +6357,67 @@ namespace {
         setupGame(startFast, fast);
         check("other TPS : refused", loadCheckpoint(file, startFast, untouched) == CheckpointLoad::OtherLevel);
 
+        World withItem = walled;
+        withItem.persistentItems = {{10, 1}};
+        Game startItem;
+        setupGame(startItem, withItem);
+        check("persistent items : hash changes and checkpoint refused",
+              campaignLevelHash(startItem) != c.levelHash &&
+                      loadCheckpoint(file, startItem, untouched) == CheckpointLoad::OtherLevel);
+
+        World withItem2 = walled;
+        withItem2.persistentItems = {{10, 2}};
+        Game startItem2;
+        setupGame(startItem2, withItem2);
+        check("persistent items : different value changes hash",
+              campaignLevelHash(startItem2) != campaignLevelHash(startItem));
+
+        World orderedA = walled;
+        orderedA.persistentItems = {{10, 1}, {20, 3}};
+        World orderedB = walled;
+        orderedB.persistentItems = {{20, 3}, {10, 1}};
+        Game startOrdA, startOrdB;
+        setupGame(startOrdA, orderedA);
+        setupGame(startOrdB, orderedB);
+        check("persistent items : order does not change hash",
+              campaignLevelHash(startOrdA) == campaignLevelHash(startOrdB));
+
+        World withTimer = walled;
+        withTimer.persistentTimers = {{10, 0.0}};
+        Game startTimer;
+        setupGame(startTimer, withTimer);
+        check("persistent timers : hash changes and checkpoint refused",
+              campaignLevelHash(startTimer) != c.levelHash &&
+                      campaignLevelHash(startTimer) != campaignLevelHash(startItem) &&
+                      loadCheckpoint(file, startTimer, untouched) == CheckpointLoad::OtherLevel);
+
+        World withTimer2 = walled;
+        withTimer2.persistentTimers = {{10, 1.5}};
+        Game startTimer2;
+        setupGame(startTimer2, withTimer2);
+        check("persistent timers : different value changes hash",
+              campaignLevelHash(startTimer2) != campaignLevelHash(startTimer));
+
+        World otherAttempts = walled;
+        otherAttempts.attempts = 99;
+        Game startAttempts;
+        setupGame(startAttempts, otherAttempts);
+        check("attempts : does not change hash",
+              campaignLevelHash(startAttempts) == c.levelHash &&
+                      loadCheckpoint(file, startAttempts, d) == CheckpointLoad::Ok);
+
+        {
+            CampaignOptions mismatchOpt;
+            mismatchOpt.file = file;
+            mismatchOpt.resume = true;
+            mismatchOpt.memoryMb = 256;
+            mismatchOpt.threads = 1;
+            mismatchOpt.maxSteps = 100'000;
+            CampaignResult const mr = runCampaign(startItem, mismatchOpt);
+            check("persistent items : campaign refuses mismatch and keeps file",
+                  !mr.started && mr.load == CheckpointLoad::OtherLevel && read(file) == good);
+        }
+
         int accepted = 0;
         for (size_t cut = 0; cut < good.size(); cut += 7) {
             write(file, good.substr(0, cut));
