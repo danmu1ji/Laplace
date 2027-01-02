@@ -39,6 +39,7 @@ namespace ap::sim {
         constexpr double kMarkSeconds = 0.5;
         constexpr double kBeamSlice = 45.0;
         constexpr double kBeamFirst = 15.0;
+        constexpr double kBeamStall = 4.0;          // without progress the first run at a wall ends after this, each next one after twice that
         constexpr double kArchiveSlice = 20.0;
         constexpr double kLeastCost = 5.0;
         constexpr double kArchiveSliceMax = 240.0;
@@ -600,6 +601,7 @@ namespace ap::sim {
                 o.priorInputs = inputs;
                 // a short first run, so that there is soon something to show and to save
                 o.timeLimit = std::max(0.1, std::min(m_routes.front().inputs.empty() && n == 0 ? kBeamFirst : kBeamSlice, left()));
+                if (kBeamStall * std::exp2(n) < kBeamSlice) o.stallSeconds = kBeamStall * std::exp2(n);
                 o.beamWidth = m_opt.beam.beamWidth << std::min(n / round, 3);
                 int const roomFor = static_cast<int>(std::min<size_t>(m_opt.memoryMb * 8, 1 << 20));
                 o.maxBeamWidth = std::max(o.beamWidth, std::min(std::max(o.beamWidth * 16, 6400), roomFor));
