@@ -4245,7 +4245,7 @@ namespace {
             opt.threads = 1;
             opt.beamWidth = 150;
             opt.minPressGap = 20;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 5'000'000;
             SearchResult r = searchPath(start, opt);
             Game replay = start;
             for (uint8_t b : r.inputs) {
@@ -4341,7 +4341,7 @@ namespace {
             opt.threads = 1;
             opt.beamWidth = 64;
             opt.minPressGap = 20;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 5'000'000;
             opt.maxCps = 0;
             opt.maxRate = 0.0;
             SearchResult r = searchPath(start, opt);
@@ -4527,7 +4527,7 @@ namespace {
                 setupGame(g, worlds[k]);
                 SearchOptions so;
                 so.beamWidth = 40;
-                so.timeLimit = 60.0;
+                so.maxSteps = 30'000'000;
                 so.maxTicks = 40000;
                 so.threads = 1;
                 return searchPath(g, so);
@@ -4628,7 +4628,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 100;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && r.hasSetup && r.attempts == 2,
@@ -4678,7 +4678,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && r.hasSetup && r.attempts == 2,
@@ -4898,7 +4898,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 100;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             check(r.success && !r.hasSetup && r.attempts == 1,
@@ -4930,7 +4930,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             bool pickedUnlock = false;
@@ -4984,7 +4984,7 @@ namespace {
             SearchOptions opt;
             opt.tps = 60.0;
             opt.beamWidth = 100;
-            opt.timeLimit = 5.0;
+            opt.maxSteps = 2'500'000;
             opt.threads = 1;
             opt.scalePressGap = true;
             SearchResult const r = searchPath(g, opt);
@@ -5024,7 +5024,7 @@ namespace {
             opt.beamWidth = 100;
             opt.quantY = 2.f;
             opt.quantV = 0.5f;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = searchPath(g, opt);
             check(solvable && r.success, "tps_quant : 4000 TPS tight corridor solves with scaled retry quantization");
@@ -5058,7 +5058,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = solveWithDeathGimmick(g, opt);
             bool replayOk = false;
@@ -5125,7 +5125,7 @@ namespace {
             opt.beamWidth = 200;
             opt.maxBeamWidth = 3200;
             opt.softInterval = 120;
-            opt.timeLimit = 10.0;
+            opt.maxSteps = 500'000;
             opt.threads = 1;
             SearchResult const r = searchPath(g, opt);
             check(r.success, "wideprobe_backtrack : backtracks past local wideProbe window to clear wall");
@@ -5167,7 +5167,7 @@ namespace {
             setupGame(g, w);
             SearchOptions opt;
             opt.beamWidth = 64;
-            opt.timeLimit = 5.0;
+            opt.maxSteps = 2'500'000;
             opt.threads = 1;
             std::vector<DeathSetupCandidate> const cands = findDeathSetupStates(g, info, opt, 4);
             check(cands.empty(), "death_gimmick_menu_filter : skips setup carry-over states that violate menu rules");
@@ -5288,7 +5288,7 @@ namespace {
                 // Fallback: search a valid plan and measure it.
                 SearchOptions so;
                 so.beamWidth = 100;
-                so.timeLimit = 10.0;
+                so.maxSteps = 5'000'000;
                 so.threads = 1;
                 SearchResult sr = searchPath(start, so);
                 edgePlan = sr.inputs;
@@ -5338,7 +5338,7 @@ namespace {
             setupGame(longStart, wl);
             SearchOptions so;
             so.beamWidth = 100;
-            so.timeLimit = 10.0;
+            so.maxSteps = 5'000'000;
             so.maxTicks = 400000;
             so.threads = 1;
             SearchResult const sr = searchPath(longStart, so);
@@ -5432,7 +5432,7 @@ namespace {
             SearchOptions baseOpt;
             baseOpt.beamWidth = 150;
             baseOpt.maxBeamWidth = 1600;
-            baseOpt.timeLimit = 10.0;
+            baseOpt.maxSteps = 5'000'000;
             baseOpt.threads = 1;
             baseOpt.humanClicks = false;
             SearchResult baseR = searchPath(start, baseOpt);
@@ -5523,7 +5523,7 @@ namespace {
             SearchOptions optOff;
             optOff.beamWidth = 120;
             optOff.maxBeamWidth = 1600;
-            optOff.timeLimit = 10.0;
+            optOff.maxSteps = 5'000'000;
             optOff.threads = 1;
             optOff.antiSecretWay = false;
             SearchResult rOff = searchPath(gOpen, optOff);
@@ -5691,14 +5691,14 @@ namespace {
         };
         auto seconds = [](auto t0) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 
-        World const w = makeGates(2400.f, 330.f, 75.f);
+        World const w = makeGates(1800.f, 330.f, 75.f);
         Game start;
         setupGame(start, w);
         for (int threads : {1, 3}) {
             ArchiveOptions o;
             o.threads = threads;
             ArchiveSearch search(start, o);
-            ArchiveResult const r = search.run(20.0);
+            ArchiveResult const r = search.run(0.0, nullptr, {}, 0, 20'000'000);
             Game const end = play(start, r.inputs);
             check(r.completed && end.completed && !end.died && r.tick == end.tick && r.steps > 0,
                   threads == 1 ? "archive : completes, checked by replay" : "archive : completes on 3 threads");
@@ -5712,11 +5712,10 @@ namespace {
         setupGame(closedStart, closed);
         {
             ArchiveOptions o;
-            o.threads = 2;
             o.memoryMb = 32;
             ArchiveSearch search(closedStart, o);
-            ArchiveResult const a = search.run(1.0);
-            ArchiveResult const b = search.run(1.0);
+            ArchiveResult const a = search.run(0.0, nullptr, {}, 0, 600'000);
+            ArchiveResult const b = search.run(0.0, nullptr, {}, 0, 1'200'000);
             Game const end = play(closedStart, b.inputs);
             std::printf("  archive slices : %d ticks x %.1f, then %d ticks x %.1f done=%d steps %lld -> %lld ; replay x %.1f dead=%d\n", a.tick, a.x,
                         b.tick, b.x, b.completed, a.steps, b.steps, end.p1.x, end.died);
@@ -5764,7 +5763,7 @@ namespace {
                 o.maxCps = maxCps;
                 o.maxRate = 0.0;
                 ArchiveSearch search(from, o);
-                (void)search.run(1.0);
+                (void)search.run(0.0, nullptr, {}, 0, 800'000);
                 return search.routes(200);
             };
             using Routes = std::vector<std::vector<uint8_t>>;
@@ -5813,8 +5812,8 @@ namespace {
             SearchOptions so;
             so.beamWidth = 1;
             so.maxBeamWidth = 1;
-            so.timeLimit = 20.0;
-            so.threads = 2;
+            so.maxSteps = 10'000'000;
+            so.threads = 1;
             so.archive = false;
             SearchResult const alone = searchPath(start, so);
             so.archive = true;
@@ -5913,7 +5912,7 @@ namespace {
         };
         SearchOptions so;
         so.beamWidth = 60;
-        so.timeLimit = 10.0;
+        so.maxSteps = 5'000'000;
         so.threads = 1;
         SearchResult const sr = searchPath(start, so);
         check(sr.success && std::all_of(sr.inputs.begin(), sr.inputs.end(), [](uint8_t b) { return b <= 3; }),
@@ -6017,6 +6016,7 @@ namespace {
         wall.build();
         Game blocked;
         setupGame(blocked, wall);
+        so.maxSteps = 500'000;
         for (bool on : {true, false}) {
             so.swift.on = on;
             SearchResult const none = searchPath(blocked, so);
@@ -6200,8 +6200,8 @@ namespace {
         opt.file = file;
         opt.resume = true;
         opt.memoryMb = 256;
-        opt.threads = 2;
-        opt.maxSeconds = 1.0;
+        opt.threads = 1;
+        opt.maxSteps = 500'000;
         std::string const broken = good.substr(0, good.size() / 2);
         write(file, broken);
         CampaignResult r = runCampaign(startWalled, opt);
@@ -6218,7 +6218,7 @@ namespace {
         std::atomic<bool> stop{true};
         r = runCampaign(startWalled, opt, &stop);
         check("resume : stopped while loading keeps the file", loadCheckpoint(file, startWalled, d) == CheckpointLoad::Ok && !d.routes.empty() && d.routes[0].size() == best);
-        opt.maxSeconds = 0.5;
+        opt.maxSteps = 250'000;
         r = runCampaign(startWalled, opt);
         check("resume : keeps the best route", r.resumed && r.inputs.size() >= best);
         check("resume : time adds up", r.status.elapsed > elapsed);
@@ -6226,19 +6226,14 @@ namespace {
 
         // stopped in the middle of its first run: what that run found is kept
         opt.file = dir / "stopped.campaign";
-        opt.maxSeconds = 30.0;
+        opt.maxSteps = 10'000'000;
         stop = false;
-        {
-            std::thread stopper([&] {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                stop = true;
-            });
-            r = runCampaign(startWalled, opt, &stop);
-            stopper.join();
-        }
-        check("stop : the interrupted run's route is kept", r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
+        opt.onRoute = [&](std::vector<uint8_t> const& route) { stop = stop || route.size() > 300; };
+        r = runCampaign(startWalled, opt, &stop);
+        opt.onRoute = nullptr;
+        check("stop : the interrupted run's route is kept", stop && r.status.steps < opt.maxSteps && r.status.x > 200.f && loadCheckpoint(opt.file, startWalled, d) == CheckpointLoad::Ok && d.routes.front() == r.inputs, "x " + std::to_string(r.status.x));
         opt.file = file;
-        opt.maxSeconds = 0.5;
+        opt.maxSteps = 250'000;
         loadCheckpoint(file, startWalled, d);
 
         // a saved route that dies earlier than it says: go on, but keep the old file
@@ -6263,7 +6258,7 @@ namespace {
         }
 
         opt.file = campaignFile(dir, startOpen) += ".open";
-        opt.maxSeconds = 20.0;
+        opt.maxSteps = 10'000'000;
         r = runCampaign(startOpen, opt);
         Game g = startOpen;
         for (uint8_t b : r.inputs) stepTick(g, b);

@@ -347,6 +347,7 @@ namespace ap::sim {
             int m_archiveBuild = 0;
             bool m_manyPhases = false;  // several speed change timings open at this wall
             long long m_archiveSteps = 0;  // steps of m_archive already counted
+            long long m_sessionSteps = 0;
             std::atomic<bool> m_archiveStop{false};  // cancelled, or past the wall: the beam is faster from there
 
             double session() const {
@@ -354,7 +355,11 @@ namespace ap::sim {
             }
             double left() const { return m_opt.maxSeconds > 0 ? m_opt.maxSeconds - session() : 1e9; }
             bool cancelled() const { return m_cancel && m_cancel->load(); }
-            bool stopped() const { return cancelled() || left() <= 0.0; }
+            bool stopped() const { return cancelled() || left() <= 0.0 || (m_opt.maxSteps > 0 && stepsLeft() <= 0); }
+            // of the session's step budget
+            long long stepsLeft() const { return m_opt.maxSteps - m_sessionSteps; }
+            // the steps of a run that would take `seconds`, within the budget
+            long stepsFor(double seconds) const { return static_cast<long>(std::min(static_cast<long long>(seconds * kStepsPerSecond), stepsLeft())); }
             void say(std::string const& text) const { if (m_opt.log) m_opt.log(text); }
 
             // how far a route is, in seconds of level
@@ -561,7 +566,9 @@ namespace ap::sim {
                 }
                 double const from = session();
                 long long const steps = arm == Beam ? beamSlice() : archiveSlice();
-                double const seconds = std::max(1e-3, session() - from);
+                // with a step budget the runs are charged by their steps, not by the clock
+                double const seconds = std::max(1e-3, m_opt.maxSteps > 0 ? static_cast<double>(steps) / kStepsPerSecond : session() - from);
+                m_sessionSteps += steps;
 
                 std::lock_guard<std::mutex> const lock(m_mx);
                 m_state.steps += steps;
@@ -605,6 +612,10 @@ namespace ap::sim {
                 // a short first run, so that there is soon something to show and to save
                 o.timeLimit = std::max(0.1, std::min(m_routes.front().inputs.empty() && n == 0 ? kBeamFirst : kBeamSlice, left()));
                 if (kBeamStall * std::exp2(n) < kBeamSlice) o.stallSeconds = kBeamStall * std::exp2(n);
+                if (m_opt.maxSteps > 0) {
+                    o.maxSteps = std::max(1L, stepsFor(m_routes.front().inputs.empty() && n == 0 ? kBeamFirst : kBeamSlice));
+                    o.timeLimit = o.stallSeconds = 0;
+                }
                 o.beamWidth = m_opt.beam.beamWidth << std::min(n / round, 3);
                 int const roomFor = static_cast<int>(std::min<size_t>(m_opt.memoryMb * 8, 1 << 20));
                 o.maxBeamWidth = std::max(o.beamWidth, std::min(std::max(o.beamWidth * 16, 6400), roomFor));
@@ -716,13 +727,14 @@ namespace ap::sim {
                 std::mutex callback;
                 double last = session();
                 m_archiveStop = cancelled();
-                ArchiveResult const found = m_archive->run(seconds, &m_archiveStop, [&](ArchiveResult const& r) {
+                bool const counted = m_opt.maxSteps > 0;
+                ArchiveResult const found = m_archive->run(counted ? 0.0 : seconds, &m_archiveStop, [&](ArchiveResult const& r) {
                     std::lock_guard<std::mutex> const lock(callback);
                     if (r.inputs.empty() || session() - last < 1.0) return;
                     if (auto route = measure(r.inputs); route && depth(*route) > depth(m_routes.front())) add({std::move(*route)});
-                    if (depth(m_routes.front()) > m_state.wallDepth + kArchiveLead) m_archiveStop = true;
+                    if (!counted && depth(m_routes.front()) > m_state.wallDepth + kArchiveLead) m_archiveStop = true;
                     last = session();
-                });
+                }, 0, counted ? std::max(1L, stepsFor(turn.seconds)) : 0);
                 std::vector<Route> routes;
                 if (auto r = measure(found.inputs, true)) routes.push_back(std::move(*r));
                 add(std::move(routes));

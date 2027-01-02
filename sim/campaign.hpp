@@ -67,6 +67,7 @@ namespace ap::sim {
         size_t memoryMb = 2048;
         uint64_t seed = 1;
         double maxSeconds = 0;     // limit of this session, 0: none
+        long long maxSteps = 0;    // the same in simulated ticks: then no choice depends on the clock (one thread), 0: none
         std::filesystem::path file;  // checkpoint, empty: none
         bool resume = false;       // false: a checkpoint already there is set aside, not overwritten
         double saveSeconds = 30.0;
