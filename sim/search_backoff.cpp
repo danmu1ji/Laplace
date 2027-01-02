@@ -212,8 +212,8 @@ namespace ap::sim {
         if (debugOptions().check)
             std::fprintf(
                     stderr,
-                    "[dead end] tick %d (x~%.0f) beam %d q %.2f soft %zu hard %zu streak %d (layer : %zu states%s)\n",
-                    tick, lastLiveX, beam, qY, soft.size(), hard.size(), popStreak, live.size(),
+                    "[dead end] tick %d (x~%.0f) beam %d q %.2f soft %zu hard %zu streak %d, %lld steps from tick %d, %d layers cut (layer : %zu states%s)\n",
+                    tick, lastLiveX, beam, qY, soft.size(), hard.size(), popStreak, simulated.load() - restartSteps, rootTick, cutLayers, live.size(),
                     live.empty()
                             ? ""
                             : (live[0]->g ? (live[0]->g->died ? ", live[0] dead" : "") : ", live[0] without state"));

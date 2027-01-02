@@ -14,6 +14,7 @@ using namespace geode::prelude;
 namespace ap {
     namespace {
         std::mutex s_keyMx;
+        std::mutex s_settingsMx;
         std::array<std::string, static_cast<size_t>(Action::Count)> s_keyNames;
         constexpr char const* kMenuSettings[] = {
             "safe-mode",
@@ -44,6 +45,11 @@ namespace ap {
         return instance;
     }
 
+    Settings Settings::snapshot() {
+        std::lock_guard lock(s_settingsMx);
+        return get();
+    }
+
     double Settings::configuredTps() const {
         if (!tpsBypass || !std::isfinite(tpsValue)) return 240.0;
         return std::clamp(tpsValue, 10.0, 10000.0);
@@ -58,6 +64,16 @@ namespace ap {
 
     // reads every setting from geode, clamped to valid values
     void Settings::reload() {
+        Settings next;
+        next.read();
+        {
+            std::lock_guard lock(s_settingsMx);
+            *this = next;
+        }
+        if (tps_bypass::isInitialized()) tps_bypass::sync(configuredTps(), tpsBypass);
+    }
+
+    void Settings::read() {
         auto* mod = Mod::get();
         auto getInt = [&](char const* key) { return static_cast<int>(mod->getSettingValue<int64_t>(key)); };
 
@@ -86,10 +102,6 @@ namespace ap {
         statusCorner = 0;
         for (int i = 0; i < 4; ++i)
             if (corner == kStatusCorners[i]) statusCorner = i;
-
-        if (tps_bypass::isInitialized()) {
-            tps_bypass::sync(configuredTps(), tpsBypass);
-        }
     }
 
     // geode setting that holds the action key ("key-menu"...)

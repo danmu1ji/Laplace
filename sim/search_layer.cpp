@@ -779,6 +779,7 @@ namespace ap::sim {
         }
         if (static_cast<int>(liveNext.size()) > beamEff) {
             int const maxKeep = beamEff;
+            ++cutLayers;
 
             keyCount.clear();
             variantsBuf.clear();

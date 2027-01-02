@@ -130,13 +130,15 @@ namespace ap::sim {
             // the game forgets what was taken once it is far behind
             void noteGates(Game const& g, int tick) {
                 auto const& fixed = detector.rule.fixed;
+                std::vector<int> moved;
                 for (Player const* p : {&g.p1, &g.p2}) {
                     if (p == &g.p2 && !g.isDualMode) break;
                     for (auto it = std::lower_bound(fixed.begin(), fixed.end(), std::make_pair(p->x - 150.f, -1)); it != fixed.end() && it->first < p->x + 150.f; ++it)
                         if (search_impl::portalTakenBy(g, it->second)) gates.emplace_back(it->second, tick);
+                    detector.rule.moving.find(g, p->x - 150.f, p->x + 150.f, moved);
+                    for (int const i : moved)
+                        if (search_impl::portalTakenBy(g, i)) gates.emplace_back(i, tick);
                 }
-                for (int const i : detector.rule.moving)
-                    if (search_impl::portalTakenBy(g, i)) gates.emplace_back(i, tick);
             }
 
             static size_t columnOf(float x) { return static_cast<size_t>(std::max(0.f, x) / kColumn); }

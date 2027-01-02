@@ -212,7 +212,7 @@ namespace ap::ui {
     std::string currentMacroText() {
         auto const& macro = SimPlanner::get().macro();
         if (macro.empty()) return "None yet: run the bot, record your inputs or load one.";
-        int const ticks = macro.toggles.back().step + 1;
+        int const ticks = macro.toggles.empty() ? 0 : macro.toggles.back().step + 1;
         double const tps = macro.tps > 0.0 ? macro.tps : 240.0;
         return fmt::format("{} ticks ({:.1f} s), {} inputs", ticks, ticks / tps, macro.inputCount());
     }

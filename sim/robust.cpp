@@ -157,8 +157,7 @@ namespace ap::sim {
                 if (!s || e.second.activated != s->activated ||
                     e.second.activatedByPlayer1 != s->activatedByPlayer1 ||
                     e.second.activatedByPlayer2 != s->activatedByPlayer2 ||
-                    e.second.destroyed != s->destroyed ||
-                    e.second.spawnStored != s->spawnStored)
+                    e.second.destroyed != s->destroyed)
                     return false;
             }
             if (x.objCold && x.objCold != y.objCold) {
@@ -168,8 +167,7 @@ namespace ap::sim {
                     if (!s || e.second.activated != s->activated ||
                         e.second.activatedByPlayer1 != s->activatedByPlayer1 ||
                         e.second.activatedByPlayer2 != s->activatedByPlayer2 ||
-                        e.second.destroyed != s->destroyed ||
-                        e.second.spawnStored != s->spawnStored)
+                        e.second.destroyed != s->destroyed)
                         return false;
                 }
             }
@@ -179,6 +177,16 @@ namespace ap::sim {
             if (x.cam.on && cameraHash(x.cam) != cameraHash(y.cam)) return false;
             if (x.trig.on && trigHash(x) != trigHash(y)) return false;
             return true;
+        }
+
+        // true if two runs at the same tick will play the same inputs the same way from here on. The cheap fields first:
+        // hashing the state costs more than a tick
+        bool rejoined(Game& x, Game& y) {
+            if (x.p1.y != y.p1.y || x.p2.y != y.p2.y || x.p1.rotation != y.p1.rotation || x.p2.rotation != y.p2.rotation)
+                return false;
+            trigFillHashes(x);
+            trigFillHashes(y);
+            return samePhys(x, y);
         }
 
         // one part of a longer job, as shares of the whole
@@ -532,7 +540,9 @@ namespace ap::sim {
 
             Game g;
             std::vector<uint8_t> plan;
-            std::optional<Game> old;  // the plan before the change, when the end state has to match it
+            std::optional<Game> old;  // plays the plan before the change, which passes
+            bool matchEnd = false;    // the plan does not complete: its end state has to stay
+            int last = 0;             // the plans are the same from this tick on
             int from = 0;
             int tick = 0;
             Walk before;
@@ -543,7 +553,9 @@ namespace ap::sim {
             // plays until the verdict is known, stays Pending if stopped before
             State play(std::atomic<bool> const& pause, std::atomic<bool> const* cancel) {
                 int const size = static_cast<int>(plan.size());
-                while (tick < size && !g.died && (old || !g.completed)) {
+                // a change the run has not forgotten after this long mostly stays, then the old plan is not worth playing
+                int const settle = static_cast<int>((g.world && g.world->tps > 0.0 ? g.world->tps : 240.0) * 3.0);
+                while (tick < size && !g.died && (matchEnd || !g.completed)) {
                     if (isSet(&pause) || isSet(cancel) || isSet(&dropped)) {
                         // another thread may go on, while the memos of this one still hold parts of the state
                         trigFillHashes(g);
@@ -553,8 +565,12 @@ namespace ap::sim {
                     run(g, plan, tick, tick + 1, nullptr);
                     if (old) run(*old, before.plan, tick, tick + 1, nullptr);
                     ++tick;
+                    if (!old) continue;
+                    if (tick >= last && !g.died && !g.completed && !old->died && !old->completed && rejoined(g, *old))
+                        return State::Passed;
+                    if (!matchEnd && (tick >= last + settle || old->died || old->completed)) old.reset();
                 }
-                bool const ok = !g.died && (old ? !old->died && samePhys(*old, g) : g.completed);
+                bool const ok = !g.died && (matchEnd ? old && !old->died && samePhys(*old, g) : g.completed);
                 return ok ? State::Passed : State::Failed;
             }
         };
@@ -753,10 +769,7 @@ namespace ap::sim {
                 stepTick(y, old[static_cast<size_t>(t)]);
                 if (x.died) return false;
                 if (y.died || x.completed || y.completed) break;
-                if (t + 1 < last || x.p1.y != y.p1.y || x.p2.y != y.p2.y || x.p1.rotation != y.p1.rotation || x.p2.rotation != y.p2.rotation) continue;
-                trigFillHashes(x);
-                trigFillHashes(y);
-                if (!samePhys(x, y)) continue;
+                if (t + 1 < last || !rejoined(x, y)) continue;
                 portals = wanted;
                 return true;
             }
@@ -839,6 +852,8 @@ namespace ap::sim {
                             int const n0 = e0 + s0 * share;
                             int const n3 = e3 + s3 * (len - share);
                             if (n0 < from || n3 <= n0 || n3 >= end) continue;
+                            // with nothing or everything on one side, the equal signs repeat an earlier pair
+                            if (s0 == s3 && (share == 0 || share == len)) continue;
                             if ((s0 < 0 && share > 0 && n0 - before <= len) || (s3 > 0 && share < len && after - n3 <= len)) continue;
                             window.assign(plan.begin() + from, plan.begin() + end);
                             for (int t = std::min(e0, n0); t < std::max(e3, n3); ++t) {
@@ -1087,6 +1102,11 @@ namespace ap::sim {
             for (int bit = 0; bit < (start.twoPlayerMode ? 2 : 1); ++bit) {
                 WaveSmoother w;
                 w.mask = static_cast<uint8_t>(1u << bit);
+                // A line that stayed is tried again only after a move near it. `moves` holds the ticks where each move
+                // changed the inputs or the state, `tried` how many there were when each line was last tried
+                std::vector<std::pair<int, int>> moves;
+                std::vector<int> tried;
+                int const forgotten = std::max(settle, static_cast<int>(tps * 3.0)) + 1;  // as far as meets looks
                 for (int sweep = 0; sweep < 5 && !late(); ++sweep) {
                     int const movedBefore = moved;
                     std::vector<int> edges;
@@ -1109,6 +1129,12 @@ namespace ap::sim {
                         int lo = std::max({-reach, before - a + keepPrev, curTick - a, 1 - a});
                         int hi = std::min({reach, after - b - keepNext, size - b - 2});
                         if (hi - lo < 1 || lo > 0 || hi < 0) continue;
+                        tried.resize(edges.size(), -1);
+                        if (tried[k] >= 0 && std::none_of(moves.begin() + tried[k], moves.end(), [&](std::pair<int, int> const& m) {
+                                return m.first <= b + reach + forgotten && m.second >= a - reach;
+                            }))
+                            continue;
+                        tried[k] = static_cast<int>(moves.size());
                         for (; curTick < a + lo && !cur.died && !cur.completed; ++curTick) stepTick(cur, plan[static_cast<size_t>(curTick)]);
                         if (cur.died || cur.completed) break;
                         // if a + lo sits before a wave portal, advance lo to where wave flight starts
@@ -1185,6 +1211,7 @@ namespace ap::sim {
                             }
                             edges[k] = a + d;
                             edges[k + 1] = b + d;
+                            moves.emplace_back(a + std::min(d, 0), end + forgotten);
                             ++moved;
                             break;
                         }
@@ -1734,7 +1761,9 @@ namespace ap::sim {
                             }
                             auto tail = std::make_shared<TailCheck>();
                             tail->g = cur;
-                            if (!original->completed) tail->old = cur;
+                            tail->old = cur;
+                            tail->matchEnd = !original->completed;
+                            tail->last = static_cast<int>(std::mismatch(cand.rbegin(), cand.rend(), plan.rbegin()).first.base() - cand.begin());
                             tail->plan = cand;
                             tail->from = tail->tick = firstTouched;
                             tail->before = walk;
