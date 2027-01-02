@@ -189,7 +189,7 @@ namespace ap::sim {
             bool const alone = !beam;
             double const seconds = opt.timeLimit > 0 ? (alone ? left : std::min(turn, left)) : opt.maxSteps > 0 ? 0.0 : alone ? kAloneSeconds : turn;
             long maxSteps = 0;
-            if (opt.maxSteps > 0) maxSteps = alone ? stepsLeft() : std::min(static_cast<long>(turn * kStepsPerSecond), stepsLeft());
+            if (opt.maxSteps > 0) maxSteps = alone ? stepsLeft() : static_cast<long>(std::min(turn * kStepsPerSecond, static_cast<double>(stepsLeft())));
             size_t const goal = route.size() + past;
             double const runStart = elapsed();
             ArchiveResult a = archive->run(

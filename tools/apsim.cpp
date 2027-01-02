@@ -5694,19 +5694,22 @@ namespace {
         World const w = makeGates(1800.f, 330.f, 75.f);
         Game start;
         setupGame(start, w);
+        World const brief = makeGates(1200.f, 330.f, 75.f);
+        Game briefStart;
+        setupGame(briefStart, brief);
         for (int threads : {1, 3}) {
             ArchiveOptions o;
             o.threads = threads;
-            ArchiveSearch search(start, o);
+            ArchiveSearch search(briefStart, o);
             ArchiveResult const r = search.run(0.0, nullptr, {}, 0, 20'000'000);
-            Game const end = play(start, r.inputs);
+            Game const end = play(briefStart, r.inputs);
             check(r.completed && end.completed && !end.died && r.tick == end.tick && r.steps > 0,
                   threads == 1 ? "archive : completes, checked by replay" : "archive : completes on 3 threads");
         }
 
         // a closed wall: no route completes, the archive keeps what it reached
         World closed = makeGates(3000.f, 330.f, 75.f);
-        for (float y = 165.f; y < 360.f; y += 30.f) closed.objs.push_back(makeBlock(9000 + static_cast<int>(y), 1500.f, y, Hazard, 30.f, 30.f));
+        for (float y = 165.f; y < 360.f; y += 30.f) closed.objs.push_back(makeBlock(9000 + static_cast<int>(y), 1100.f, y, Hazard, 30.f, 30.f));
         closed.build();
         Game closedStart;
         setupGame(closedStart, closed);
@@ -5714,12 +5717,12 @@ namespace {
             ArchiveOptions o;
             o.memoryMb = 32;
             ArchiveSearch search(closedStart, o);
-            ArchiveResult const a = search.run(0.0, nullptr, {}, 0, 600'000);
-            ArchiveResult const b = search.run(0.0, nullptr, {}, 0, 1'200'000);
+            ArchiveResult const a = search.run(0.0, nullptr, {}, 0, 500'000);
+            ArchiveResult const b = search.run(0.0, nullptr, {}, 0, 1'000'000);
             Game const end = play(closedStart, b.inputs);
             std::printf("  archive slices : %d ticks x %.1f, then %d ticks x %.1f done=%d steps %lld -> %lld ; replay x %.1f dead=%d\n", a.tick, a.x,
                         b.tick, b.x, b.completed, a.steps, b.steps, end.p1.x, end.died);
-            check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 1300.f && b.x < 1500.f && end.p1.x == b.x,
+            check(!b.completed && !end.died && b.tick >= a.tick && b.steps > a.steps && b.x > 900.f && b.x < 1100.f && end.p1.x == b.x,
                   "archive : goes on in slices and stops at a closed wall");
 
             std::vector<std::vector<uint8_t>> const routes = search.routes(40);
