@@ -391,7 +391,7 @@ namespace ap::sim {
                     bool const together = two && passedToo && mine > 0.f && theirs > 0.f && std::fabs(p.x - other.x) < kTogether &&
                                           !changesNothing(p, o) && !changesNothing(other, o) && !parted(*this, r.midX(), y, other.y) &&
                                           parted(*this, r.midX(), y, r.midY()) && parted(*this, r.midX(), other.y, r.midY());
-                    bool const unclaimed = two && passedToo && !o.movable && mine > 0.f && theirs > 0.f && onSomeWay(*this, r, y);
+                    bool const unclaimed = two && passedToo && !o.movable && (mine <= 0.f || theirs <= 0.f || (r.midY() > y) != (r.midY() > other.y) || onSomeWay(*this, r, y));
                     if (!mayTake && !mayTakeToo && !together && !unclaimed) return;
                     Gate const gate = gateOf(*this, g, i, r);
                     if (together && (gate.took[0] || gate.took[1])) {
@@ -408,7 +408,10 @@ namespace ap::sim {
                     if (unclaimed && ((!tookP && !tookO) || (gate.different == 1 && gate.pair < kPair))) {
                         bool const his = !changesNothing(p, o);
                         bool const others = !changesNothing(other, o);
-                        if (tookP == tookO ? his && others : tookP ? others : his) {
+                        // nobody took it and it would change only one of them: his if he was closer, or in the same corridor
+                        bool const shared = !parted(*this, r.midX(), y, other.y);
+                        bool const miss = tookP != tookO ? (tookP ? others : his) : (his && others) || (his && (shared || mine < theirs)) || (others && (shared || theirs < mine));
+                        if (miss) {
                             found = i;
                             return;
                         }
