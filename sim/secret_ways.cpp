@@ -38,30 +38,52 @@ namespace ap::sim {
             World const& w;
             PortalRule rule;
             StructureMap structure;
+            std::vector<int> movable;  // of the structure
 
             explicit Detector(World const& world) : w(world) {
                 rule.build(w);
                 structure.build(w);
                 structure.buildIntent(w);
+                for (size_t i = 0; i < w.objs.size(); ++i)
+                    if (Obj const& o = w.objs[i]; o.movable && (o.type == Solid || o.type == Hazard || o.type == Slope)) movable.push_back(static_cast<int>(i));
             }
 
             double percent(float x) const {
                 return w.length > 0.f ? std::clamp(100.0 * static_cast<double>(x) / static_cast<double>(w.length), 0.0, 100.0) : 0.0;
             }
 
-            bool outside(Game& g) const {
-                auto beyond = [&](Player const& p) {
-                    if (!structure.beyondEverything(p)) return false;
-                    if (!g.trig.on) return true;
-                    // moved objects are not in the map: further out than the player they are still level
-                    long const c = static_cast<long>(std::floor((p.x - structure.x0) / kColumn));
-                    bool const above = p.y > structure.intentHi[static_cast<size_t>(c)];
-                    return !trigMovedGameplayIn(g, p.x - 150.f, p.x + 150.f, above ? p.y : -1e6f, above ? 1e6f : p.y);
-                };
-                return beyond(g.p1) || (g.isDualMode && beyond(g.p2));
+            // the map of the structure is made before any trigger moves it
+            bool asBuilt(Game& g, Player const& p) const {
+                constexpr float kAround = 150.f;
+                constexpr float kAbove = 300.f;
+                float const x0 = p.x - kAround, x1 = p.x + kAround, y0 = p.y - kAbove, y1 = p.y + kAbove;
+                constexpr float kMoved = 3.f;
+                if (!trigMovedGameplayIn(g, x0, x1, y0, y1)) return true;
+                return std::none_of(movable.begin(), movable.end(), [&](int i) {
+                    Rect const& was = w.objs[static_cast<size_t>(i)].rect;
+                    Rect const now = trigRectCached(g, i);
+                    auto const close = [&](Rect const& r) { return r.maxX() > x0 && r.x < x1 && r.maxY() > y0 && r.y < y1; };
+                    return (close(was) || close(now)) && (std::fabs(now.midX() - was.midX()) > kMoved || std::fabs(now.midY() - was.midY()) > kMoved) && !g.obj(i).disabled();
+                });
             }
 
-            int atLeast() const { return static_cast<int>(kOutsideSeconds * w.tps); }
+            bool beyond(Game const& g) const { return structure.beyondEverything(g.p1) || (g.isDualMode && structure.beyondEverything(g.p2)); }
+            bool asBuilt(Game& g) const {
+                return (!structure.beyondEverything(g.p1) || asBuilt(g, g.p1)) && (!g.isDualMode || !structure.beyondEverything(g.p2) || asBuilt(g, g.p2));
+            }
+
+            int atLeast() const { return std::max(1, static_cast<int>(kOutsideSeconds * w.tps)); }
+        };
+
+        // how long the players have been outside of the level without a break
+        struct Stay {
+            int ticks = 0;
+            // true once it is long enough; objects that moved are looked at only now and then, that takes longer
+            bool step(Detector const& d, Game& g, bool allowed = true) {
+                ticks = allowed && d.beyond(g) ? ticks + 1 : 0;
+                if (ticks > 0 && ticks % d.atLeast() == 0 && g.trig.on && !d.asBuilt(g)) ticks = 0;
+                return ticks >= d.atLeast();
+            }
         };
 
         int kindOf(Obj const& o) { return o.isSpeedPortal() ? 1 : o.type == NormalGravityPortal || o.type == InverseGravityPortal ? 2 : 0; }
@@ -97,7 +119,7 @@ namespace ap::sim {
                     size_t const c = columnOf(g.p1.x);
                     if (columns.size() <= c) columns.resize(c + 1);
                     columns[c].push_back(static_cast<int>(t));
-                    spots.push_back({g.p1.x, g.p1.y, g.isDualMode ? g.p2.y : 0.f, formOf(g), detector.outside(g)});
+                    spots.push_back({g.p1.x, g.p1.y, g.isDualMode ? g.p2.y : 0.f, formOf(g), detector.beyond(g)});
                     if (t % 8 == 0) noteGates(g, static_cast<int>(t));
                 }
                 std::sort(gates.begin(), gates.end());
@@ -207,7 +229,7 @@ namespace ap::sim {
                 int key = kOnWay;
                 int left = 0;   // tick it left the way
                 int after = 0;  // and what the route did since then does not count as back, see Way::isOn
-                int outside = 0;
+                Stay outside;
                 int on = 0;     // ticks back on the way
                 uint8_t buttons = 0;
             };
@@ -263,8 +285,7 @@ namespace ap::sim {
                 }
                 if (s.key != kOnWay) return !done(s.key) && follow(s, back);
                 if (g.completed) return false;
-                s.outside = m_d.outside(g) && !m_way.outsideAt(g.p1.x) ? s.outside + 1 : 0;
-                if (gate < 0 && s.outside < m_d.atLeast()) return true;
+                if (!s.outside.step(m_d, g, !m_way.outsideAt(g.p1.x)) && gate < 0) return true;
                 s.key = gate >= 0 ? gate : -1 - static_cast<int>(Way::columnOf(g.p1.x) / 20);
                 s.left = g.tick;
                 return !done(s.key);
@@ -367,7 +388,7 @@ namespace ap::sim {
             for (size_t t = 0; t < from; ++t) stepTick(g, inputs[t]);
             out = {};
             bool left = false;
-            int outsideFor = 0;
+            Stay outside;
             int onFor = 0;
             int after = 0;
             std::vector<int> gates;
@@ -399,15 +420,14 @@ namespace ap::sim {
                         after = std::max(after, way.takenAt(gate));
                         leaves(static_cast<int>(t), x);
                     }
-                outsideFor = d.outside(g) && !way.outsideAt(g.p1.x) ? outsideFor + 1 : 0;
-                if (outsideFor >= d.atLeast()) {
+                if (outside.step(d, g, !way.outsideAt(g.p1.x))) {
                     out.outside = true;
-                    leaves(static_cast<int>(t) - outsideFor + 1, x);
+                    leaves(static_cast<int>(t) - outside.ticks + 1, x);
                 }
                 if (!left) continue;
                 if (onFor >= back) {
                     if (++onFor >= back + alive) return true;
-                } else if (outsideFor == 0 && way.isOn(g, after)) {
+                } else if (outside.ticks == 0 && way.isOn(g, after)) {
                     if (onFor++ == 0) {
                         out.toTick = static_cast<int>(t);
                         out.to = std::max(out.from, d.percent(g.p1.x));
@@ -436,7 +456,7 @@ namespace ap::sim {
         Game g = start;
         PortalRule::Near before;
         std::vector<int> seen;
-        int outSince = -1;
+        Stay outside;
         double outFrom = 0.0;
         for (size_t t = 0; t < inputs.size() && !g.died && !g.completed; ++t) {
             d.rule.look(g, before);
@@ -444,13 +464,10 @@ namespace ap::sim {
             if (g.died || g.completed) break;
             int const tick = static_cast<int>(t);
             double const at = d.percent(g.p1.x);
-            bool const outside = d.outside(g);
-            if (!outside) outSince = -1;
-            else if (outSince < 0) {
-                outSince = tick;
-                outFrom = at;
-            }
-            if (outside && tick - outSince >= d.atLeast()) note(outSince, outFrom, tick, at).outside = true;
+            bool const counts = outside.step(d, g);
+            if (outside.ticks == 1) outFrom = at;
+            if (counts) note(tick - outside.ticks + 1, outFrom, tick, at).outside = true;
+            else if (outside.ticks > 0 && !out.empty() && out.back().outside && tick - out.back().toTick <= join) note(tick, at, tick, at);
             if (int const i = d.rule.missed(g, before); i >= 0 && std::find(seen.begin(), seen.end(), i) == seen.end()) {
                 seen.push_back(i);
                 ++note(tick, at, tick, at).portals;
