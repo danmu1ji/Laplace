@@ -79,16 +79,14 @@ namespace ap::sim {
         }
     }
 
-    int PressMeter::load(int tick, SwiftRules const& rules) const {
-        int second = 0;
-        int stint = 0;
+    int PressMeter::debt(int tick, SwiftRules const& rules) const {
+        int sum = 0;
         for (int i = 0; i < count; ++i) {
             int const since = age(tick, i);
             if (since >= rules.secondTicks) break;
-            ++second;
-            stint += since < (kStintClicks - 1) * rules.ticksPerClick;
+            sum += rules.secondTicks - since;
         }
-        return (rules.maxCps > 0 ? std::max(0, second - rules.maxCps / 2) : 0) + std::max(0, stint - kStintClicks / 2);
+        return sum;
     }
 
     bool PressMeter::asFreeAs(PressMeter const& other, int tick, SwiftRules const& rules) const {

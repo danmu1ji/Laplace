@@ -52,8 +52,9 @@ namespace ap::sim {
         // other without the burst budget, the other limits stay.
         bool allows(int tick, int presses, bool swift, SwiftRules const& rules, bool freeRun = false) const;
         void note(int tick, int presses, bool swift, SwiftRules const& rules);
-        // how close the player is to the click limits: 0 up to half of them, then each click counts
-        int load(int tick, SwiftRules const& rules) const;
+        // how much of the click limit is used up and for how long: for each click of the last second, the ticks until it
+        // no longer counts
+        int debt(int tick, SwiftRules const& rules) const;
         // true if whatever may follow `other` may follow this one as well (swift budget aside)
         bool asFreeAs(PressMeter const& other, int tick, SwiftRules const& rules) const;
 
