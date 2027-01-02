@@ -1059,6 +1059,21 @@ namespace ap::sim {
     void trigPosCacheScopeBegin(bool& prev);
     void trigPosCacheScopeEnd(bool prev);
     Rect trigRectCached(Game const& g, int idx);
+
+    // Objects that triggers move, by the x they have before any trigger: those with the same groups always shift together, so
+    // a question about a range of x takes one offset and one binary search for all of them.
+    struct MovedByX {
+        struct Lot {
+            int first;             // any member, for the offset
+            float width = 0.f;     // of the widest member
+            bool own = false;      // members can get an entry of their own or an area offset
+            std::vector<std::pair<float, int>> byX;  // left end and index
+        };
+        std::vector<Lot> lots;
+        void build(World const& w, std::vector<int> const& objs);
+        // indexes of the objects whose rect may reach into [lo, hi], sorted: none is missing, the caller tests the rects
+        void find(Game const& g, float lo, float hi, std::vector<int>& out) const;
+    };
     void trigLastPos(Game const& g, int idx, float& x, float& y);
     void trigNodePos(Game const& g, int idx, float& x, float& y);
     float trigRotation(Game const& g, int idx);

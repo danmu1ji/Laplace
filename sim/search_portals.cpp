@@ -75,7 +75,9 @@ namespace ap::sim {
                 auto it = std::lower_bound(rule.fixed.begin(), rule.fixed.end(), std::make_pair(lo, -1));
                 for (; it != rule.fixed.end() && it->first < hi; ++it)
                     f(it->second, g.world->objs[static_cast<size_t>(it->second)].rect);
-                for (int const i : rule.moving) {
+                static thread_local std::vector<int> found;
+                rule.moving.find(g, lo, hi, found);
+                for (int const i : found) {
                     Rect const r = trigRectCached(g, i);
                     if (r.maxX() >= lo && r.maxX() < hi) f(i, r);
                 }
@@ -100,8 +102,7 @@ namespace ap::sim {
                 return out;
             }
 
-            bool meets(Player const& p, Rect const& r) {
-                Rect const box = playerRect(p);
+            bool meets(Rect const& box, Rect const& r) {
                 return box.x < r.maxX() && box.maxX() > r.x;
             }
 
@@ -119,7 +120,7 @@ namespace ap::sim {
                 for (int k = 0; k < before.n; ++k) {
                     auto const [i, x] = before.portals[static_cast<size_t>(k)];
                     if (before.who[static_cast<size_t>(k)] != who || std::fabs(p.x - x) > kCol || !open(i)) continue;
-                    if (Rect const r = trigRectCached(g, i); !meets(p, r) && std::fabs(r.midX() - p.x) < 3.f * kCol) f(i, r);
+                    if (Rect const r = trigRectCached(g, i); !meets(playerRect(p), r) && std::fabs(r.midX() - p.x) < 3.f * kCol) f(i, r);
                 }
             }
 
@@ -164,7 +165,7 @@ namespace ap::sim {
                 });
             };
             fixed.clear();
-            moving.clear();
+            std::vector<int> movable;
             walls.clear();
             dividers.clear();
             reach = static_cast<float>(kFastest / w.tps) * static_cast<float>(kEvery + 1);
@@ -181,10 +182,11 @@ namespace ap::sim {
                 }
                 if (!counts(o) || o.disabled || (!o.movable && behindTeleport(o.rect))) continue;
                 if (o.movable)
-                    moving.push_back(static_cast<int>(i));
+                    movable.push_back(static_cast<int>(i));
                 else
                     fixed.emplace_back(o.rect.maxX(), static_cast<int>(i));
             }
+            moving.build(w, movable);
             std::sort(fixed.begin(), fixed.end());
             repeated.clear();
             auto typeOf = [&](size_t k) { return w.objs[static_cast<size_t>(fixed[k].second)].type; };
@@ -199,11 +201,16 @@ namespace ap::sim {
 
         void PortalRule::look(Game const& g, Near& out) const {
             out.n = 0;
-            for (int const i : moving) {
+            if (moving.lots.empty()) return;
+            int const players = g.isDualMode ? 2 : 1;
+            std::array<Rect, 2> const box{playerRect(g.p1), playerRect(players == 2 ? g.p2 : g.p1)};
+            static thread_local std::vector<int> found;
+            moving.find(g, std::min(box[0].x, box[1].x), std::max(box[0].maxX(), box[1].maxX()), found);
+            for (int const i : found) {
                 Rect const r = trigRectCached(g, i);
-                for (int who = 1; who <= (g.isDualMode ? 2 : 1); ++who) {
+                for (int who = 1; who <= players; ++who) {
                     Player const& p = who == 1 ? g.p1 : g.p2;
-                    if (out.n == static_cast<int>(out.portals.size()) || !meets(p, r)) continue;
+                    if (out.n == static_cast<int>(out.portals.size()) || !meets(box[static_cast<size_t>(who - 1)], r)) continue;
                     out.who[static_cast<size_t>(out.n)] = static_cast<uint8_t>(who);
                     out.portals[static_cast<size_t>(out.n++)] = {i, p.x};
                 }

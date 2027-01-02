@@ -1070,7 +1070,7 @@ namespace ap::sim::search_impl {
     // See search_portals.cpp.
     struct PortalRule {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
-        std::vector<int> moving;
+        MovedByX moving;
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
         float reach = 0.f;  // most a player moves in the ticks between two checks
 
@@ -1085,7 +1085,7 @@ namespace ap::sim::search_impl {
         };
 
         void build(World const& w);
-        bool empty() const { return fixed.empty() && moving.empty(); }
+        bool empty() const { return fixed.empty() && moving.lots.empty(); }
         void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
         // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
