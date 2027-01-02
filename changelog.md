@@ -1,3 +1,29 @@
+# v1.1.0-Laplace-Carmine.1
+
+Everything new since v1.1.0-Laplace-Carmine.
+
+### Carmine Bullet
+- The **long search** now routes **Carmine Bullet** (142419754, 240 TPS, two players) from scratch in **8m17s on a Ryzen 5 7500F** (9 threads; a second run took 10m44s). It took 27m28s before. Both routes stay within the Impossible Levels List click rules, complete in the simulator, and no secret way was found in them. They were compared with a macro made by a human.
+
+### New
+- **Find secret ways** works differently: once the bot has a route, it tries other clicks all along it and lists where a player can skip portals or fly outside of the level and still get back. Each one is replayed before it is listed. It finishes wherever the normal search does.
+- While a route plays, **every secret way found is shown next to it**, each with its own colored player, trail and the percent where it starts. It appears 3 seconds before its way starts and goes when it is back on the route, or a second after it has clearly left the level.
+
+### How the route looks
+- **Anti-secret-way** notices more: portals flown past within a few ticks, players who fly above or below the structure where single blocks stick out of it, who leave a corridor right after the portal that leads into it, portals in moving structures that overtake a player, green gravity portals, waves that leave an empty lane behind, tunnels flown around, and two players in one corridor where the level has one for each.
+
+### Searching
+- **The long search is faster**: narrow and wide tries, near to the wall and far from it, now get the same share of the work. Before, a few huge ones took most of it.
+- Searches need up to 1.4 times fewer instructions for each simulated tick, large levels load in about half the time, and the long search needs less memory.
+- A search that goes on from a fixed part counts the clicks before it: the click limits hold where the two meet.
+- The long search reads the level's persistent items and timers itself before starting, and starts over (keeping the old file) when a saved search was made for different ones.
+
+### Live mode, macros and menus
+- Corrections from the real game are applied by the game thread, and a stop or restart is never lost. This could leave a button held or spoil the next attempt.
+- Changing the TPS while the bot runs stops it.
+- A macro without inputs no longer crashes the menu, and an edited macro keeps its setup attempt and seed.
+- Menu rows no longer overlap.
+
 # v1.1.0-Laplace-Carmine
 
 Everything new since v1.1.0-Laplace-Beta.

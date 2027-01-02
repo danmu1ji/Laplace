@@ -1,4 +1,4 @@
-// F6 recorder: writes the real player state and moving objects tick by tick to recordings/,
+// F7 recorder: writes the real player state and moving objects tick by tick to recordings/,
 // the ground truth used to check the simulator.
 
 #include "recorder.hpp"
@@ -141,6 +141,7 @@ namespace ap {
     // level exited, closes the file
     void Recorder::onLayerGone() {
         clearHistory(false);
+        m_watch.clear();
         if (m_file.is_open()) endAttempt("level exited");
         m_levelDumped = false;
     }

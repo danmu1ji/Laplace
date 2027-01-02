@@ -13,7 +13,7 @@ path editor (F3) lets you correct the bot and let it go on from there.
 
 How to use it: [about.md](about.md). What changed: [changelog.md](changelog.md).
 
-> Latest: **v1.1.0-Laplace-Carmine**. Some routes still fail in the real game; please
+> Latest: **v1.1.0-Laplace-Carmine.1**. Some routes still fail in the real game; please
 > [report them](https://github.com/danmu1ji/Laplace/issues).
 
 ## What Laplace adds to APT
@@ -48,7 +48,7 @@ completes in the simulator; in the real game about 95% of Laplace's routes did. 
 
 ### Long search
 
-It routed **Carmine Bullet** (240 TPS) from scratch in 27m28s on a Ryzen 5 7500F. The route completes in the simulator.
+It routed **Carmine Bullet** (240 TPS) from scratch in 8m17s on a Ryzen 5 7500F. The route completes in the simulator.
 
 1. Open the level, then the menu (F1).
 2. Click **Long search**, then **Start**. You can keep playing meanwhile.

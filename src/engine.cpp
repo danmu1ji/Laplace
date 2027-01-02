@@ -132,6 +132,7 @@ namespace ap {
         m_active = false;
         m_editing = false;
         m_playing = false;
+        m_playMacroInputs = 0;
         m_pendingReset = false;
         m_redoReset = false;
         m_redoCount = 0;
@@ -150,11 +151,20 @@ namespace ap {
         m_active = false;
         m_editing = false;
         m_playing = false;
+        m_playMacroInputs = 0;
+        m_setupPhase = false;
+        m_pendingReset = false;
+        m_redoReset = false;
+        m_redoing = false;
         m_script = nullptr;
         m_layer = nullptr;
         m_restoring = false;
         m_inStep = false;
         m_flagsSaved = false;
+        m_haveFresh = false;
+        m_freshNoOuterOb.clear();
+        m_fresh1 = {};
+        m_fresh2 = {};
     }
 
     // plays exactly one tick, returns false if the player died or finished
@@ -325,6 +335,7 @@ namespace ap {
         if (!pl || m_active) return;
         m_layer = pl;
         m_playMacro = macro;
+        m_playMacroInputs = m_playMacro.inputCount();
         m_playing = true;
         double const activeTps = Settings::get().effectiveTps();
         double const macroTps = macro.tps > 0.0 ? macro.tps : 240.0;
@@ -351,6 +362,7 @@ namespace ap {
     void Engine::replacePlayback(Macro const& macro) {
         if (!m_playing) return;
         m_playMacro = macro;
+        m_playMacroInputs = m_playMacro.inputCount();
         setScript(&m_playMacro.toggles);
     }
 
@@ -369,12 +381,18 @@ namespace ap {
         m_editing = false;
         m_active = false;
         clearFlags();
+        if (!m_playing && m_script) {
+            // stopPlayback while editing left this to the end of the edit
+            m_script = nullptr;
+            restoreFlags(m_layer);
+        }
         resyncScript();
     }
 
     void Engine::stopPlayback() {
         if (!m_playing) return;
         m_playing = false;
+        m_playMacroInputs = 0;
         m_setupPhase = false;
         if (!m_active) {
             m_script = nullptr;
@@ -432,7 +450,10 @@ namespace ap {
             auto* pl = m_layer;
             Loader::get()->queueInMainThread([this, pl] {
                 m_pendingReset = false;
-                if (PlayLayer::get() == pl && m_layer == pl) pl->resetLevel();
+                if (PlayLayer::get() != pl || m_layer != pl) return;
+                m_redoing = true;
+                pl->resetLevel();
+                m_redoing = false;
             });
         }
     }
@@ -531,7 +552,7 @@ namespace ap {
         m_stepCounter = 0;
         m_curStep = 0;
         pl->m_queuedButtons.clear();
-        if (m_playing && m_setupPhase) {
+        if (m_playing && m_setupPhase && !m_redoing) {
             m_setupPhase = false;
             setScript(&m_playMacro.toggles);
             Log::print("macro playback: setup attempt ended; starting main attempt.");

@@ -63,7 +63,7 @@ namespace ap::sim {
                 return Flow::Return;
             }
         }
-        if ((opt.maxTicks > 0 && simulated.load() > opt.maxTicks) ||
+        if ((opt.maxTicks > 0 && simulated.load() > opt.maxTicks) || (opt.maxSteps > 0 && simulated.load() > opt.maxSteps) ||
             (opt.timeLimit > 0 && (tick & 63) == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count() > opt.timeLimit)) {
             if (static_cast<size_t>(tick - res.startTick) + 1 > furthest.size()) furthest = pathTo(bestOf(false));
             {
@@ -779,6 +779,7 @@ namespace ap::sim {
         }
         if (static_cast<int>(liveNext.size()) > beamEff) {
             int const maxKeep = beamEff;
+            ++cutLayers;
 
             keyCount.clear();
             variantsBuf.clear();

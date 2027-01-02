@@ -7,6 +7,7 @@ project(Laplace VERSION 1.1.0)
 
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp
+    src/ghosts.cpp
     src/secret_report.cpp
     src/settings.cpp
     src/tps_bypass.cpp

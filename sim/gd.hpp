@@ -151,12 +151,11 @@ namespace ap::sim {
     enum class DrawnLarger : uint8_t { Now, Unseen, Stays };
 
     struct ObjState {
+        int lastTouchedCommandIndex = -1;
         bool activated = false;
         bool activatedByPlayer1 = false;
         bool activatedByPlayer2 = false;
-        int lastTouchedCommandIndex = -1;
         bool destroyed = false;
-        double spawnStored = 0;
     };
 
     struct Game;
@@ -909,8 +908,32 @@ namespace ap::sim {
     void releaseAllButtons(Game& g, Player& p);
     void incrementJumps(Player& p);
 
-    Rect playerRect(Player const& p);
-    Rect playerInnerRect(Player const& p);
+    // player box scaled by scaleW / scaleH, centered on the player
+    inline Rect playerRectWH(Player const& p, float scaleW, float scaleH, float baseWidth, float baseHeight) {
+        float width = std::fabs(p.scaleX) * baseWidth * scaleW;
+        float height = std::fabs(p.scaleY) * baseHeight * scaleH;
+        return Rect{p.x - width * 0.5f, p.y - height * 0.5f, width, height};
+    }
+
+    // copies the current size into the box cache when the player has moved
+    inline void refreshPlayerRect(Player const& p) {
+        if (p.rectDirty) {
+            p.rectScaleW = p.spriteWidthScale;
+            p.rectScaleH = p.spriteHeightScale;
+            p.rectWidth = p.width;
+            p.rectHeight = p.height;
+            p.rectDirty = false;
+        }
+    }
+
+    // normal player hitbox, uses the cached size like the game does
+    inline Rect playerRect(Player const& p) {
+        refreshPlayerRect(p);
+        return playerRectWH(p, p.rectScaleW, p.rectScaleH, p.rectWidth, p.rectHeight);
+    }
+
+    // inner hitbox (30% of the base size), the player dies if a block touches it
+    inline Rect playerInnerRect(Player const& p) { return playerRectWH(p, 0.3f, 0.3f, p.width, p.height); }
 
     // distance between two rects, negative when they overlap
     inline float rectGap(Rect const& a, Rect const& b) {
@@ -923,7 +946,6 @@ namespace ap::sim {
         p.obbDirty = true;
     }
 
-    void refreshPlayerRect(Player const& p);
     void updateCollide(Player& p, int direction, GObj object);
     void hitGround(Game& g, Player& p, GObj object, bool notFlipped);
     void hitGroundNoJump(Game& g, Player& p, GObj object, bool notFlipped);
@@ -965,7 +987,23 @@ namespace ap::sim {
     long cellCacheBuilds();
     void filterStats(long& scanned, long& mov, long& calls, long& kept);
     long filterStatMovDeco();
-    bool hasBeenActivatedByPlayer(Player const& p, GObj object);
+    // true if the trigger has an activated bit slot
+    inline bool trigHasSlot(Game const& g, int idx) {
+        return g.trig.on && idx >= 0 && static_cast<size_t>(idx) < g.world->trigSlot.size() && g.world->trigSlot[static_cast<size_t>(idx)] >= 0;
+    }
+
+    // platformer objects can always be activated again
+    inline bool canMultiActivate(GObj object, bool platformer) {
+        if (platformer) return true;
+        return object.o->multiActivate;
+    }
+
+    // true if this player already activated the object
+    inline bool hasBeenActivatedByPlayer(Player const& p, GObj object) {
+        if (canMultiActivate(object, p.isPlatformer)) return false;
+        if (object.g && trigHasSlot(*object.g, object.index)) return trigActivatedBit(*object.g, object.index);
+        return p.uniqueID == 1 ? object.st().activatedByPlayer1 : object.st().activatedByPlayer2;
+    }
     void teleportPlayer(Game& g, GObj portal, Player& p, int remappedGroup = -1);
     void toggleDualMode(Game& g, GObj object, bool dual, Player& p, bool noEffects);
     void destroyPlayer(Game& g, Player& p, GObj object);

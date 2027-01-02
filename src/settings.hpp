@@ -35,7 +35,9 @@ namespace ap {
         bool showStatus = true;
         int statusCorner = 0;
 
+        // the game thread's own; a search thread takes a copy with snapshot()
         static Settings& get();
+        static Settings snapshot();
         void reload();
 
         double configuredTps() const;
@@ -48,6 +50,9 @@ namespace ap {
             if (tps == 240.0) return std::max(1, 240 / maxCps);
             return std::max(1, static_cast<int>(std::llround(tps / static_cast<double>(maxCps))));
         }
+
+    private:
+        void read();
     };
 
     inline constexpr char const* kStatusCorners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};

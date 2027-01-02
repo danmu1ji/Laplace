@@ -659,10 +659,10 @@ namespace ap::sim::search_impl {
                 }
             }
             auto const& overrides = g.trig.r().M().cellOv;
-            if (overrides.items.empty()) return 0;
+            if (overrides.empty()) return 0;
             for (int c = c0; c <= c1; ++c) {
-                auto it = overrides.lower(World::cellKey(c, 0));
-                for (; it != overrides.items.end() && it->first < World::cellKey(c + 1, 0); ++it) {
+                auto it = overrides.from(World::cellKey(c, 0));
+                for (; it != overrides.end() && it->first < World::cellKey(c + 1, 0); ++it) {
                     if (!it->second.v) continue;
                     if (ySec) {
                         float const cellY = static_cast<float>(it->first - World::cellKey(c, 0)) * 100.f;
@@ -689,8 +689,8 @@ namespace ap::sim::search_impl {
             if (g.trig.on && g.trig.h) {
                 World const& w = *g.world;
                 auto const& overrides = g.trig.r().M().cellOv;
-                auto it = overrides.lower(World::cellKey(c0, 0));
-                for (; it != overrides.items.end() && it->first < World::cellKey(c1 + 1, 0); ++it)
+                auto it = overrides.from(World::cellKey(c0, 0));
+                for (; it != overrides.end() && it->first < World::cellKey(c1 + 1, 0); ++it)
                     if (it->second.v)
                         for (int idx : it->second.v->v)
                             if (idx >= 0 && static_cast<size_t>(idx) < w.objs.size() &&
@@ -758,8 +758,8 @@ namespace ap::sim::search_impl {
             return (sep ? 18 : 10) + dist;
         }
 
-        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and nothing for
-        // a good while behind, ahead and further out.
+        // True if player 1 is past the last wall of the level: a wall between it and the intended corridor, and mostly nothing
+        // further out for a good while behind and ahead. Single blocks and slopes that stick out of the structure stay below that.
         bool beyondEverything(Player const& p) const {
             if (intentLo.empty() || numCols == 0 || p.isSideways) return false;
             long const c = static_cast<long>(std::floor((p.x - x0) / 30.f));
@@ -770,17 +770,20 @@ namespace ap::sim::search_impl {
             if (!(lo <= hi) || (p.y >= lo && p.y <= hi)) return false;
             bool const above = p.y > hi;
             int walls = 0;
+            int outer = 0;
             for (long k = c - kWide; k <= c + kWide; ++k) {
                 size_t const cu = static_cast<size_t>(k);
                 bool wall = false;
+                bool out = false;
                 for (uint32_t i = colOff[cu]; i < colOff[cu + 1]; ++i) {
                     auto const [y0, y1] = colData[i];
-                    if (above ? y1 > p.y : y0 < p.y) return false;
+                    out = out || (above ? y1 > p.y : y0 < p.y);
                     wall = wall || (above ? y0 >= hi : y1 <= lo);
                 }
                 walls += wall;
+                outer += out;
             }
-            return walls > kWide;
+            return walls > kWide && outer <= kWide / 2;
         }
 
         // fills the map from the level geometry, flattening columns and pre-sorting 3-column escaped windows
@@ -1070,22 +1073,43 @@ namespace ap::sim::search_impl {
     // See search_portals.cpp.
     struct PortalRule {
         std::vector<std::pair<float, int>> fixed;  // right end and index, by x
-        std::vector<int> moving;
+        MovedByX moving;
+        // Right behind a wave portal a wall splits its corridor at x: the gap the portal leads into, and the portal.
+        // Tunnel: x is the end of one with spikes in it that leads to the portal instead. Split: a platform and the spikes
+        // that go on behind it, with something for a player on both sides; the portal is only the nearest one.
+        // Modes: a saw or platform between two such sides, for players of different game modes only.
+        struct Lane {
+            float x;
+            float lo;
+            float hi;
+            int portal;
+            enum { Behind, Tunnel, Split, Modes } kind = Behind;
+        };
+        std::vector<Lane> lanes;  // by x, two player levels only
         std::vector<int> repeated;  // the next game mode portal does the same, sorted
-        float reach = 0.f;  // most a player moves in the ticks between two checks
+        std::vector<uint32_t> firstIn;  // by column, the first of `fixed` that ends in it or after it
+        float reach = 0.f;  // a player that moves more in a tick was teleported
 
         std::vector<std::vector<std::pair<float, float>>> walls;  // bottom and top of the solids that never move, by column
         std::vector<std::vector<std::pair<float, float>>> dividers;  // the same with the hazards
+        std::vector<std::vector<std::pair<float, float>>> built;  // every solid where the level starts with it, moving ones as well, 30 wide
+        std::vector<std::vector<std::pair<float, float>>> marks;  // the same of orbs, pads and portals
 
-        // the moving portals next to the players before a tick: those may overtake a player, so they are passed when they part
+        // Where the players were before a tick, and the moving portals next to them: those may overtake a player, so they
+        // are passed when they part.
         struct Near {
+            std::array<float, 2> back{1e30f, 1e30f};  // left end and height of each player
+            std::array<float, 2> y{};
             std::array<std::pair<int, float>, 8> portals;  // and the x of the player
             std::array<uint8_t, 8> who;
             int n = 0;
         };
 
         void build(World const& w);
-        bool empty() const { return fixed.empty() && moving.empty(); }
+        bool empty() const { return fixed.empty() && moving.lots.empty(); }
+        size_t firstFrom(float x) const;
+        void findLanes(World const& w);
+        void findSplits(World const& w);
         void look(Game const& g, Near& out) const;
         // Index of a portal just passed that should have been taken, -1 for none. Levels for one player have portals nobody
         // is meant to take, so there the rule is only for as long as the search gets on: `solo` false leaves them out.
@@ -2927,6 +2951,8 @@ namespace ap::sim::search_impl {
         std::vector<uint64_t> triedRetries;
         size_t triedRetriesSig = 0;
         int peakLayerSinceRestart;
+        int cutLayers = 0;          // layers since the restart that lost states to the beam
+        long long restartSteps = 0;  // ticks simulated at the restart
         int lastPopRestartTick;
         int lastLostSeen;
         CountTable classCount;
@@ -3012,8 +3038,6 @@ namespace ap::sim::search_impl {
             bool const& prevObbFragile;
             float const& prevHaz;
             float const& prevSpeed;
-            uint8_t const& prevModeBit;
-            uint8_t const& prevModeBit2;  // 0 without a second player
             SmallVec<std::pair<int, bool>, 8>& openPortals;
             bool const& prevRotAmb;
             RingList const& prevRings1;
@@ -3031,6 +3055,7 @@ namespace ap::sim::search_impl {
             size_t choiceLo = 0;
             size_t choiceHi = 0;
             uint64_t choiceAct[4] = {0, 0, 0, 0};
+            PortalRule::Near portals;
         };
         // expands one live state (all its inputs)
         void expandNode(ExpandWorker& wk, size_t i);
@@ -3042,7 +3067,6 @@ namespace ap::sim::search_impl {
             bool hold;
             bool isPress;
             Game* game;
-            PortalRule::Near portals;
             bool inEndZone;
             int cAway;
             Span cSpan;

@@ -70,7 +70,7 @@ namespace ap::sim {
 
     bool search_impl::archiveAllowed(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel) {
         return opt.archive && !opt.playedTicks && !opt.menuGoal && opt.horizonTicks <= 0 && opt.maxTicks <= 0 &&
-               opt.stallSeconds <= 0 && (opt.timeLimit > 0 || cancel) && start.world && !start.world->platformer;
+               opt.stallSeconds <= 0 && (opt.timeLimit > 0 || opt.maxSteps > 0 || cancel) && start.world && !start.world->platformer;
     }
 
     SearchResult search_impl::searchWithArchive(Game const& start, SearchOptions const& opt, std::atomic<bool> const* cancel,
@@ -95,6 +95,12 @@ namespace ap::sim {
         int threads = 1;
         double turn = kArchiveSeconds;
 
+        // of opt.maxSteps; a beam that failed before this was paid for by the caller
+        auto stepsLeft = [&] {
+            long used = dropped.ticksSimulated + archiveSteps - (failed ? failed->stats.ticksSimulated : 0);
+            if (beam) used += beam->run.simulated.load();
+            return opt.maxSteps - used;
+        };
         auto finish = [&](SearchResult r, bool success, std::string why) {
             r.success = success;
             r.why = std::move(why);
@@ -120,6 +126,7 @@ namespace ap::sim {
         auto startBeam = [&](std::vector<uint8_t> prefix) {
             SearchOptions o = opt;
             if (opt.timeLimit > 0) o.timeLimit = std::max(0.1, opt.timeLimit - elapsed());
+            if (opt.maxSteps > 0) o.maxSteps = std::max(1L, stepsLeft());
             beam = std::make_unique<Beam>(start, std::move(prefix), o, cancel, progress);
         };
 
@@ -158,7 +165,7 @@ namespace ap::sim {
                 if (!paused) dropBeam();
             }
             double const left = opt.timeLimit > 0 ? opt.timeLimit - elapsed() : 0.0;
-            if (cancelled() || (opt.timeLimit > 0 && left <= 0.1)) break;
+            if (cancelled() || (opt.timeLimit > 0 && left <= 0.1) || (opt.maxSteps > 0 && stepsLeft() <= 0)) break;
 
             if (!archive) {
                 ArchiveOptions o;
@@ -172,6 +179,7 @@ namespace ap::sim {
                 o.keepLane = opt.keepLane;
                 o.soloPortals = false;  // the beam is already stuck
                 o.maxRate = opt.maxRate;
+                o.priorInputs = opt.priorInputs;
                 o.threadInit = opt.threadInit;
                 archive = std::make_unique<ArchiveSearch>(start, o);
                 archive->addRoute(route);
@@ -179,7 +187,9 @@ namespace ap::sim {
             archive->avoidTeleports(closed);
             // without a beam to go back to, the archive works until it passes the spot
             bool const alone = !beam;
-            double const seconds = opt.timeLimit > 0 ? (alone ? left : std::min(turn, left)) : alone ? kAloneSeconds : turn;
+            double const seconds = opt.timeLimit > 0 ? (alone ? left : std::min(turn, left)) : opt.maxSteps > 0 ? 0.0 : alone ? kAloneSeconds : turn;
+            long maxSteps = 0;
+            if (opt.maxSteps > 0) maxSteps = alone ? stepsLeft() : static_cast<long>(std::min(turn * kStepsPerSecond, static_cast<double>(stepsLeft())));
             size_t const goal = route.size() + past;
             double const runStart = elapsed();
             ArchiveResult a = archive->run(
@@ -187,7 +197,7 @@ namespace ap::sim {
                         if (progress) progress(r.tick, 0);
                         if (opt.onRoute && r.inputs.size() > route.size()) opt.onRoute(r.inputs, r.x);
                     },
-                    start.tick + static_cast<int>(goal));
+                    start.tick + static_cast<int>(goal), maxSteps);
             ++runs;
             archiveSeconds += elapsed() - runStart;
             archiveSteps = static_cast<long>(a.steps);

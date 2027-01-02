@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -30,6 +31,9 @@ namespace ap::sim {
         constexpr size_t kLayerRoom = 48;       // states kept in a layer
         constexpr size_t kLayerAdds = 24;       // states one flood adds to a layer
         constexpr size_t kCaps[] = {300, 1000, 3000};
+        constexpr size_t kSpans = 13;           // how many layers before the wall floods start: 1, 2, 4, ...
+        constexpr size_t kAtSpeed = kSpans;     // or before a speed change, or from a phase (see Impl::Front)
+        constexpr size_t kAtPhase = kSpans + 1;
         constexpr int kAwayStride = 8;          // ticks between two checks that the player is still in the level
         constexpr double kAwaySeconds = 0.5;    // outside for that long: dropped when other states are inside
         constexpr double kAwayMaxSeconds = 5.0;
@@ -147,7 +151,7 @@ namespace ap::sim {
                 size_t shared = sizeof(TrigHeavy) + size(h.offBits) + size(h.spawnQueue) + size(h.counts) + size(h.collisions) +
                                 size(h.actBits) + size(h.items.items) + size(h.timers) + size(h.seqs.items);
                 TrigMotion const& m = h.M();
-                shared += (sizeof(TrigMotion) + size(m.groupOff.items) + size(m.cmds) + size(m.cellOv.items) * 4 + size(m.movedGroups)) /
+                shared += (sizeof(TrigMotion) + size(m.groupOff.items) + size(m.cmds) + m.cellOv.size() * sizeof(m.cellOv.at(0)) * 4 + size(m.movedGroups)) /
                           static_cast<size_t>(std::max<long>(1, static_cast<long>(h.mo.use_count())));
                 n += shared / static_cast<size_t>(std::max<long>(1, static_cast<long>(g.trig.h.use_count())));
             }
@@ -199,17 +203,20 @@ namespace ap::sim {
                        static_cast<uint64_t>(static_cast<int64_t>(std::floor(p.y / kPlaceHeight))) * 2u + (p.isUpsideDown ? 1u : 0u));
         }
 
-        // one flood of a thread, kept between runs. Slots of cur and next are reused to spare allocations.
+        // one flood of a thread, kept between runs. Its states stay where they are and are passed on by pointer.
         struct Flood {
             bool active = false;
             int tick = 0;      // ticks since the start state
             size_t cap = 0;
+            size_t width = 0;  // index into kCaps
+            size_t span = 0;   // see kSpans
             bool swifts = false;
-            std::vector<State> cur;
-            std::vector<State> next;
-            size_t nCur = 0;
-            size_t nNext = 0;
+            std::deque<State> slots;
+            std::vector<State*> unused;  // the last one freed is taken first, it is still in the cache
+            std::vector<State*> cur;     // nullptr once expanded
+            std::vector<State*> next;
             size_t parent = 0;  // next state to expand
+            size_t inside = SIZE_MAX;  // the first state expanded in this tick that was in the level
             bool anyInside = false;
             // Two players with a button each: each is planned alone first, while nothing kills the other, and the plans are
             // played together. When none of them fit, the other player is searched along a plan of the first. Gaps that both
@@ -241,6 +248,23 @@ namespace ap::sim {
             size_t trailHist = 0;       // steps in `hist` at the last layer of the trail
             bool dual = false;          // at the last layer of the trail
 
+            State* take() {
+                if (unused.empty()) return &slots.emplace_back();
+                State* const s = unused.back();
+                unused.pop_back();
+                return s;
+            }
+            // the shared parts are let go, so that their other owner can write to them without a copy
+            void drop(State* s) {
+                Arena::clearRefs(&s->g);
+                unused.push_back(s);
+            }
+            void dropAll(std::vector<State*>& states) {
+                for (State* s : states)
+                    if (s) drop(s);
+                states.clear();
+            }
+
             // which base state cur[i] comes from, and its inputs since
             std::pair<SegPtr, std::vector<uint8_t>> pathTo(size_t i) const {
                 std::vector<uint8_t> acts(hist.size());
@@ -256,17 +280,18 @@ namespace ap::sim {
     struct ArchiveSearch::Impl {
         struct Worker {
             uint64_t rng = 0;
-            int back = 1;  // how many layers before the wall it may restart
             int seenBest = 0;
-            int tries = 0;  // floods since then
             std::array<int, 2> stuck{};  // times a player alone did not get past the goal since then
+            // Floods differ in cost by a factor of 1000, by width and by the way to the wall. So each kind gets its share of the
+            // steps, not of the floods, else two or three of them take all the time.
+            std::array<long long, std::size(kCaps)> widthSteps{};
+            std::array<long long, kSpans + 2> spanSteps{};  // since seenBest
             long long bothSteps = 0;     // of floods with two players with a button each at once, and of all with such
             long long pairSteps = 0;
             Flood flood;
             CountTable cellCount;
             std::vector<size_t> order;
             TrigLocalCtx local;
-            State spare;
 
             uint64_t random() { return KeyHash::splitmix(rng++); }
         };
@@ -301,6 +326,9 @@ namespace ap::sim {
         std::atomic<bool> stop{false};
         std::atomic<bool> improved{false};
         std::atomic<long long> steps{0};
+        // a run with a step budget: the count it ends at, and the tick (since the start) that ends it early; 0: none
+        long long stepLimit = 0;
+        int tickLimit = 0;
 
         Impl(Game const& from, ArchiveOptions const& options) : opt(options), start(from) {
             World const* const world = start.world;
@@ -325,13 +353,19 @@ namespace ap::sim {
             for (size_t i = 0; i < workers.size(); ++i) workers[i].rng = mix(opt.seed, i);
             State root;
             root.g = start;
+            root.meters = metersAfter(opt.priorInputs, rules, start.tick);
             layers.resize(1);
             store(0, root, nullptr);
             verified.x = start.p1.x;
             verified.tick = start.tick;
         }
 
-        bool stopping() const { return stop.load(std::memory_order_relaxed); }
+        bool stopping() const {
+            if (stop.load(std::memory_order_relaxed)) return true;
+            // the workers end these runs themselves: the thread that waits for them looks only every few ms
+            return stepLimit > 0 && (steps.load(std::memory_order_relaxed) >= stepLimit ||
+                                     (tickLimit > 0 && bestTick.load(std::memory_order_relaxed) >= tickLimit));
+        }
 
         // counts the ticks a state spent away from every gameplay object
         int awayAfter(Game const& g, int away) const {
@@ -408,6 +442,32 @@ namespace ap::sim {
             return std::min(want, std::max<size_t>(64, room));
         }
 
+        static size_t pickWidth(Worker const& w) {
+            return static_cast<size_t>(std::min_element(w.widthSteps.begin(), w.widthSteps.end()) - w.widthSteps.begin());
+        }
+
+        // where the next flood starts: the span with the fewest steps so far, and about those of its next flood
+        size_t pickSpan(Worker const& w, int wall) const {
+            size_t pick = 0;
+            long long least = std::numeric_limits<long long>::max();
+            for (size_t k = 0; k < w.spanSteps.size(); ++k) {
+                if (k > 0 && k < kSpans && (1 << (k - 1)) > wall) continue;
+                long long const way = k < kSpans ? 1LL << k : 16;
+                long long const cost = w.spanSteps[k] + way * layerTicks * static_cast<long long>(kCaps[0]) * 2;
+                if (cost >= least) continue;
+                least = cost;
+                pick = k;
+            }
+            return pick;
+        }
+
+        void count(Worker& w, long long n) {
+            Flood const& f = w.flood;
+            steps.fetch_add(n, std::memory_order_relaxed);
+            w.widthSteps[f.width] += n;
+            w.spanSteps[f.span] += n;
+        }
+
         // Some gaps can only be passed when a tick falls on the right place, so the stored states of each phase (see
         // State::phase) get their own share of the floods, from where that phase got to.
         struct Front {
@@ -476,21 +536,21 @@ namespace ap::sim {
         void noteTrail(Worker& w) {
             Flood& f = w.flood;
             int const layer = f.tick / layerTicks;
-            std::vector<std::array<uint64_t, 2>> at(f.nCur);
-            for (size_t i = 0; i < f.nCur; ++i)
-                for (int player = 0; player < 2; ++player) at[i][static_cast<size_t>(player)] = placeOf(f.cur[i].g, player, layer);
+            std::vector<std::array<uint64_t, 2>> at(f.cur.size());
+            for (size_t i = 0; i < f.cur.size(); ++i)
+                for (int player = 0; player < 2; ++player) at[i][static_cast<size_t>(player)] = placeOf(f.cur[i]->g, player, layer);
             if (f.avoid) {
                 w.order.clear();
                 {
                     std::lock_guard<std::mutex> lock(mx);
-                    for (size_t i = 0; i < f.nCur; ++i) {
+                    for (size_t i = 0; i < f.cur.size(); ++i) {
                         bool dead = false;
-                        for (int player = 0; player < (f.cur[i].g.isDualMode ? 2 : 1); ++player)
+                        for (int player = 0; player < (f.cur[i]->g.isDualMode ? 2 : 1); ++player)
                             dead = dead || ((f.stage != Flood::Stage::Lead || player + 1 == f.lead) && deadEnd(at[i][static_cast<size_t>(player)], player, static_cast<size_t>(layer)));
                         if (!dead) w.order.push_back(i);
                     }
                 }
-                if (!w.order.empty() && w.order.size() < f.nCur) {
+                if (!w.order.empty() && w.order.size() < f.cur.size()) {
                     for (size_t k = 0; k < w.order.size(); ++k) {
                         size_t const i = w.order[k];
                         if (i == k) continue;
@@ -498,13 +558,14 @@ namespace ap::sim {
                         if (!f.hist.empty()) f.hist.back()[k] = f.hist.back()[i];
                         at[k] = at[i];
                     }
-                    f.nCur = w.order.size();
-                    at.resize(f.nCur);
+                    for (size_t k = w.order.size(); k < f.cur.size(); ++k) f.drop(f.cur[k]);
+                    f.cur.resize(w.order.size());
+                    at.resize(f.cur.size());
                 }
             }
-            f.dual = f.cur[0].g.isDualMode;
-            Trail t{f.tick, std::vector<uint32_t>(f.nCur), std::move(at)};
-            for (size_t i = 0; i < f.nCur; ++i) t.up[i] = ancestor(f, i);
+            f.dual = f.cur[0]->g.isDualMode;
+            Trail t{f.tick, std::vector<uint32_t>(f.cur.size()), std::move(at)};
+            for (size_t i = 0; i < f.cur.size(); ++i) t.up[i] = ancestor(f, i);
             f.trail.push_back(std::move(t));
             f.trailHist = f.hist.size();
         }
@@ -521,7 +582,7 @@ namespace ap::sim {
             bool const both = f.stage == Flood::Stage::Both && f.dual;
             std::unordered_map<uint64_t, std::pair<int, int>> found;  // place: reach, and its layer * 2 + player
             std::vector<int> reach(f.trail.back().up.size(), f.trail.back().tick);
-            for (size_t i = 0; i < f.nCur; ++i) reach[ancestor(f, i)] = f.tick;
+            for (size_t i = 0; i < f.cur.size(); ++i) reach[ancestor(f, i)] = f.tick;
             for (size_t l = f.trail.size(); l-- > 0;) {
                 Trail const& t = f.trail[l];
                 std::vector<int> before(l > 0 ? f.trail[l - 1].up.size() : 0, l > 0 ? f.trail[l - 1].tick : 0);
@@ -552,9 +613,12 @@ namespace ap::sim {
 
         // back to the root of a flood that plans one player first
         static void restart(Flood& f) {
-            f.cur[0] = f.root;
-            f.nCur = 1;
-            f.nNext = f.parent = 0;
+            f.dropAll(f.cur);
+            f.dropAll(f.next);
+            f.cur.push_back(f.take());
+            *f.cur[0] = f.root;
+            f.parent = 0;
+            f.inside = SIZE_MAX;
             f.base.assign(1, f.rootSeg);
             f.hist.clear();
             f.steps.clear();
@@ -600,15 +664,15 @@ namespace ap::sim {
             }
             bool const atEnd = f.tick >= f.until;  // else the states are used up, only their ways are left
             for (size_t k = 0; k < kWays; ++k) {
-                size_t pick = w.random() % f.nCur;
-                if (size_t const other = w.random() % f.nCur; atEnd && loadOf(f.cur[other]) < loadOf(f.cur[pick])) pick = other;
+                size_t pick = w.random() % f.cur.size();
+                if (size_t const other = w.random() % f.cur.size(); atEnd && loadOf(*f.cur[other]) < loadOf(*f.cur[pick])) pick = other;
                 f.ways[me].push_back(f.pathTo(pick).second);
             }
             if (!reached || f.done) return follow(w);
             if (f.ways[1 - me].empty()) {
                 f.lead = 3 - f.lead;
                 restart(f);
-                f.cur[0].g.ghost = static_cast<uint8_t>(3 - f.lead);
+                f.cur[0]->g.ghost = static_cast<uint8_t>(3 - f.lead);
                 return;
             }
             if (pairUp(w))
@@ -647,7 +711,7 @@ namespace ap::sim {
                     std::lock_guard<std::mutex> lock(mx);
                     store(static_cast<size_t>(tick / layerTicks), s, seg, &w);
                 }
-                steps.fetch_add(tick - f.from, std::memory_order_relaxed);
+                count(w, tick - f.from);
                 if (s.g.completed || (tick > f.goal && s.away < awayTicks)) ++passed;
                 offer(seg, std::move(acts), tick, s.g.completed);
                 if (s.g.completed) stop = true;
@@ -689,26 +753,29 @@ namespace ap::sim {
             return down ? static_cast<uint8_t>(3 - f.lead) : 0;
         }
 
-        // restarts from a layer before the wall, further back each time nothing new was reached
+        // restarts from a layer before the wall
         void begin(Worker& w) {
             Flood& f = w.flood;
             std::lock_guard<std::mutex> lock(mx);
             int const best = bestTick.load(std::memory_order_relaxed);
             if (best != w.seenBest) {
                 w.seenBest = best;
-                w.back = 1;
-                w.tries = 0;
                 w.stuck = {};
+                w.spanSteps = {};
             }
             int const wall = static_cast<int>(layers.size()) - 1;
-            int layer = std::max(0, wall - static_cast<int>(w.random() % static_cast<uint64_t>(w.back + 1)));
-            ++w.tries;
-            if (w.tries > 3 && w.tries % 3 == 0)
-                layer = beforeSpeedChange(wall, 1 + (w.tries / 3 - 1) % 3) - static_cast<int>(w.random() % 8);
-            else
-                w.back = w.back > wall ? 1 : w.back * 2;
+            f.span = pickSpan(w, wall);
+            uint64_t phase = 0;
+            int layer = wall;
+            if (f.span == kAtPhase)
+                phase = pickPhase(w, wall);
+            else if (f.span == kAtSpeed)
+                layer = beforeSpeedChange(wall, 1 + static_cast<int>(w.random() % 3)) - static_cast<int>(w.random() % 8);
+            else {
+                int const half = (1 << f.span) / 2;  // further back than the span before
+                layer -= f.span == 0 ? static_cast<int>(w.random() % 2) : half + 1 + static_cast<int>(w.random() % static_cast<uint64_t>(half));
+            }
             layer = std::max(0, layer);
-            uint64_t phase = w.tries > 3 && w.tries % 3 == 1 ? pickPhase(w, wall) : 0;
             auto has = [&](int l) {
                 auto const& all = layers[static_cast<size_t>(l)];
                 return std::any_of(all.begin(), all.end(), [&](Stored const& s) { return s.node.phase == phase; });
@@ -725,18 +792,22 @@ namespace ap::sim {
             f.tick = layer * layerTicks;
             f.base.clear();
             f.hist.clear();
-            f.nCur = f.nNext = f.parent = 0;
+            f.dropAll(f.cur);
+            f.dropAll(f.next);
+            f.parent = 0;
+            f.inside = SIZE_MAX;
             size_t bytes = 0;
             std::vector<uint64_t> keys;
             for (Stored const& s : roots) {
                 if (phase != 0 && s.node.phase != phase) continue;
-                if (f.cur.size() <= f.nCur) f.cur.emplace_back();
-                f.cur[f.nCur++] = s.node;
+                f.cur.push_back(f.take());
+                *f.cur.back() = s.node;
                 f.base.push_back(s.seg);
                 keys.push_back(s.key);
                 bytes += s.bytes;
             }
-            f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], bytes / std::max<size_t>(1, f.nCur));
+            f.width = pickWidth(w);
+            f.cap = floodCap(kCaps[f.width], bytes / std::max<size_t>(1, f.cur.size()));
             f.swifts = rules.on && w.random() % 2 == 0;
             f.active = true;
             f.stage = Flood::Stage::Both;
@@ -744,22 +815,22 @@ namespace ap::sim {
             f.trailHist = 0;
             f.avoid = w.random() % 4 != 0;
             f.turns = w.random() % 8 == 0;
-            if (Game const& g = f.cur[0].g; g.twoPlayerMode && g.isDualMode && w.bothSteps * kBothShare >= w.pairSteps) {
+            if (Game const& g = f.cur[0]->g; g.twoPlayerMode && g.isDualMode && w.bothSteps * kBothShare >= w.pairSteps) {
                 // the stored state from where the players were stuck the least
                 auto ends = [&](size_t i, size_t player) {
                     auto const it = rootEnds.find(mix(keys[i], player));
                     return it == rootEnds.end() ? 0 : it->second;
                 };
-                size_t i = w.random() % f.nCur;
+                size_t i = w.random() % f.cur.size();
                 for (int k = 0; k < 6; ++k)
-                    if (size_t const other = w.random() % f.nCur; ends(other, 0) + ends(other, 1) < ends(i, 0) + ends(i, 1)) i = other;
+                    if (size_t const other = w.random() % f.cur.size(); ends(other, 0) + ends(other, 1) < ends(i, 0) + ends(i, 1)) i = other;
                 f.rootKey = keys[i];
                 f.goal = phase != 0 ? fronts[phase].layer * layerTicks : best;
                 f.strict = w.random() % 4 != 0;
                 f.stale = std::numeric_limits<int>::max();
                 f.done = false;
                 f.ways = {};
-                f.root = f.cur[i];
+                f.root = *f.cur[i];
                 f.rootSeg = f.base[i];
                 f.stage = Flood::Stage::Lead;
                 f.lead = 1 + static_cast<int>(w.random() % 2);
@@ -767,15 +838,15 @@ namespace ap::sim {
                 if (w.stuck[0] != w.stuck[1] && w.random() % 4 != 0) f.lead = w.stuck[0] > w.stuck[1] ? 1 : 2;
                 f.idle = static_cast<int>(w.random() % 10);
                 f.from = f.tick;
-                f.until = (std::max(layer, phase != 0 ? fronts[phase].layer : wall) + 1 + static_cast<int>(w.random() % 8)) * layerTicks;
-                f.cap = floodCap(kCaps[w.random() % std::size(kCaps)], f.root.g.trig.on ? bytesOf(f.root.g) : sizeof(Stored));
+                f.until = (std::max(layer, phase != 0 ? fronts[phase].layer : wall) + 1 + static_cast<int>(w.random() % 2)) * layerTicks;
+                f.cap = floodCap(kCaps[f.width], f.root.g.trig.on ? bytesOf(f.root.g) : sizeof(Stored));
                 if (phase == 0) f.stale = f.until;
                 tolls.owners(f.root.g, f.owner);
                 restart(f);
-                f.cur[0].g.ghost = static_cast<uint8_t>(3 - f.lead);
+                f.cur[0]->g.ghost = static_cast<uint8_t>(3 - f.lead);
             }
             if (workers.size() > 1) {
-                for (size_t i = 0; i < f.nCur; ++i) trigLocalize(f.cur[i].g, w.local);
+                for (State* s : f.cur) trigLocalize(s->g, w.local);
                 trigLocalFlush(w.local);
             }
         }
@@ -800,13 +871,16 @@ namespace ap::sim {
         // the furthest state of a flood that stays in the level
         void offerBest(Flood const& f) {
             if (f.tick <= bestTick.load(std::memory_order_relaxed)) return;
-            for (size_t i = 0; i < f.nCur; ++i)
-                if (f.cur[i].away < awayTicks) return offerBest(f, i, nullptr, false);
+            for (size_t i = 0; i < f.cur.size(); ++i)
+                if (f.cur[i]->away < awayTicks) return offerBest(f, i, nullptr, false);
         }
 
-        // steps the children of one state, false when one completes the level
-        bool expand(Worker& w, State& p) {
+        // steps the children of one state, which is used up by them; false when one completes the level
+        bool expand(Worker& w) {
             Flood& f = w.flood;
+            State* const parent = std::exchange(f.cur[f.parent], nullptr);
+            State& p = *parent;
+            if (f.inside == SIZE_MAX && p.away < awayTicks) f.inside = f.parent;
             Game& g = p.g;
             bool const two = g.twoPlayerMode && g.isDualMode;
             uint8_t const held = heldButtons(g);
@@ -861,36 +935,41 @@ namespace ap::sim {
             PortalRule::Near before;
             portals.look(g, before);
             bool const look = (f.tick + 1) % kAwayStride == 0;
+            State* slot = nullptr;  // for the next child
             for (int a = 0; a < n; ++a) {
-                if (f.next.size() <= f.nNext) f.next.emplace_back();
-                State& c = f.next[f.nNext];
-                if (a + 1 == n && !follows)
-                    std::swap(c, p);
-                else
-                    c = p;
-                float const x = c.g.p1.x;
-                float const y = c.g.p1.y;
-                float const speed = c.g.p1.playerSpeed;
-                float const speed2 = c.g.p2.playerSpeed;
-                stepTick(c.g, acts[a]);
+                if (a + 1 == n && !follows) {
+                    if (slot) f.drop(slot);
+                    slot = parent;
+                } else {
+                    if (!slot) slot = f.take();
+                    *slot = p;
+                }
+                float const x = slot->g.p1.x;
+                float const y = slot->g.p1.y;
+                float const speed = slot->g.p1.playerSpeed;
+                float const speed2 = slot->g.p2.playerSpeed;
+                stepTick(slot->g, acts[a]);
                 if (follows) {
                     // A portal the other one takes can turn the lead's gravity as well: then the other button keeps it on its way.
                     float const aim = f.planY[static_cast<size_t>(f.tick - f.from)];
                     auto const off = [&](Game const& c) { return c.died ? 1e9f : std::fabs(leader(f, c).y - aim); };
-                    float const planned = off(c.g);
+                    float const planned = off(slot->g);
                     SwiftSeq const* const s = swiftOf(acts[a]);
                     uint8_t const other = acts[a] ^ static_cast<uint8_t>(f.lead);
                     if (planned > 0.01f && !(s && !(f.lead == 1 ? s->p1 : s->p2).empty()) &&
                         (!(other & f.lead & ~held) || p.meters[static_cast<size_t>(f.lead - 1)].allows(tick, 1, false, rules))) {
-                        w.spare = p;
-                        stepTick(w.spare.g, other);
-                        if (off(w.spare.g) < planned) {
-                            std::swap(c, w.spare);
+                        State* const turned = f.take();
+                        *turned = p;
+                        stepTick(turned->g, other);
+                        if (off(turned->g) < planned) {
+                            f.drop(std::exchange(slot, turned));
                             acts[a] = other;
-                        }
+                        } else
+                            f.drop(turned);
                     }
-                    if (off(c.g) > kOffPlan) continue;
+                    if (off(slot->g) > kOffPlan) continue;
                 }
+                State& c = *slot;
                 if (c.g.died || c.g.p1.x < x - kBackJump || refused(c.g, before, f, leads ? f.lead : 0, look)) continue;
                 if (std::any_of(closed.begin(), closed.end(), [&](auto const& t) { return takesTeleport(t, x, y, c.g.p1.y); })) continue;
                 if (c.g.completed && leads) {
@@ -910,19 +989,21 @@ namespace ap::sim {
                 if (known != 0) {
                     // the same state again: the way with fewer clicks lately has more left to spend
                     size_t const same = static_cast<size_t>(known - 1);
-                    if (loadOf(c) < loadOf(f.next[same])) {
-                        std::swap(f.next[same], c);
+                    if (loadOf(c) < loadOf(*f.next[same])) {
+                        std::swap(f.next[same], slot);
                         f.steps[same] = Step{static_cast<uint32_t>(f.parent), acts[a]};
                     }
                     continue;
                 }
-                known = static_cast<int>(f.nNext) + 1;
+                known = static_cast<int>(f.next.size()) + 1;
                 f.anyInside = f.anyInside || c.away < awayTicks;
                 f.steps.push_back(Step{static_cast<uint32_t>(f.parent), acts[a]});
                 f.cells.push_back(cell);
-                ++f.nNext;
+                f.next.push_back(std::exchange(slot, nullptr));
             }
-            steps.fetch_add(n, std::memory_order_relaxed);
+            if (slot) f.drop(slot);
+            if (n == 0 || follows) f.drop(parent);
+            count(w, n);
             if (two) {
                 w.pairSteps += n;
                 if (f.stage == Flood::Stage::Both) w.bothSteps += n;
@@ -939,9 +1020,10 @@ namespace ap::sim {
                 f.steps[k] = f.steps[i];
                 f.cells[k] = f.cells[i];
             }
-            f.nNext = order.size();
-            f.steps.resize(f.nNext);
-            f.cells.resize(f.nNext);
+            for (size_t k = order.size(); k < f.next.size(); ++k) f.drop(f.next[k]);
+            f.next.resize(order.size());
+            f.steps.resize(order.size());
+            f.cells.resize(order.size());
         }
 
         // above the cap: one random state per cell of the finest grid that fits
@@ -949,11 +1031,11 @@ namespace ap::sim {
             Flood& f = w.flood;
             if (f.anyInside) {
                 w.order.clear();
-                for (size_t i = 0; i < f.nNext; ++i)
-                    if (f.next[i].away < awayTicks) w.order.push_back(i);
-                if (w.order.size() < f.nNext) keepOnly(f, w.order);
+                for (size_t i = 0; i < f.next.size(); ++i)
+                    if (f.next[i]->away < awayTicks) w.order.push_back(i);
+                if (w.order.size() < f.next.size()) keepOnly(f, w.order);
             }
-            if (f.nNext <= f.cap) return;
+            if (f.next.size() <= f.cap) return;
             int lo = 0;
             int hi = kMaxShift;
             while (lo < hi) {
@@ -974,7 +1056,7 @@ namespace ap::sim {
                 for (size_t i = v.size(); i > 1; --i) std::swap(v[i - 1], v[w.random() % i]);
             };
             std::vector<size_t>& all = w.order;
-            all.resize(f.nNext);
+            all.resize(f.next.size());
             std::iota(all.begin(), all.end(), size_t{0});
             shuffle(all);
             // In most cells the one with the fewest clicks lately: random floods would otherwise run into the click limits
@@ -985,7 +1067,7 @@ namespace ap::sim {
                 if (pick == 0) {
                     all[kept++] = i;
                     pick = static_cast<int>(kept);
-                } else if (size_t& old = all[static_cast<size_t>(pick - 1)]; (old & 7) != 0 && loadOf(f.next[i]) < loadOf(f.next[old]))
+                } else if (size_t& old = all[static_cast<size_t>(pick - 1)]; (old & 7) != 0 && loadOf(*f.next[i]) < loadOf(*f.next[old]))
                     old = i;
             }
             all.resize(kept);
@@ -997,8 +1079,8 @@ namespace ap::sim {
         // at a layer: the paths become segments, and some of the states go to the archive
         void passLayer(Worker& w) {
             Flood& f = w.flood;
-            std::vector<SegPtr> segs(f.nCur);
-            for (size_t i = 0; i < f.nCur; ++i) {
+            std::vector<SegPtr> segs(f.cur.size());
+            for (size_t i = 0; i < f.cur.size(); ++i) {
                 auto path = f.pathTo(i);
                 segs[i] = std::make_shared<Seg>(std::move(path.first), std::move(path.second));
             }
@@ -1007,15 +1089,15 @@ namespace ap::sim {
             f.trailHist = 0;
             offerBest(f);
             w.order.clear();
-            for (size_t i = 0; i < f.nCur; ++i)
-                if (f.cur[i].away < awayTicks) w.order.push_back(i);
+            for (size_t i = 0; i < f.cur.size(); ++i)
+                if (f.cur[i]->away < awayTicks) w.order.push_back(i);
             size_t const adds = std::min(w.order.size(), kLayerAdds);
             std::lock_guard<std::mutex> lock(mx);
             for (size_t k = 0; k < adds; ++k) {
                 size_t pick = k + w.random() % (w.order.size() - k);
-                if (size_t const other = k + w.random() % (w.order.size() - k); loadOf(f.cur[w.order[other]]) < loadOf(f.cur[w.order[pick]])) pick = other;
+                if (size_t const other = k + w.random() % (w.order.size() - k); loadOf(*f.cur[w.order[other]]) < loadOf(*f.cur[w.order[pick]])) pick = other;
                 std::swap(w.order[k], w.order[pick]);
-                store(static_cast<size_t>(f.tick / layerTicks), f.cur[w.order[k]], f.base[w.order[k]], &w);
+                store(static_cast<size_t>(f.tick / layerTicks), *f.cur[w.order[k]], f.base[w.order[k]], &w);
             }
         }
 
@@ -1028,31 +1110,32 @@ namespace ap::sim {
                     leadEnded(w);
                     continue;
                 }
-                for (; f.parent < f.nCur; ++f.parent) {
+                for (; f.parent < f.cur.size(); ++f.parent) {
                     if (stopping()) return;
-                    if (!expand(w, f.cur[f.parent])) {
+                    if (!expand(w)) {
                         f.active = false;
                         stop = true;
                         return;
                     }
                 }
-                if (f.stage == Flood::Stage::Lead && f.nNext == 0) {
+                if (f.stage == Flood::Stage::Lead && f.next.empty()) {
                     leadEnded(w);
                     continue;
                 }
-                if (f.nNext == 0) {
-                    offerBest(f);
+                if (f.next.empty()) {
+                    if (f.inside != SIZE_MAX) offerBest(f, f.inside, nullptr, false);
                     learn(f);
                     f.active = false;
                     continue;
                 }
                 thin(w);
                 std::swap(f.cur, f.next);
-                f.nCur = std::exchange(f.nNext, 0);
+                f.next.clear();  // the children took the parents over
                 f.hist.push_back(std::exchange(f.steps, {}));
                 f.cells.clear();
                 f.seen.clear();
                 f.parent = 0;
+                f.inside = SIZE_MAX;
                 f.anyInside = false;
                 ++f.tick;
                 if (f.tick % layerTicks == 0) {
@@ -1077,6 +1160,7 @@ namespace ap::sim {
                     opt.memoryMb = std::max<size_t>(64, opt.memoryMb / 2);
                     trim();
                 }
+            stop = true;
         }
 
         // plays the furthest route from the start and keeps it as the result; a cancelled search has 30 ms left for it
@@ -1122,7 +1206,7 @@ namespace ap::sim {
         SegPtr seg;
         std::vector<uint8_t> acts;
         int tick = 0;
-        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, {}, n.g.tick);
+        size_t const allowed = ticksWithinRules(inputs, m.rules, heldButtons(n.g), true, n.meters, n.g.tick);
         for (size_t i = 0; i < allowed; ++i) {
             uint8_t const b = inputs[i];
             noteTick(n.meters, n.g.tick, heldButtons(n.g), b, m.rules);
@@ -1154,11 +1238,14 @@ namespace ap::sim {
     void ArchiveSearch::avoidTeleports(std::vector<std::array<float, 3>> teleports) { m_impl->closed = std::move(teleports); }
 
     ArchiveResult ArchiveSearch::run(double seconds, std::atomic<bool> const* cancel,
-                                     std::function<void(ArchiveResult const&)> const& progress, int stopTick) {
+                                     std::function<void(ArchiveResult const&)> const& progress, int stopTick,
+                                     long long maxSteps) {
         Impl& m = *m_impl;
         auto const t0 = Clock::now();
         auto const cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
         if (m.workers.size() > 1) g_spillEnabled.store(true, std::memory_order_relaxed);
+        m.stepLimit = maxSteps > 0 ? m.steps.load() + maxSteps : 0;
+        m.tickLimit = stopTick > 0 ? stopTick - m.start.tick : 0;
         m.stop = m.won || cancelled();
         std::vector<Thread> threads;
         if (!m.stop)

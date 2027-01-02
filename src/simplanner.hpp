@@ -23,9 +23,15 @@
 
 namespace ap {
 
-    // makes the calling search thread run below the game's priority
-    // search threads that leave the game a free core
+    struct ThreadPlan {
+        int threads = 1;
+        std::vector<int> choices;
+    };
+    // search threads (and auto-tune choices when Fastest search is on) that leave the game a free core
+    ThreadPlan backgroundThreadPlan();
     int backgroundSearchThreads();
+    // memory budget in MB for archive searches (offline and long search)
+    size_t searchMemoryLimitMb();
     // macro from one byte per tick
     Macro macroFromInputs(std::vector<uint8_t> const& inputs, double tps, bool hasSeed, uint32_t seed);
 
@@ -49,6 +55,9 @@ namespace ap {
         void forgetRoute() { if (m_phase != Phase::OfflineSearch) m_route.clear(); }
         // copy of the simulated level and its start state at the current TPS, nullptr without a level
         std::shared_ptr<sim::World> copyStart(sim::Game& start) const;
+        // same, overriding persistent state and attempt count on the copy without touching the planner's world
+        std::shared_ptr<sim::World> copyStart(sim::Game& start, std::vector<std::pair<int, int>> persistentItems,
+                                              std::vector<std::pair<int, double>> persistentTimers, int attempts) const;
         // start of the open level, on the planner's own world: only while hasWorld() and no level change
         sim::Game startGame() const { return freshGame(); }
         void stop();
@@ -76,7 +85,7 @@ namespace ap {
         Macro const& macro() const { return m_macro; }
         // true once the simulated world of the level is built
         bool hasWorld() const { return m_hasWorld; }
-        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick) const;
+        std::vector<cocos2d::CCPoint> plannedPath(int fromTick, int toTick, int stride) const;
         // number of plan ticks the game has played
         int liveStep() const { return m_consumed.load(); }
         // buttons sent to the game for the tick being played
@@ -98,7 +107,7 @@ namespace ap {
         void liveThread();
         sim::Game freshGame() const;
         sim::Game freshGame(sim::World const& world) const;
-        bool startMenuAttempt(sim::SearchOptions const& options, std::function<void(int, int)> const& progress);
+        bool startMenuAttempt(sim::SearchOptions const& options, int epoch, std::function<void(int, int)> const& progress);
         void diagnose();
         void setStatus(std::string text);
 
@@ -157,7 +166,17 @@ namespace ap {
         std::vector<int> m_resyncTicks;
         int m_lastDivStep = -10;
         float m_lastDivDx = 0.f;
-        void resyncFromReal(sim::Game corrected);
+        // found by the observer thread, applied by the game thread between two frames
+        struct Resync {
+            sim::Game corrected;
+            std::vector<uint8_t> plan;
+            bool planHolds = false;
+            int epoch = 0;
+            int generation = 0;
+        };
+        std::unique_ptr<Resync> m_resync;  // under m_mx
+        void offerResync(sim::Game corrected, int epoch, int generation);
+        void applyResync(PlayLayer* pl);
         std::atomic<bool> m_restartSearch{false};
         std::atomic<int> m_planEpoch{0};
         mutable std::chrono::steady_clock::time_point m_editHoldSince{};
@@ -221,7 +240,9 @@ namespace ap {
         void optSnap(sim::Game const& g, std::vector<std::pair<double, double>>& out) const;
         void resetPath();
         void updatePath(std::vector<uint8_t> const& inputs);
-        void publishPlan(std::vector<uint8_t> const& inputs, bool definitive);
+        enum class PlanEnd { Open, Complete, DeadEnd };
+        // false if the path was edited or corrected since this epoch: the plan is for the old one
+        bool publishPlan(std::vector<uint8_t> const& inputs, int epoch, PlanEnd end = PlanEnd::Open);
 
         sim::Thread m_obsThread;
         std::mutex m_obsMx;
@@ -230,6 +251,7 @@ namespace ap {
         bool m_obsNew = false;
         bool m_obsQuit = false;
         sim::Game m_mirror;
+        int m_mirrorEpoch = 0;
         void startObserver();
         void stopObserver();
         void observerThread();

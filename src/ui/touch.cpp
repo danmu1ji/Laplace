@@ -514,23 +514,30 @@ namespace ap::ui {
         class TouchLongSearch : public Window {
             SimpleTextArea* m_status = nullptr;
             CCMenuItemSpriteExtra* m_start = nullptr;
+            CCMenuItemSpriteExtra* m_resume = nullptr;
             CCMenuItemSpriteExtra* m_stop = nullptr;
+            bool m_saved = false;
 
             bool initLongSearch() {
                 if (!initWindow(380.f, 220.f, "Long search")) return false;
                 m_status = textArea("", .75f, 340.f);
                 m_mainLayer->addChildAtPosition(m_status, Anchor::Center, ccp(0.f, 14.f));
-                m_start = bigButton(LongSearch::hasSaved() ? "Resume" : "Start", 130.f, "GJ_button_01.png", [this] {
+                m_saved = LongSearch::hasSaved();
+                auto const start = [this] {
                     std::string why;
                     bool const started = LongSearch::get().start(PlayLayer::get(), why);
                     refresh(0.f);
                     if (!started && !why.empty()) m_status->setText(why);
-                });
+                };
+                m_start = bigButton("Start", 130.f, "GJ_button_01.png", start);
+                m_resume = bigButton("Resume", 130.f, "GJ_button_01.png", start);
                 m_stop = bigButton("Stop", 130.f, "GJ_button_06.png", [this] {
                     LongSearch::get().stop();
+                    m_saved = LongSearch::hasSaved();
                     refresh(0.f);
                 });
                 m_buttonMenu->addChildAtPosition(m_start, Anchor::Bottom, ccp(-70.f, 34.f));
+                m_buttonMenu->addChildAtPosition(m_resume, Anchor::Bottom, ccp(-70.f, 34.f));
                 m_buttonMenu->addChildAtPosition(m_stop, Anchor::Bottom, ccp(-70.f, 34.f));
                 m_buttonMenu->addChildAtPosition(bigButton("What is it?", 130.f, "GJ_button_04.png", showLongSearchInfo), Anchor::Bottom, ccp(70.f, 34.f));
                 refresh(0.f);
@@ -541,7 +548,8 @@ namespace ap::ui {
             void refresh(float) {
                 bool const running = LongSearch::get().running();
                 m_status->setText(LongSearch::get().statusText());
-                m_start->setVisible(!running);
+                m_start->setVisible(!running && !m_saved);
+                m_resume->setVisible(!running && m_saved);
                 m_stop->setVisible(running);
             }
 
