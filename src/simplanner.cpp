@@ -323,6 +323,8 @@ namespace ap {
         stop();
         m_layer = pl;
         m_hasWorld = false;
+        m_deadEndExported = false;
+        m_persistWarned.clear();
         if (!pl) return;
         auto start = std::chrono::steady_clock::now();
         m_world = std::make_shared<sim::World>(buildWorld(pl));
@@ -556,7 +558,11 @@ namespace ap {
 
     std::shared_ptr<sim::World> SimPlanner::copyStart(sim::Game& start) const {
         if (!m_hasWorld || !m_world) return nullptr;
-        auto world = std::make_shared<sim::World>(*m_world);
+        std::shared_ptr<sim::World> world;
+        {
+            std::lock_guard<std::mutex> lock(m_startMx);  // live mode may be taking over new persistent items
+            world = std::make_shared<sim::World>(*m_world);
+        }
         world->setTps(Settings::get().effectiveTps());
         start = freshGame(*world);
         return world;
@@ -1565,7 +1571,11 @@ namespace ap {
         }
         if (m_phase == Phase::Live && pl == m_layer && m_persistFrozen && m_world && pl->m_effectManager) {
             auto& itemMap = pl->m_effectManager->m_persistentItemCountMap;
-            auto const& wanted = m_world->persistentItems;
+            std::vector<std::pair<int, int>> wanted;
+            {
+                std::lock_guard<std::mutex> lock(m_startMx);
+                wanted = m_world->persistentItems;
+            }
             bool same = itemMap.size() == wanted.size();
             if (same) {
                 for (auto const& [k, v] : wanted) {
@@ -1629,14 +1639,18 @@ namespace ap {
                     if (entry.first == key) return entry.second;
                 return 0;
             };
+            std::vector<std::pair<int, int>> planned;
+            {
+                std::lock_guard<std::mutex> lock(m_startMx);
+                planned = m_world->persistentItems;
+            }
             std::string diff;
             for (auto const& entry : items) {
-                if (valueIn(m_world->persistentItems, entry.first) != entry.second) {
-                    diff += fmt::format(" {}: {} -> {}", entry.first, valueIn(m_world->persistentItems, entry.first),
-                                        entry.second);
+                if (valueIn(planned, entry.first) != entry.second) {
+                    diff += fmt::format(" {}: {} -> {}", entry.first, valueIn(planned, entry.first), entry.second);
                 }
             }
-            for (auto const& entry : m_world->persistentItems) {
+            for (auto const& entry : planned) {
                 if (valueIn(items, entry.first) != entry.second && std::none_of(items.begin(), items.end(), [&](auto const& item) { return item.first == entry.first; }))
                     diff += fmt::format(" {}: {} -> 0", entry.first, entry.second);
             }
